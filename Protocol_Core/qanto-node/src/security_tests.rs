@@ -12,7 +12,7 @@ use crate::types::{HomomorphicEncrypted, QuantumResistantSignature, UTXO};
 use ahash::AHashMap as HashMap;
 use k256::ecdsa::signature::hazmat::PrehashSigner;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
@@ -211,6 +211,8 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         last_fork_depth: StdArc::new(AtomicU64::new(0)),
         last_fork_lca: StdArc::new(tokio::sync::RwLock::new(String::new())),
         bypass_reward_check: StdArc::new(std::sync::atomic::AtomicBool::new(false)),
+        validator_private_key: StdArc::new(tokio::sync::RwLock::new(None)),
+        finality_engine: StdArc::new(crate::finality::FinalityEngine::new(Weak::new())),
     }
 }
 

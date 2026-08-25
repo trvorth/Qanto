@@ -85,7 +85,7 @@ pub const CONTRACT_ADDRESS: &str =
 pub const INITIAL_BLOCK_REWARD: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN; // 50 QAN in base units
 const TEMPORAL_CONSENSUS_WINDOW: u64 = 600;
 const MAX_BLOCKS_PER_MINUTE: u64 = 32 * 60;
-const MIN_VALIDATOR_STAKE: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN;
+pub(crate) const MIN_VALIDATOR_STAKE: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN;
 const CACHE_SIZE: usize = 10_000; // Increased cache size for better performance
 const ANOMALY_DETECTION_BASELINE_BLOCKS: usize = 100;
 const ANOMALY_Z_SCORE_THRESHOLD: u128 = 3 * crate::QANTO_SCALE + 500_000_000;
@@ -1310,6 +1310,10 @@ pub struct QantoDAG {
     pub last_fork_depth: Arc<AtomicU64>,
     pub last_fork_lca: Arc<tokio::sync::RwLock<String>>,
     pub(crate) bypass_reward_check: Arc<AtomicBool>,
+    /// Validator's post-quantum private key for finality vote signing (loaded at startup)
+    pub validator_private_key: Arc<tokio::sync::RwLock<Option<QantoPQPrivateKey>>>,
+    /// Finality engine for validator voting and slashing (initialized after DAG creation)
+    pub finality_engine: Arc<crate::finality::FinalityEngine>,
 }
 
 /// Helper struct to track mining state
@@ -1477,6 +1481,8 @@ impl QantoDAG {
             last_fork_depth: Arc::new(AtomicU64::new(0)),
             last_fork_lca: Arc::new(tokio::sync::RwLock::new(String::new())),
             bypass_reward_check: Arc::new(AtomicBool::new(false)),
+            validator_private_key: Arc::new(tokio::sync::RwLock::new(None)),
+            finality_engine: Arc::new(crate::finality::FinalityEngine::new(Weak::new())),
         };
 
         info!(
@@ -4323,11 +4329,13 @@ impl QantoDAG {
         tx.verify(self, utxos_map).await.is_ok()
     }
 
-    pub async fn finalize_blocks(&self) -> Result<(), QantoDAGError> {
-        Err(QantoDAGError::InvalidBlock(
-            "Finality is disabled until signed validator votes and canonical certificates are implemented"
-                .to_string(),
-        ))
+    pub async fn finalize_blocks(&self) -> Result<usize, QantoDAGError> {
+        let certs = self.finality_engine.check_all_pending().await?;
+        let finalized_count = certs.len();
+        if finalized_count > 0 {
+            info!("Finalized {} blocks via finality engine", finalized_count);
+        }
+        Ok(finalized_count)
     }
 
     pub async fn dynamic_sharding(&self) -> Result<(), QantoDAGError> {
@@ -6697,6 +6705,8 @@ impl Clone for QantoDAG {
             last_fork_depth: self.last_fork_depth.clone(),
             last_fork_lca: self.last_fork_lca.clone(),
             bypass_reward_check: self.bypass_reward_check.clone(),
+            validator_private_key: self.validator_private_key.clone(),
+            finality_engine: self.finality_engine.clone(),
         }
     }
 }
@@ -6845,6 +6855,8 @@ impl QantoDAGOptimizations for QantoDAG {
             last_fork_depth: Arc::new(AtomicU64::new(0)),
             last_fork_lca: Arc::new(tokio::sync::RwLock::new(String::new())),
             bypass_reward_check: Arc::new(AtomicBool::new(false)),
+            validator_private_key: Arc::new(tokio::sync::RwLock::new(None)),
+            finality_engine: Arc::new(crate::finality::FinalityEngine::new(Weak::new())),
         }
     }
 }

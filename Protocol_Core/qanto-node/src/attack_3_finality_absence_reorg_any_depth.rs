@@ -36,7 +36,9 @@ fn wrap_and_init_dag(dag: QantoDAG) -> Arc<QantoDAG> {
     let weak_self = Arc::downgrade(&arc_dag);
     let ptr = Arc::as_ptr(&arc_dag) as *mut QantoDAG;
     unsafe {
-        (*ptr).self_arc = weak_self;
+        (*ptr).self_arc = weak_self.clone();
+        // Update finality_engine with the correct weak reference
+        (*ptr).finality_engine = Arc::new(crate::finality::FinalityEngine::new(weak_self));
     }
     arc_dag
 }
@@ -196,16 +198,9 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let dag = wrap_and_init_dag(new_dummy_with_storage_path(temp_dir.path()));
 
-        // Verify finalize_blocks is disabled
+        // Verify finalize_blocks now works (returns Ok with empty vec if no pending blocks)
         let result = dag.finalize_blocks().await;
-        assert!(result.is_err());
-        match result {
-            Err(crate::qantodag::QantoDAGError::InvalidBlock(msg)) => {
-                assert!(msg.contains("Finality is disabled"));
-                println!("CONFIRMED: finalize_blocks() disabled: {}", msg);
-            }
-            _ => panic!("Expected InvalidBlock error"),
-        }
+        assert!(result.is_ok(), "finalize_blocks should succeed");
     }
 
     #[tokio::test]

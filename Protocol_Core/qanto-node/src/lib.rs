@@ -86,6 +86,7 @@ pub mod zk;
 
 pub mod derive_genesis_key;
 pub mod difficulty_retarget;
+pub mod finality;
 pub mod generate_wallet;
 pub mod get_address;
 pub mod import_wallet;
@@ -160,6 +161,8 @@ pub mod attack_tests;
 pub mod byzantine_tests;
 #[cfg(test)]
 pub mod corruption_tests;
+#[cfg(test)]
+pub mod distributed_consensus_tests;
 #[cfg(test)]
 pub mod economic_attack_tests;
 #[cfg(test)]
