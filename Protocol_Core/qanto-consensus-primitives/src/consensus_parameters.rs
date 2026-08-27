@@ -8,13 +8,13 @@ use crate::record::{CanonicalRecord, FieldSpec, WireType};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
 pub enum ProtocolVersion {
-    V1 = 1,
-    V2 = 2,
+    Legacy = 1,
+    Initial = 2,
 }
 
 impl ProtocolVersion {
     pub const fn is_v2_active(self) -> bool {
-        matches!(self, Self::V2)
+        matches!(self, Self::Initial)
     }
 }
 
@@ -22,8 +22,8 @@ impl ProtocolVersion {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u16)]
 pub enum SchemaVersion {
-    V1_LEGACY = 0,
-    V2_INITIAL = 1,
+    Legacy = 0,
+    Initial = 1,
 }
 
 /// The V2 activation height. Zero means V2 is unreachable (current state).
@@ -40,7 +40,7 @@ pub fn is_v2_active(height: u64, params: &ConsensusParametersV2) -> bool {
     #[allow(clippy::absurd_extreme_comparisons)]
     let active = ACTIVATION_HEIGHT != 0
         && height >= ACTIVATION_HEIGHT
-        && params.version == ProtocolVersion::V2;
+        && params.version == ProtocolVersion::Initial;
     active
 }
 
@@ -69,8 +69,8 @@ impl ConsensusParametersV2 {
     /// Parameters for the private engineering testnet candidate (V1 profile only).
     pub fn for_private_engineering() -> Self {
         Self {
-            version: ProtocolVersion::V1,
-            schema_version: SchemaVersion::V1_LEGACY,
+            version: ProtocolVersion::Legacy,
+            schema_version: SchemaVersion::Legacy,
             chain_id: 0x5141_4E54, // "QANT" as u32
             genesis_hash: [0x00u8; 32],
             max_block_weight: 1_000_000,
@@ -89,8 +89,8 @@ impl ConsensusParametersV2 {
     /// Parameters for the public testnet candidate (V2, but ACTIVATION_HEIGHT = 0).
     pub fn for_testnet_candidate() -> Self {
         Self {
-            version: ProtocolVersion::V2,
-            schema_version: SchemaVersion::V2_INITIAL,
+            version: ProtocolVersion::Initial,
+            schema_version: SchemaVersion::Initial,
             chain_id: 0x5141_4E54, // "QANT" as u32 (1363527796)
             genesis_hash: [0x00u8; 32],
             max_block_weight: 1_000_000,
@@ -123,7 +123,7 @@ impl ConsensusParametersV2 {
     /// 13: future_timestamp_drift_ms (u64)
     /// 14: pow_suite (u16)
     /// 15: initial_validator_set_commitment (Hash32)
-    pub fn to_canonical_record(&self, schema: SchemaVersion) -> CanonicalRecord {
+    pub fn to_canonical_record(&self, _schema: SchemaVersion) -> CanonicalRecord {
         let mut record = CanonicalRecord::new();
         record.push_u8(1, self.version as u8).unwrap();
         record.push_u16(2, self.schema_version as u16).unwrap();

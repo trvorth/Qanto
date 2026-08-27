@@ -3,7 +3,7 @@
 //! No function in this module performs hashing; it only constructs canonical payloads.
 
 use crate::{
-    consensus_parameters::{ConsensusParametersV2, SchemaVersion},
+    consensus_parameters::SchemaVersion,
     hash::{BlockIdV2, DomainV2, HashV2},
     record::{CanonicalRecord, FieldSpec, SequenceSemantics, SequenceSpec, WireType},
 };

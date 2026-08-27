@@ -221,9 +221,9 @@ fn to_hex(bytes: &[u8]) -> String {
 
 #[test]
 fn protocol_version_v2_is_distinct() {
-    assert_eq!(ProtocolVersion::V1 as u8, 1);
-    assert_eq!(ProtocolVersion::V2 as u8, 2);
-    assert_ne!(ProtocolVersion::V1, ProtocolVersion::V2);
+    assert_eq!(ProtocolVersion::Legacy as u8, 1);
+    assert_eq!(ProtocolVersion::Initial as u8, 2);
+    assert_ne!(ProtocolVersion::Legacy, ProtocolVersion::Initial);
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn schema_version_registered_but_unactivated() {
         ACTIVATION_HEIGHT, 0,
         "V2 must remain unreachable until QIP-002 approval"
     );
-    assert_eq!(SchemaVersion::V2_INITIAL as u16, 1);
+    assert_eq!(SchemaVersion::Initial as u16, 1);
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn domain_registry_is_append_only_and_complete_for_v2_initial() {
 #[test]
 fn consensus_parameters_v2_canonical_bytes_match_golden_vector() {
     let params = ConsensusParametersV2::for_testnet_candidate();
-    let record = params.to_canonical_record(SchemaVersion::V2_INITIAL);
+    let record = params.to_canonical_record(SchemaVersion::Initial);
     let bytes = record.finish();
     let expected = include_bytes!("vectors/consensus_parameters.json");
     // expected contains { "canonical_bytes": "hex...", "hash_v2": "hex..." }
@@ -290,7 +290,7 @@ fn consensus_parameters_v2_canonical_bytes_match_golden_vector() {
     let hash = qanto_consensus_primitives::hash::hash_v2(
         DomainV2::ConsensusParameters,
         chain_id,
-        SchemaVersion::V2_INITIAL as u16,
+        SchemaVersion::Initial as u16,
         &bytes,
     );
     assert_eq!(hash.to_string(), expected["hash_v2"]);
@@ -298,7 +298,7 @@ fn consensus_parameters_v2_canonical_bytes_match_golden_vector() {
 
 #[test]
 fn domain_registry_canonical_bytes_match_golden_vector() {
-    let record = domain_registry_canonical_record(SchemaVersion::V2_INITIAL);
+    let record = domain_registry_canonical_record(SchemaVersion::Initial);
     let bytes = record.finish();
     let expected = include_bytes!("vectors/domain_registry.json");
     let expected: serde_json::Value = serde_json::from_slice(expected).unwrap();
@@ -351,7 +351,7 @@ fn transaction_body_v2_canonical_bytes_match_golden_vector() {
         50_000_000_000_000_000, // 50000 QNTO in base units (adjust per actual)
         &[],
         TESTNET_CHAIN_ID,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     );
     let bytes = body.finish();
     let expected = include_bytes!("vectors/transaction_v2.json");
@@ -391,7 +391,7 @@ fn transaction_signing_v2_roundtrip_and_verification() {
         1000,
         b"memo",
         TESTNET_CHAIN_ID,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     );
     let body_bytes = body.finish();
     let tx_id = TxIdV2::from_hash(hash_v2(
@@ -436,14 +436,14 @@ fn transaction_signing_v2_roundtrip_and_verification() {
     let expected_sender = AccountIdV2::from_hash(hash_v2(DomainV2::AccountId, 0, 0, &sender));
 
     // from_parts hardcodes chain_id=0, schema=0 for the body hash in the signing record,
-    // so verify() must be called with the same values (0, 0 = SchemaVersion::V1_LEGACY)
+    // so verify() must be called with the same values (0, 0 = SchemaVersion::Legacy)
     envelope
-        .verify(expected_sender, 0, SchemaVersion::V1_LEGACY)
+        .verify(expected_sender, 0, SchemaVersion::Legacy)
         .unwrap();
 
     // Re-verify with the same envelope and sender - canonical verification roundtrip
     envelope
-        .verify(expected_sender, 0, SchemaVersion::V1_LEGACY)
+        .verify(expected_sender, 0, SchemaVersion::Legacy)
         .unwrap();
 
     // Verify the signing record structure is well-formed (structure not exact bytes since ML-DSA is non-deterministic)
@@ -485,7 +485,7 @@ fn transaction_envelope_v2_rejects_tampered_signature() {
         1000,
         b"memo",
         TESTNET_CHAIN_ID,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     );
     let body_bytes = body.finish();
     let tx_id = TxIdV2::from_hash(hash_v2(
@@ -520,7 +520,7 @@ fn transaction_envelope_v2_rejects_tampered_signature() {
     let envelope = TransactionEnvelopeV2::from_parts(body_bytes, bad_sig, pubkey_bytes_vec);
     let expected_sender = AccountIdV2::from_hash(sender_hash);
     assert!(envelope
-        .verify(expected_sender, TESTNET_CHAIN_ID, SchemaVersion::V2_INITIAL)
+        .verify(expected_sender, TESTNET_CHAIN_ID, SchemaVersion::Initial)
         .is_err());
 }
 
@@ -560,7 +560,7 @@ fn block_core_v2_canonical_bytes_match_golden_vector() {
     let block_id = BlockIdV2::from_hash(hash_v2(
         DomainV2::BlockId,
         params.chain_id,
-        SchemaVersion::V2_INITIAL as u16,
+        SchemaVersion::Initial as u16,
         &bytes,
     ));
     assert_eq!(block_id.to_string(), expected["block_id_v2"]);
@@ -721,13 +721,13 @@ fn block_id_v2_chain_separation() {
     let id1 = BlockIdV2::from_hash(hash_v2(
         DomainV2::BlockId,
         params1.chain_id,
-        SchemaVersion::V2_INITIAL as u16,
+        SchemaVersion::Initial as u16,
         &bytes,
     ));
     let id2 = BlockIdV2::from_hash(hash_v2(
         DomainV2::BlockId,
         params2.chain_id,
-        SchemaVersion::V2_INITIAL as u16,
+        SchemaVersion::Initial as u16,
         &bytes,
     ));
     assert_ne!(id1, id2);
@@ -738,7 +738,7 @@ fn block_id_v2_chain_separation() {
 #[test]
 fn account_id_v2_matches_golden_vector() {
     let pubkey = [0x42u8; 1952]; // ML-DSA-65 (Dilithium3) public key size
-    let id = account_id_v2(&pubkey, TESTNET_CHAIN_ID, SchemaVersion::V2_INITIAL);
+    let id = account_id_v2(&pubkey, TESTNET_CHAIN_ID, SchemaVersion::Initial);
     let expected = include_bytes!("vectors/identity_v2.json");
     let expected: serde_json::Value = serde_json::from_slice(expected).unwrap();
     assert_eq!(id.to_string(), expected["account_id_v2"]);
@@ -747,7 +747,7 @@ fn account_id_v2_matches_golden_vector() {
 #[test]
 fn validator_id_v2_matches_golden_vector() {
     let pubkey = [0x43u8; 1952];
-    let id = validator_id_v2(&pubkey, TESTNET_CHAIN_ID, SchemaVersion::V2_INITIAL);
+    let id = validator_id_v2(&pubkey, TESTNET_CHAIN_ID, SchemaVersion::Initial);
     let expected = include_bytes!("vectors/identity_v2.json");
     let expected: serde_json::Value = serde_json::from_slice(expected).unwrap();
     assert_eq!(id.to_string(), expected["validator_id_v2"]);
@@ -758,9 +758,9 @@ fn identity_constant_time_comparison() {
     let pk1 = [0x11u8; 1952];
     let pk2 = [0x11u8; 1952];
     let pk3 = [0x22u8; 1952];
-    let id1 = account_id_v2(&pk1, TESTNET_CHAIN_ID, SchemaVersion::V2_INITIAL);
-    let id2 = account_id_v2(&pk2, TESTNET_CHAIN_ID, SchemaVersion::V2_INITIAL);
-    let id3 = account_id_v2(&pk3, TESTNET_CHAIN_ID, SchemaVersion::V2_INITIAL);
+    let id1 = account_id_v2(&pk1, TESTNET_CHAIN_ID, SchemaVersion::Initial);
+    let id2 = account_id_v2(&pk2, TESTNET_CHAIN_ID, SchemaVersion::Initial);
+    let id3 = account_id_v2(&pk3, TESTNET_CHAIN_ID, SchemaVersion::Initial);
 
     assert!(identities_equal_constant_time(&id1, &id2));
     assert!(!identities_equal_constant_time(&id1, &id3));
@@ -770,7 +770,7 @@ fn identity_constant_time_comparison() {
 #[test]
 fn state_root_v2_matches_golden_vector() {
     let root = HashV2::from_bytes([0x55u8; 32]);
-    let sr = state_root_v2(root, TESTNET_CHAIN_ID, SchemaVersion::V2_INITIAL);
+    let sr = state_root_v2(root, TESTNET_CHAIN_ID, SchemaVersion::Initial);
     let expected = include_bytes!("vectors/identity_v2.json");
     let expected: serde_json::Value = serde_json::from_slice(expected).unwrap();
     assert_eq!(sr.to_string(), expected["state_root_v2"]);
@@ -779,19 +779,19 @@ fn state_root_v2_matches_golden_vector() {
 #[test]
 fn consensus_parameters_hash_chain_separation() {
     let params = ConsensusParametersV2::for_testnet_candidate();
-    let record = params.to_canonical_record(SchemaVersion::V2_INITIAL);
+    let record = params.to_canonical_record(SchemaVersion::Initial);
     let bytes = record.finish();
 
     let hash1 = hash_v2(
         DomainV2::ConsensusParameters,
         1,
-        SchemaVersion::V2_INITIAL as u16,
+        SchemaVersion::Initial as u16,
         &bytes,
     );
     let hash2 = hash_v2(
         DomainV2::ConsensusParameters,
         2,
-        SchemaVersion::V2_INITIAL as u16,
+        SchemaVersion::Initial as u16,
         &bytes,
     );
     assert_ne!(
@@ -894,7 +894,7 @@ fn transaction_id_parity_body_envelope_replay() {
     let pubkey_array = get_pq_public_key_array(&kp);
     let pubkey_bytes_vec = pubkey_array.to_vec();
     // from_parts uses chain_id=0, schema=0 for body hash in signing record
-    let sender = account_id_v2(&pubkey_array, 0, SchemaVersion::V1_LEGACY);
+    let sender = account_id_v2(&pubkey_array, 0, SchemaVersion::Legacy);
 
     // Create via body with chain_id=0, schema=0 to match from_parts
     let body = TransactionBodyV2::new(
@@ -908,7 +908,7 @@ fn transaction_id_parity_body_envelope_replay() {
         1000,
         b"memo",
         0,
-        SchemaVersion::V1_LEGACY,
+        SchemaVersion::Legacy,
     );
     let tx_id_1 = body.tx_id;
 
@@ -928,7 +928,7 @@ fn transaction_id_parity_body_envelope_replay() {
 
     // Verify envelope extracts same TxIdV2 - must use same chain_id/schema as from_parts
     let tx_id_2 = envelope
-        .verify(sender, 0, SchemaVersion::V1_LEGACY)
+        .verify(sender, 0, SchemaVersion::Legacy)
         .unwrap();
     assert_eq!(
         tx_id_1, tx_id_2,
@@ -954,14 +954,14 @@ fn block_id_parity_header_replay_sync() {
     });
 
     // Node validation path
-    let block_id_1 = block_id_v2(params.chain_id, SchemaVersion::V2_INITIAL as u16, &block);
+    let block_id_1 = block_id_v2(params.chain_id, SchemaVersion::Initial as u16, &block);
 
     // Sync/replay path: re-encode and hash
     let bytes = block.canonical_bytes();
     let block_id_2 = BlockIdV2::from_hash(hash_v2(
         DomainV2::BlockId,
         params.chain_id,
-        SchemaVersion::V2_INITIAL as u16,
+        SchemaVersion::Initial as u16,
         &bytes,
     ));
     assert_eq!(block_id_1, block_id_2);
@@ -1001,10 +1001,10 @@ fn state_root_parity_execution_and_verification() {
     let schema = TESTNET_SCHEMA as u16;
 
     // Execution path (after applying block)
-    let sr_1 = state_root_v2(state_hash, chain_id, SchemaVersion::V2_INITIAL);
+    let sr_1 = state_root_v2(state_hash, chain_id, SchemaVersion::Initial);
 
     // Verification path (checking block's state_root)
-    let sr_2 = state_root_v2(state_hash, chain_id, SchemaVersion::V2_INITIAL);
+    let sr_2 = state_root_v2(state_hash, chain_id, SchemaVersion::Initial);
 
     assert_eq!(sr_1, sr_2);
 }
@@ -1110,7 +1110,7 @@ fn cross_crate_transaction_body_matches_node_construction() {
         expected["tx_value"].as_u64().unwrap() as u128,
         &hex::decode(expected["tx_payload"].as_str().unwrap()).unwrap(),
         expected["chain_id"].as_u64().unwrap() as u32,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     );
     assert_eq!(
         hex::encode(body.canonical_bytes()),

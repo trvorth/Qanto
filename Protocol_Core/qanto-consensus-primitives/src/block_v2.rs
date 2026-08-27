@@ -1,14 +1,8 @@
 //! V2 canonical block core, Merkle tree, chain work, and BlockIdV2 derivation.
 
-use crate::{
-    consensus_parameters::{ConsensusParametersV2, SchemaVersion},
-    hash::{hash_v2, BlockIdV2, DomainV2, HashV2, TxIdV2, WorkHashV2},
-    record::{CanonicalRecord, WireType},
-    v2_records::{
-        block_core_v2, pow_work_record, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
-        BLOCK_CORE_SPECS,
-    },
-};
+use crate::hash::{hash_v2, BlockIdV2, DomainV2, HashV2, TxIdV2, WorkHashV2};
+use crate::record::CanonicalRecord;
+use crate::v2_records::{block_core_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root, pow_work_record};
 
 /// V2 BlockCore with canonical encoding.
 #[derive(Clone, Debug, Eq, PartialEq)]

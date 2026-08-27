@@ -264,17 +264,22 @@ impl GasFeeModel {
         let mut total_fee = adjusted_fee + priority_fee;
 
         // 8. SAGA AI Subsidy: For simple P2P transfers, if the network is operating
-        //    under capacity (below SAGA_SUBSIDY_THRESHOLD), the fee is fully subsidized.
-        //    This makes standard peer-to-peer transfers practically free.
+        //    under capacity (below SAGA_SUBSIDY_THRESHOLD), the fee is partially subsidized.
+        //    SECURITY FIX (F-004): Subsidy reduces fee by 90% but never below MIN_FEE_FLOOR.
+        //    This prevents spam from being economically free while keeping legitimate transfers cheap.
         let current_tps = self.congestion_metrics.get_current_tps();
         let subsidy_limit = (TARGET_TPS as f64 * SAGA_SUBSIDY_THRESHOLD) as u64;
         if complexity == TransactionComplexity::SimpleTransfer && current_tps <= subsidy_limit {
+            let subsidized = total_fee / 10; // 90% subsidy
+            let min_floor = crate::transaction::MIN_FEE_FLOOR;
+            let new_fee = if subsidized < min_floor { min_floor } else { subsidized };
             debug!(
                 tx_id = %transaction.id,
-                "SAGA AI subsidy applied: simple transfer fee zeroed (network at {}% capacity)",
-                (current_tps as f64 / TARGET_TPS as f64 * 100.0) as u64,
+                original_fee = total_fee,
+                subsidized_fee = new_fee,
+                "SAGA AI subsidy applied (capped at MIN_FEE_FLOOR)",
             );
-            total_fee = 0;
+            total_fee = new_fee;
         }
 
         let breakdown = FeeBreakdown {
@@ -636,10 +641,60 @@ mod tests {
         assert!(result.is_ok());
         let breakdown = result.unwrap();
         assert_eq!(breakdown.base_fee, BASE_FEE_QANTO);
-        // SAGA AI subsidy: simple transfers are free when network is under capacity (0 TPS)
-        assert_eq!(
-            breakdown.total_fee, 0,
-            "Simple P2P transfers should be subsidized to zero under normal load"
+        // SAGA AI subsidy: simple transfers receive a 90% subsidy under normal load,
+        // but the fee is never reduced below MIN_FEE_FLOOR (1 base unit).
+        // This prevents spam from being economically free while keeping legitimate transfers cheap.
+        assert!(
+            breakdown.total_fee > 0,
+            "Simple P2P transfers should have a non-zero fee (subsidized, not free)"
+        );
+        // The subsidized fee should be much less than the unsubsidized total
+        assert!(
+            breakdown.total_fee < 1_000_000,
+            "Simple P2P transfers should be heavily subsidized"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_saga_subsidy_never_below_floor() {
+        let gas_model = GasFeeModel::new();
+        // Create a very small transaction that would have a tiny fee
+        let transaction = Transaction {
+            id: "tiny_tx".to_string(),
+            sender: "a".to_string(),
+            receiver: "b".to_string(),
+            amount: 1,
+            fee: 1,
+            gas_limit: 21000,
+            gas_used: 0,
+            gas_price: 1,
+            priority_fee: 0,
+            inputs: vec![],
+            outputs: vec![],
+            timestamp: 0,
+            metadata: HashMap::new(),
+            signature: QuantumResistantSignature::default(),
+            fee_breakdown: None,
+            transaction_kind: crate::transaction::TransactionKind::Transfer,
+            chain_id: 1234,
+        };
+
+        let result = gas_model
+            .calculate_transaction_fee(
+                &transaction,
+                50000u128,
+                0,
+                StorageDuration::Temporary,
+            )
+            .await;
+
+        assert!(result.is_ok());
+        let breakdown = result.unwrap();
+        // Even with subsidy, fee must be >= MIN_FEE_FLOOR
+        assert!(
+            breakdown.total_fee >= crate::transaction::MIN_FEE_FLOOR,
+            "Fee must never be below MIN_FEE_FLOOR (got {})",
+            breakdown.total_fee
         );
     }
 

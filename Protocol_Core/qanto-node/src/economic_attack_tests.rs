@@ -40,7 +40,7 @@ async fn grow_chain_for_val(
     let val_addr = qanto_core::protocol_identity::validator_id_v2(
         val_pk.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     for i in 1..=length {
@@ -81,13 +81,13 @@ async fn test_stake_concentration() {
     let val_a = qanto_core::protocol_identity::validator_id_v2(
         pk_a.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     let val_b = qanto_core::protocol_identity::validator_id_v2(
         pk_b.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
 

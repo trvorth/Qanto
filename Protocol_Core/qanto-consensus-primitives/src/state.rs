@@ -1,6 +1,4 @@
-use crate::merkle::merkle_root;
-use crate::{hash_v2, DomainV2, HashV2, StateRootV2};
-use std::collections::HashMap;
+use crate::hash::{hash_v2, DomainV2, HashV2, StateRootV2};
 
 /// Error returned when state trie operations fail.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,6 +50,7 @@ enum TrieNode {
 
 impl TrieNode {
     /// Returns a None option for initializing the children array.
+    #[allow(dead_code)]
     const fn null_child() -> Option<Box<TrieNode>> {
         None
     }
@@ -75,16 +74,19 @@ impl TrieNode {
     }
 
     /// Checks if the node is null.
+    #[allow(dead_code)]
     fn is_null(&self) -> bool {
         matches!(self, TrieNode::Null)
     }
 
     /// Checks if the node is a leaf.
+    #[allow(dead_code)]
     fn is_leaf(&self) -> bool {
         matches!(self, TrieNode::Leaf { .. })
     }
 
     /// Gets the value stored at this node, if any.
+    #[allow(dead_code)]
     fn get_value(&self) -> Option<&HashV2> {
         match self {
             TrieNode::Leaf { value, .. } => Some(value),

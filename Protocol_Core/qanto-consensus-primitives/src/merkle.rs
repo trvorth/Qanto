@@ -1,5 +1,4 @@
-use crate::{hash_v2, DomainV2, HashV2};
-use core::convert::TryFrom;
+use crate::hash::{hash_v2, DomainV2, HashV2};
 
 /// Error returned when Merkle tree operations fail.
 #[derive(Clone, Debug, Eq, PartialEq)]

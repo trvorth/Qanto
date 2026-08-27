@@ -6,7 +6,7 @@ use crate::{
     hash::{hash_v2, AccountIdV2, DomainV2, HashV2, TxIdV2},
     record::{CanonicalRecord, DecodedRecord, FieldSpec, RecordError, WireType},
     v2_records::{
-        transaction_body_v2, ACCOUNT_ID_SPECS, TX_BODY_SPECS, TX_ENVELOPE_SPECS, TX_SIGNING_SPECS,
+        transaction_body_v2, TX_BODY_SPECS, TX_ENVELOPE_SPECS, TX_SIGNING_SPECS,
     },
 };
 
@@ -116,7 +116,7 @@ impl TransactionEnvelopeV2 {
             public_key,
             tx_body_hash.as_bytes(),
             0,
-            SchemaVersion::V2_INITIAL,
+            SchemaVersion::Initial,
         );
         let canonical = Self::encode_envelope(&body_bytes, &signing);
         Self {

@@ -48,7 +48,7 @@ async fn create_test_validator(
     let validator_addr = validator_id_v2(
         pk.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     let account_addr = account_address_v2(1234, pk.as_bytes()).unwrap();

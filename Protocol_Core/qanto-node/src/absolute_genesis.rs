@@ -431,7 +431,7 @@ pub fn compute_genesis_commitments(
         .into_bytes(),
     );
     let allocation_state_root =
-        state_root_v2(state_root_hash, network_chain_id, SchemaVersion::V2_INITIAL);
+        state_root_v2(state_root_hash, network_chain_id, SchemaVersion::Initial);
 
     let validator_id = decode_hash32(&document.genesis_validator, "genesisValidator")?;
     let validator_public_key_hex = required_public_key(
@@ -451,7 +451,7 @@ pub fn compute_genesis_commitments(
     let derived_validator = validator_id_v2(
         validator_pubkey_bytes,
         network_chain_id,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     )
     .to_string();
     if derived_validator != document.genesis_validator {
@@ -643,7 +643,7 @@ fn validate_genesis_document(
     let derived_validator = validator_id_v2(
         validator_pubkey_bytes,
         network_chain_id,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     )
     .to_string();
     if derived_validator != genesis_validator {
@@ -958,7 +958,7 @@ mod tests {
             genesis_validator: validator_id_v2(
                 pk_bytes,
                 1234,
-                qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+                qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
             )
             .to_string(),
             genesis_validator_public_key: Some(hex::encode(validator_public_key)),

@@ -163,7 +163,7 @@ mod tests {
 
         assert_ne!(
             account_address_v2(1234, &public_key).unwrap(),
-            validator_id_v2(&public_key, 1234, SchemaVersion::V2_INITIAL).to_string()
+            validator_id_v2(&public_key, 1234, SchemaVersion::Initial).to_string()
         );
         assert_ne!(
             account_address_v2(1234, &public_key).unwrap(),

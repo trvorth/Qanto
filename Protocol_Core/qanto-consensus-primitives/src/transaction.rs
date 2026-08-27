@@ -1,8 +1,7 @@
 use crate::record::{
-    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-    WireType,
+    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, WireType,
 };
-use crate::{hash_v2, DomainV2, HashV2, TxIdV2};
+
 
 /// Error returned when a transaction fails consensus validation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,7 +122,7 @@ impl Transaction {
         let bytes = record.finish();
 
         // Decode it back to ensure it's canonical
-        let decoded = DecodedRecord::decode(&bytes)?;
+        let _decoded = DecodedRecord::decode(&bytes)?;
 
         // Validate against the expected schema
         let spec = Transaction::transaction_spec();

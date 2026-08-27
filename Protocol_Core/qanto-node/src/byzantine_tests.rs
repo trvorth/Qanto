@@ -63,7 +63,7 @@ async fn test_byzantine_double_signing_rejected_without_unbound_slashing() {
     let validator_address = qanto_core::protocol_identity::validator_id_v2(
         pk.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     let initial_stake = 1_000_000 * crate::Q_SCALE;
@@ -205,7 +205,7 @@ async fn test_clock_drift_guard_positive_and_negative() {
     let validator_address = qanto_core::protocol_identity::validator_id_v2(
         pk.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     dag.validators

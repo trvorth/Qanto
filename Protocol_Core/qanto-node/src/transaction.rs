@@ -669,7 +669,7 @@ impl Transaction {
         consensus_params: &ConsensusParametersV2,
     ) -> Result<(), TransactionError> {
         // Verify that we're using V2 parameters
-        if consensus_params.version != ProtocolVersion::V2 {
+        if consensus_params.version != ProtocolVersion::Initial {
             return Err(TransactionError::InvalidStructure(
                 "V2 transaction requires V2 consensus parameters".to_string(),
             ));
@@ -826,7 +826,7 @@ impl Transaction {
         consensus_params: &ConsensusParametersV2,
     ) -> Result<Self, TransactionError> {
         // Validate that we're using V2 parameters
-        if consensus_params.version != ProtocolVersion::V2 {
+        if consensus_params.version != ProtocolVersion::Initial {
             return Err(TransactionError::InvalidStructure(
                 "V2 transaction requires V2 consensus parameters".to_string(),
             ));
@@ -2062,9 +2062,8 @@ impl Transaction {
     pub fn verify_signatures_batch_parallel(
         transactions: &[Transaction],
         consensus_params: &ConsensusParametersV2,
-        height: u64,
+        _height: u64,
     ) -> Vec<bool> {
-        let consensus_params = std::sync::Arc::new(consensus_params.clone());
         use rayon::prelude::*;
         transactions
             .par_iter()

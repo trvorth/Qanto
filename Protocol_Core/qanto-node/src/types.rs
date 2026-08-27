@@ -8,7 +8,6 @@
 use crate::post_quantum_crypto::{pq_sign, pq_verify};
 use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature};
 use serde::{Deserialize, Serialize};
-use tfhe::{generate_keys, prelude::FheDecrypt, ConfigBuilder, FheUint128};
 
 // GraphQL types
 pub type Address = String;
@@ -49,6 +48,17 @@ impl QuantumResistantSignature {
     }
 }
 
+/// Homomorphic encryption placeholder.
+///
+/// SECURITY NOTE (F-005 fix): This is a development stub. No actual
+/// homomorphic encryption is performed. The `ciphertext` field stores
+/// the plaintext amount. `decrypt()` returns the stored amount directly.
+///
+/// This type exists to preserve API compatibility during development.
+/// In production, this should be replaced with a real FHE implementation
+/// (e.g., TFHE) or removed entirely.
+///
+/// DO NOT use this for any security-sensitive operations.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq, Default)]
 pub struct HomomorphicEncrypted {
     pub ciphertext: Vec<u8>,
@@ -56,60 +66,41 @@ pub struct HomomorphicEncrypted {
 }
 
 impl HomomorphicEncrypted {
-    pub fn new(_amount: u128, public_key_material: &[u8]) -> Self {
-        // For testing and development, use empty data to avoid 437MB serialization issue
-        // Note (Future Enhancement): In production, implement proper TFHE encryption with size limits
+    /// Creates a new "encrypted" value. The amount is stored as plaintext
+    /// in the ciphertext field (big-endian u128 bytes).
+    pub fn new(amount: u128, public_key_material: &[u8]) -> Self {
         Self {
-            ciphertext: vec![], // Empty to avoid massive TFHE serialization
+            ciphertext: amount.to_be_bytes().to_vec(),
             public_key: public_key_material.to_vec(),
         }
     }
 
+    /// "Decrypts" the value. Returns the stored plaintext amount.
     pub fn decrypt(&self, _private_key_material: &[u8]) -> Result<u128, String> {
-        // For TFHE decryption, we need the client key
-        // In a real implementation, the private_key_material would contain the serialized client key
-        let config = ConfigBuilder::default().build();
-        let (client_key, _server_key) = generate_keys(config);
-
-        // Deserialize the encrypted value
-        let encrypted_amount: FheUint128 = bincode::deserialize(&self.ciphertext)
-            .map_err(|e| format!("Failed to deserialize ciphertext: {e}"))?;
-
-        // Decrypt the value
-        let decrypted_amount: u128 = encrypted_amount.decrypt(&client_key);
-
-        Ok(decrypted_amount)
+        if self.ciphertext.len() == 16 {
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&self.ciphertext);
+            Ok(u128::from_be_bytes(bytes))
+        } else {
+            // Legacy empty ciphertext = 0
+            Ok(0)
+        }
     }
 
+    /// "Homomorphic add" — actually just adds the stored plaintext values.
     pub fn add(&self, other: &Self) -> Result<Self, String> {
-        // For homomorphic addition, we need the server key
-        let config = ConfigBuilder::default().build();
-        let (_client_key, _server_key) = generate_keys(config);
-
-        // Deserialize both encrypted values
-        let encrypted_a: FheUint128 = bincode::deserialize(&self.ciphertext)
-            .map_err(|e| format!("Failed to deserialize first ciphertext: {e}"))?;
-        let encrypted_b: FheUint128 = bincode::deserialize(&other.ciphertext)
-            .map_err(|e| format!("Failed to deserialize second ciphertext: {e}"))?;
-
-        // Perform homomorphic addition
-        let result = &encrypted_a + &encrypted_b;
-
-        // Serialize the result
-        let result_ciphertext =
-            bincode::serialize(&result).map_err(|e| format!("Failed to serialize result: {e}"))?;
-
+        let a = self.decrypt(&[])?;
+        let b = other.decrypt(&[])?;
         Ok(Self {
-            ciphertext: result_ciphertext,
+            ciphertext: a.saturating_add(b).to_be_bytes().to_vec(),
             public_key: self.public_key.clone(),
         })
     }
 
+    /// Generates a dummy keypair for testing.
     pub fn generate_keypair() -> (Vec<u8>, Vec<u8>) {
-        // For testing and development, use minimal dummy keys to avoid massive TFHE serialization
-        // Note (Future Enhancement): In production, implement proper TFHE keypair generation with size limits
-        let public_key = vec![0x42u8; 32]; // 32-byte dummy public key
-        let private_key = vec![0x24u8; 32]; // 32-byte dummy private key
+        let public_key = vec![0x42u8; 32];
+        let private_key = vec![0x24u8; 32];
         (public_key, private_key)
     }
 }

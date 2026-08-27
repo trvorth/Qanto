@@ -1340,13 +1340,13 @@ async fn test_block_roundtrip_determinism() {
         validator: qanto_core::protocol_identity::validator_id_v2(
             pk_array,
             1234,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         )
         .to_string(),
         miner: qanto_core::protocol_identity::validator_id_v2(
             pk_array,
             1234,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         )
         .to_string(),
         timestamp: 1625000000,

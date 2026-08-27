@@ -338,7 +338,7 @@ fn validate_wallet_payload(
     let expected_validator = validator_id_v2(
         pq_public_bytes,
         WALLET_NETWORK_CHAIN_ID,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     );
     let expected_validator_str = expected_validator.to_string();
 
@@ -427,7 +427,7 @@ pub(crate) fn validate_unlocked_identity(material: &UnlockedKeyMaterial) -> Resu
     let expected_validator = validator_id_v2(
         pq_public_bytes,
         material.network_chain_id,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     );
     let expected_validator_str = expected_validator.to_string();
     if material.validator_id != expected_validator_str {
@@ -458,7 +458,7 @@ fn build_wallet_payload(mnemonic: String) -> Result<WalletSecretPayload, String>
     let validator_id = validator_id_v2(
         pq_pubkey_bytes,
         WALLET_NETWORK_CHAIN_ID,
-        SchemaVersion::V2_INITIAL,
+        SchemaVersion::Initial,
     );
 
     Ok(WalletSecretPayload {
@@ -801,7 +801,7 @@ mod tests {
             validator_id_v2(
                 &public_key,
                 WALLET_NETWORK_CHAIN_ID,
-                qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL
+                qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial
             )
             .to_string(),
             "f80cd1235d801660b8d9d38f5858903c940c4514882f9945df24475cbe075553"

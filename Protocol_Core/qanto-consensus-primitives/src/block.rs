@@ -1,8 +1,7 @@
+use crate::hash::{hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2};
 use crate::record::{
-    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-    WireType,
+    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec, WireType,
 };
-use crate::{hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2};
 
 /// Error returned when a block fails consensus validation.
 #[derive(Clone, Debug, Eq, PartialEq)]

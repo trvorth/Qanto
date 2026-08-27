@@ -12,7 +12,7 @@ use crate::{
 #[test]
 fn test_imports() {
     // Just verify we can reference the types
-    let _ = ProtocolVersion::V1;
-    let _ = SchemaVersion::V2_INITIAL;
+    let _ = ProtocolVersion::Legacy;
+    let _ = SchemaVersion::Initial;
     let _ = ACTIVATION_HEIGHT;
 }

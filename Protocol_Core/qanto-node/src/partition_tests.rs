@@ -36,7 +36,7 @@ async fn grow_chain(
         let val_addr = qanto_core::protocol_identity::validator_id_v2(
             val_pk.as_array(),
             1234,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         )
         .to_string();
         // Collect tips
@@ -75,13 +75,13 @@ async fn partitioned_single_tip_views_never_synthesize_finality() {
     let validator_a = qanto_core::protocol_identity::validator_id_v2(
         pk_a.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     let validator_b = qanto_core::protocol_identity::validator_id_v2(
         pk_b.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
 
@@ -132,13 +132,13 @@ async fn partition_healing_rejects_a_non_tip_branch_without_branch_state() {
     let validator_a = qanto_core::protocol_identity::validator_id_v2(
         pk_a.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     let validator_b = qanto_core::protocol_identity::validator_id_v2(
         pk_b.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     for dag in [&dag_a, &dag_b] {

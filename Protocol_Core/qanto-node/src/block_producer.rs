@@ -208,7 +208,7 @@ impl SoloProducer {
         let validator_id = qanto_core::protocol_identity::validator_id_v2(
             qr_pk_array,
             chain_id,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         )
         .to_string();
         let chain_id_to_mine: u32 = 0;
@@ -734,7 +734,7 @@ mod tests {
         let validator_id_v2 = qanto_core::protocol_identity::validator_id_v2(
             validator_pk_array,
             1234,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         )
         .to_string();
         // Legacy validator_id for wallet.validator_id() (uses VALIDATOR_DOMAIN_V2)

@@ -97,7 +97,7 @@ const BRIDGE_PROOF_VERIFIER_AVAILABLE: bool = false;
 /// must be migrated by replaying from a new, explicitly versioned genesis.
 pub const QANTO_BLOCK_PROTOCOL_VERSION_V2: u16 = 2;
 pub const SCHEMA_VERSION_V2_INITIAL: u16 =
-    qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL as u16;
+    qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial as u16;
 const BLOCK_SIGNING_SCHEMA_V2: u16 = 2;
 const BLOCK_ID_SCHEMA_V2: u16 = 2;
 
@@ -653,7 +653,7 @@ impl QantoBlock {
             let expected_validator = qanto_core::protocol_identity::validator_id_v2(
                 pk_bytes,
                 network_chain_id,
-                qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+                qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
             );
             if data.validator != expected_validator.to_string() {
                 return Err(QantoDAGError::InvalidBlock(
@@ -845,7 +845,7 @@ impl QantoBlock {
         Ok(hash_v2(
             DomainV2::BlockCore,
             data.network_chain_id,
-            SchemaVersion::V2_INITIAL as u16,
+            SchemaVersion::Initial as u16,
             &core_record,
         )
         .into_bytes())
@@ -962,7 +962,7 @@ impl QantoBlock {
             let expected_validator = qanto_core::protocol_identity::validator_id_v2(
                 pk_bytes,
                 network_chain_id,
-                qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+                qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
             );
             if self.validator != expected_validator.to_string() || self.miner != self.validator {
                 return Err(QantoDAGError::InvalidBlock(
@@ -1041,7 +1041,7 @@ impl QantoBlock {
         let validator_id = qanto_core::protocol_identity::validator_id_v2(
             pk_bytes,
             network_chain_id,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         );
         let reward_address = qanto_core::protocol_identity::account_address_v2(
             network_chain_id,
@@ -1145,7 +1145,7 @@ impl QantoBlock {
             let expected_validator = qanto_core::protocol_identity::validator_id_v2(
                 pk_bytes,
                 network_chain_id,
-                qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+                qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
             );
             if self.validator != expected_validator.to_string() {
                 return Err(QantoDAGError::InvalidBlock(
@@ -2849,7 +2849,7 @@ impl QantoDAG {
         let expected_validator_id = qanto_core::protocol_identity::validator_id_v2(
             pk_bytes,
             network_chain_id,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         );
         let expected_validator_str = expected_validator_id.to_string();
         if validator_address != expected_validator_str {
@@ -3839,12 +3839,12 @@ impl QantoDAG {
         let validator_id = qanto_core::protocol_identity::validator_id_v2(
             validator_pubkey_bytes,
             block.chain_id,
-            SchemaVersion::V2_INITIAL,
+            SchemaVersion::Initial,
         );
         let miner_id = qanto_core::protocol_identity::validator_id_v2(
             miner_pubkey_bytes,
             block.chain_id,
-            SchemaVersion::V2_INITIAL,
+            SchemaVersion::Initial,
         );
 
         // Compute transaction root using V2 typed Merkle
@@ -3856,7 +3856,7 @@ impl QantoDAG {
                 let body_hash = hash_v2(
                     DomainV2::TxBody,
                     block.chain_id,
-                    SchemaVersion::V2_INITIAL as u16,
+                    SchemaVersion::Initial as u16,
                     &tx_bytes,
                 );
                 qanto_consensus_primitives::hash::TxIdV2::from_hash(body_hash)
@@ -3869,7 +3869,7 @@ impl QantoDAG {
                 let empty_hash = hash_v2(
                     DomainV2::TxMerkleEmpty,
                     block.chain_id,
-                    SchemaVersion::V2_INITIAL as u16,
+                    SchemaVersion::Initial as u16,
                     &empty,
                 );
                 let root_rec = tx_merkle_root(qanto_consensus_primitives::hash::TxIdV2::from_hash(
@@ -3879,7 +3879,7 @@ impl QantoDAG {
                 hash_v2(
                     DomainV2::TxMerkleRoot,
                     block.chain_id,
-                    SchemaVersion::V2_INITIAL as u16,
+                    SchemaVersion::Initial as u16,
                     &root_rec,
                 )
             } else {
@@ -3890,7 +3890,7 @@ impl QantoDAG {
                         qanto_consensus_primitives::hash::TxIdV2::from_hash(hash_v2(
                             DomainV2::TxMerkleLeaf,
                             block.chain_id,
-                            SchemaVersion::V2_INITIAL as u16,
+                            SchemaVersion::Initial as u16,
                             &leaf_rec,
                         ))
                     })
@@ -3906,7 +3906,7 @@ impl QantoDAG {
                             hash_v2(
                                 DomainV2::TxMerkleNode,
                                 block.chain_id,
-                                SchemaVersion::V2_INITIAL as u16,
+                                SchemaVersion::Initial as u16,
                                 &node_rec,
                             ),
                         ));
@@ -3918,7 +3918,7 @@ impl QantoDAG {
                 hash_v2(
                     DomainV2::TxMerkleRoot,
                     block.chain_id,
-                    SchemaVersion::V2_INITIAL as u16,
+                    SchemaVersion::Initial as u16,
                     &root_rec,
                 )
             }
@@ -3970,7 +3970,7 @@ impl QantoDAG {
             hash_v2(
                 DomainV2::BlockCore,
                 block.chain_id,
-                SchemaVersion::V2_INITIAL as u16,
+                SchemaVersion::Initial as u16,
                 &core_bytes,
             )
             .into_bytes(),
@@ -3979,13 +3979,13 @@ impl QantoDAG {
         // Verify V2 PoW using canonical qanhash_v2
         let claimed_work = qanhash_v2(
             block.chain_id,
-            SchemaVersion::V2_INITIAL as u16,
+            SchemaVersion::Initial as u16,
             block_core_hash,
             block.nonce,
         );
         let pow_valid = verify_qanhash_v2(
             block.chain_id,
-            SchemaVersion::V2_INITIAL as u16,
+            SchemaVersion::Initial as u16,
             block_core_hash,
             block.nonce,
             claimed_work,
@@ -6993,7 +6993,7 @@ mod determinism_tests {
         let validator_id = qanto_core::protocol_identity::validator_id_v2(
             pk_bytes,
             network_chain_id,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         );
         let mut block = QantoBlock::new(QantoBlockCreationData {
             validator_private_key: signing_key.clone(),
@@ -7056,7 +7056,7 @@ mod determinism_tests {
         let validator_id = qanto_core::protocol_identity::validator_id_v2(
             pk_bytes,
             network_chain_id,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         );
         let block = QantoBlock::new(QantoBlockCreationData {
             validator_private_key: signing_key.clone(),

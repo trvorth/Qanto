@@ -47,7 +47,7 @@ async fn create_test_validator(
     let validator_addr = validator_id_v2(
         pk.as_array(),
         1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
     )
     .to_string();
     dag.validators
@@ -359,7 +359,7 @@ mod tests {
         let validator_addr = validator_id_v2(
             pk.as_array(),
             1234,
-            qanto_consensus_primitives::consensus_parameters::SchemaVersion::V2_INITIAL,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
         )
         .to_string();
         let initial_stake = 1_000_000 * crate::Q_SCALE;
