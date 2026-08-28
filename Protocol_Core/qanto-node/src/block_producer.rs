@@ -12,7 +12,7 @@ use crate::miner::Miner;
 use crate::qantodag::{QantoDAG, QantoDAGError};
 use crate::types::UTXO;
 use crate::wallet::Wallet;
-use hex;
+// use hex;
 use qanto_consensus_primitives::{is_v2_active, ConsensusParametersV2, SchemaVersion};
 use qanto_core::protocol_identity::{account_id_v2, validator_id_v2};
 

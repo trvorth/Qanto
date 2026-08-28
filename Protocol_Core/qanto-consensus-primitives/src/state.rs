@@ -182,7 +182,7 @@ impl TrieNode {
                         // Insert existing leaf into branch
                         if let TrieNode::Branch {
                             children,
-                            value: branch_value,
+                            value: _branch_value,
                         } = &mut branch
                         {
                             children[existing_nibble as usize] = Some(Box::new(TrieNode::Leaf {

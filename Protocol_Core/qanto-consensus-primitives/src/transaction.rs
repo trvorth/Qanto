@@ -300,7 +300,6 @@ impl Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DomainV2, HashV2};
 
     const TEST_CHAIN_ID: u32 = 1_234;
     const TEST_SCHEMA: u16 = 2;

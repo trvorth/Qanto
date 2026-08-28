@@ -287,9 +287,9 @@ An attacker can flood with valid simple transfers to keep TPS low, triggering SA
 ### K1. Cryptographic Inventory
 
 | Component | Algorithm | Library | Key Size | Sig Size | Status |
-|---|---|---|---|---|---|
+|-----------|-----------|---------|----------|----------|--------|
 | Transaction signatures | ML-DSA-65 (Dilithium3) | `dilithium` crate | 1952B pk / 4032B sk | 3309B | **CONFIRMED active** |
-| Wallet identity | Ed25519 | `ed25519-dalek` | 32B / 32B | 64B | **DEPRECATED** (hybrid) |
+| Wallet identity | Ed25519 | `ed25519-dalek` | 32B / 32B | 64B | **ACTIVE** (not PQ-safe) |
 | Block signing | ML-DSA-65 | via `post_quantum_crypto` | — | — | Active (V2) |
 | Node P2P identity | Ed25519 | `libp2p::identity` | 32B | — | Active |
 | Hashing | QantoHash (custom sha3) | `myblockchain::qanto_hash` | — | 32B | Active |
@@ -298,23 +298,57 @@ An attacker can flood with valid simple transfers to keep TPS low, triggering SA
 | Wallet encryption | AES-256-GCM | `aes_gcm` | — | — | Active |
 | Homomorphic encryption | TFHE (FheUint128) | `tfhe` | — | — | **STUB (replaced)** |
 | Transport KEM | None | — | — | — | **NOT IMPLEMENTED** |
+| P-256 signature | Custom HMAC-based (non-standard) | `qanto_native_crypto` | 64B pk / 32B sk | 64B | **NON-STANDARD** |
 
 ### K2. Post-Quantum Status
 
-- **ML-DSA-65** is the NIST-standardized FIPS 204 algorithm (finalized 2024). Parameter set 65 provides NIST Level 3 security.
-- Implementation uses `dilithium` Rust crate wrapping C reference implementation.
-- **Domain separation** is comprehensive (26+ domains in V2 registry).
-- **Ed25519 remains in hybrid**: V2 transactions support both classical and PQ, but grace period penalty system forces migration.
-- **Harvest-now-forge-later risk**: Ed25519 public keys exposed in hybrid scheme. Migration to pure-PQ possible via grace-period mechanism.
+- **ML-DSA-65** is the NIST-standardized FIPS 204 algorithm (finalized August 2024). Parameter set 65 provides NIST security category 5 (~256-bit post-quantum security). The primary implementation uses the `dilithium` Rust crate.
+- **Legacy fallback:** A `pqcrypto-legacy` feature flag exists that switches to the older `pqcrypto_dilithium` crate. This creates two code paths that must both be correct.
+- **Deterministic key generation:** PQ keypairs are generated deterministically from a 32-byte seed via `DilithiumKeyPair::generate_deterministic(ML_DSA_65, &seed)`. The seed MUST be cryptographically random (from `OsRng`). Same seed → same keypair (reproducible), so seed reuse is catastrophic.
+- **Domain separation:** Comprehensive (26+ domains in V2 registry, `DomainV2` enum 0x0001-0x0082). Every V2 hash includes 8-byte magic, domain code, chain_id, schema, payload length.
+- **Ed25519 remains fully active:** V2 transactions support both classical Ed25519 and PQ ML-DSA-65. Ed25519 is NOT post-quantum secure (vulnerable to Shor's algorithm).
+- **P-256 custom scheme:** The P-256 implementation in `qanto_native_crypto.rs` is NOT real ECDSA or Schnorr. It uses a custom HMAC-like construction (`sig[0..32] = HMAC-SHA3(priv_key || msg_hash)`, `sig[32..64] = HMAC-SHA3(sig[0..32] || pub_key || msg_hash)`). This is a non-standard, unaudited construction that should NOT be used for production security.
 
-### K3. KEM
+### K3. Verification Correctness
 
-- **No KEM** is implemented for transport encryption. P2P uses `noise` framework (X25519 — classical ECDH). **Not PQ-secure** for transport layer.
-- Domain registry includes `P2pEnvelope` but no ML-KEM is wired in.
+- The `dilithium` crate's `DilithiumKeyPair::verify()` is used directly for PQ signature verification.
+- A regression test (`legacy_hash_forgery_formula_is_rejected` in `qanto_native_crypto.rs:1070`) documents a previous vulnerability where the `S` portion of the signature could be reconstructed from public data. The current implementation correctly rejects such forged signatures.
+- Constant-time comparison via `subtle::ConstantTimeEq` is used for V2 identity hashes and P-256 signature `s`-value checks.
+- Ed25519 verification uses `ed25519_dalek` which provides constant-time verification.
 
-### K4. PQC Verdict
+### K4. Key Management
 
-**PARTIAL.** Transaction/block signatures are PQ-safe (ML-DSA-65). Transport (Noise/X25519) and node identity (Ed25519) remain classical. Codebase is structured for hybrid migration but has not completed it.
+- **Zeroization:** All private key types implement `Zeroize`/`ZeroizeOnDrop` (Ed25519, PQ, P-256). Public keys do not need zeroization.
+- **Key rotation:** `KeyRotationPolicy` struct exists (30-day interval, 100k usage cap) but is NOT enforced in consensus.
+- **Hybrid signatures:** `HybridSignature` and `PostQuantumEngine` types exist but are stubbed — functional only with the `pqcrypto-legacy` feature flag.
+
+### K5. PQC Verdict
+
+**PARTIAL — TRANSACTION SIGNATURES ARE PQ-SAFE; TRANSPORT, NODE IDENTITY, AND ED25519 WALLETS ARE NOT.**
+
+- ✅ Transaction/block signatures: ML-DSA-65 (PQ-safe)
+- ✅ V2 domain-separated hashing: SHA3-256 with frame header (PQ-safe)
+- ❌ Transport layer: `noise` framework uses X25519 (classical ECDH, not PQ-safe)
+- ❌ Node P2P identity: Ed25519 (classical, not PQ-safe)
+- ❌ Wallet Ed25519 keys: Still active, not PQ-safe
+- ❌ P-256 custom scheme: Non-standard, not audited, not PQ-safe
+- ❌ No KEM: Transport encryption has no post-quantum key encapsulation
+
+### K6. PQC Findings
+
+| ID | Finding | Severity | Priority |
+|----|---------|----------|----------|
+| PQ-001 | Deterministic PQ key generation from seed is correct but requires high-entropy seed | LOW | P3 |
+| PQ-002 | Legacy hash forgery regression test confirms previous vuln fixed | INFO | — |
+| PQ-003 | Ed25519 is not post-quantum secure; migration plan needed | MEDIUM | P2 |
+| PQ-004 | P-256 custom signature scheme is non-standard, unaudited, not for production | HIGH | P1 |
+| PQ-005 | Hybrid signature infrastructure is stubbed and non-functional without legacy feature | LOW | P3 |
+| PQ-006 | Domain-separated hashing correctly implemented (30+ domains) | INFO | — |
+| PQ-007 | Constant-time comparison used where needed (identity hashes, P-256 s-value) | LOW | P3 |
+| PQ-008 | Private key zeroization implemented (`Zeroize`/`ZeroizeOnDrop`) | INFO | — |
+| PQ-009 | `dilithium` crate requires independent cryptographic review | MEDIUM | P2 |
+| PQ-010 | `pqcrypto-legacy` feature flag creates two PQ code paths | LOW | P3 |
+| PQ-011 | No transport KEM; P2P noise/X25519 is classical-only | MEDIUM | P2 |
 
 ---
 

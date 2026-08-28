@@ -1,4 +1,4 @@
-use crate::hash::{hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2};
+use crate::hash::{BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2};
 use crate::record::{
     CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec, WireType,
 };
@@ -108,14 +108,7 @@ impl Block {
         );
 
         // Decode it back to ensure it's canonical
-        eprintln!("Attempting DecodedRecord::decode...");
-        let decoded = DecodedRecord::decode(&bytes)?;
-        eprintln!(
-            "DecodedRecord::decode OK, fields: {}",
-            decoded.fields().len()
-        );
-
-        // Validate against the expected schema
+        DecodedRecord::decode(&bytes)?;
         eprintln!("Attempting DecodedRecord::decode_with_schema...");
         let spec = Block::block_spec();
         eprintln!("Block spec has {} fields", spec.len());
@@ -132,8 +125,8 @@ impl Block {
     /// Convert the block to a canonical record for hashing.
     fn to_canonical_record(
         &self,
-        chain_id: u32,
-        schema: u16,
+        _chain_id: u32,
+        _schema: u16,
     ) -> Result<CanonicalRecord, RecordError> {
         let mut record = CanonicalRecord::new();
 
@@ -274,7 +267,6 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DomainV2, HashV2};
 
     const TEST_CHAIN_ID: u32 = 1_234;
     const TEST_SCHEMA: u16 = 2;
@@ -291,9 +283,7 @@ mod tests {
         block.nonce = 0;
         block.transactions = vec![];
 
-        eprintln!("TEST: About to call validate_consensus...");
         let result = block.validate_consensus(TEST_CHAIN_ID, TEST_SCHEMA);
-        eprintln!("TEST: Result = {:?}", result);
         assert!(result.is_ok());
     }
 

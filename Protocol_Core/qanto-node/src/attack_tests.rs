@@ -21,61 +21,6 @@
 //! 11. SAGA f64 non-determinism in reward calculation (LOW)
 //! 12. ΩMEGA threat level manipulation via global atomic (LOW)
 
-use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
-use crate::security_tests::new_dummy_with_storage_path;
-use crate::transaction::{Transaction, TransactionKind};
-use crate::types::UTXO;
-use ahash::AHashMap as HashMap;
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::RwLock;
-
-fn wrap_and_init_dag(dag: QantoDAG) -> Arc<QantoDAG> {
-    if !dag.tips.contains_key(&0) {
-        let mut genesis = QantoBlock::new_test_block("test-genesis".to_string());
-        genesis.height = 0;
-        genesis.parents.clear();
-        genesis.timestamp = 0;
-        genesis.id = genesis.compute_block_id().expect("test genesis id");
-        dag.blocks.insert(genesis.id.clone(), genesis.clone());
-        dag.tips.entry(0).or_default().insert(genesis.id);
-    }
-    let arc_dag = Arc::new(dag);
-    // SELF-ARC-001 (Cycle 023): sound self-reference init. Previously this
-    // cast Arc::as_ptr (a *const T) to *mut and wrote through it, which is UB
-    // by provenance even with no other live handle.
-    let _ = arc_dag.self_arc.set(Arc::downgrade(&arc_dag));
-    arc_dag
-}
-
-async fn create_test_validator(
-    dag: &Arc<QantoDAG>,
-) -> (QantoPQPublicKey, QantoPQPrivateKey, String) {
-    let (pk, sk) = generate_pq_keypair(None).unwrap();
-    let validator_addr = validator_id_v2(
-        pk.as_array(),
-        1234,
-        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
-    )
-    .to_string();
-    dag.validators
-        .insert(validator_addr.clone(), 50 * crate::Q_SCALE);
-    (pk, sk, validator_addr)
-}
-
-fn create_transfer_tx(
-    from_pk: &QantoPQPublicKey,
-    to_pk: &QantoPQPublicKey,
-    amount: u128,
-    fee: u128,
-    nonce: u64,
-) -> Transaction {
-    let (_, sk) = generate_pq_keypair(None).unwrap();
-    Transaction::new_dummy_signed(&sk, from_pk).unwrap()
-}
-
 // Import the attack modules from the crate root (defined in lib.rs under #[cfg(test)])
 #[cfg(test)]
 use crate::attack_10_blocks_map_performance;
