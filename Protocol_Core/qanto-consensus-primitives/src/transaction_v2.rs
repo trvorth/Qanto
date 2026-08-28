@@ -4,7 +4,7 @@
 use crate::{
     consensus_parameters::SchemaVersion,
     hash::{hash_v2, AccountIdV2, DomainV2, HashV2, TxIdV2},
-    record::{CanonicalRecord, DecodedRecord, FieldSpec, RecordError, WireType},
+    record::{CanonicalRecord, DecodedRecord, WireType},
     v2_records::{
         transaction_body_v2, TX_BODY_SPECS, TX_ENVELOPE_SPECS, TX_SIGNING_SPECS,
     },

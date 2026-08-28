@@ -1,4 +1,4 @@
-use crate::hash::{BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2};
+use crate::hash::{BlockIdV2, HashV2, StateRootV2, TxIdV2};
 use crate::record::{
     CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec, WireType,
 };
