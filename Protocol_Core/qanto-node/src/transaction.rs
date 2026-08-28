@@ -1656,7 +1656,7 @@ impl Transaction {
         if self.gas_used == 0 {
             0
         } else {
-            (self.fee * crate::Q_SCALE) / self.gas_used
+            self.fee.checked_mul(crate::Q_SCALE).and_then(|f| f.checked_div(self.gas_used)).unwrap_or(0)
         }
     }
 }

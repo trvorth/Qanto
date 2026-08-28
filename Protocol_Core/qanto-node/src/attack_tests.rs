@@ -21,30 +21,7 @@
 //! 11. SAGA f64 non-determinism in reward calculation (LOW)
 //! 12. ΩMEGA threat level manipulation via global atomic (LOW)
 
-// Import the attack modules from the crate root (defined in lib.rs under #[cfg(test)])
-#[cfg(test)]
-use crate::attack_10_blocks_map_performance;
-#[cfg(test)]
-use crate::attack_11_saga_f64_nondeterminism;
-#[cfg(test)]
-use crate::attack_12_omega_threat_manipulation;
-#[cfg(test)]
-use crate::attack_1_single_parent_dag_safety_violation;
-#[cfg(test)]
-use crate::attack_2_liveness_failure_fixed_difficulty;
-#[cfg(test)]
-use crate::attack_3_finality_absence_reorg_any_depth;
-#[cfg(test)]
-use crate::attack_4_evm_raw_tx_bypass_pq;
-#[cfg(test)]
-use crate::attack_5_bridge_claim_forged_signature;
-#[cfg(test)]
-use crate::attack_6_rpc_ws_unauthenticated;
-#[cfg(test)]
-use crate::attack_7_p2p_eclipse_fixed_topics;
-#[cfg(test)]
-use crate::attack_8_miner_reservation_griefing;
-#[cfg(test)]
-use crate::attack_9_consensus_lock_bottleneck;
+// The attack modules are declared as `pub mod` in lib.rs (under #[cfg(test)]),
+// so no explicit `use` is needed here.
 
 // Re-export the attack test modules

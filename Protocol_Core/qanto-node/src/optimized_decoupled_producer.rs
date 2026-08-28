@@ -1002,7 +1002,7 @@ impl OptimizedDecoupledProducer {
                             // Calculate pipeline efficiency
                             let created = metrics.blocks_created.load(Ordering::Relaxed);
                             let processed = metrics.blocks_processed.load(Ordering::Relaxed);
-                            let efficiency = if created > 0 { (processed * 100) / created } else { 100 };
+                            let efficiency = processed.checked_mul(100).and_then(|p| p.checked_div(created)).unwrap_or(100);
                             metrics.pipeline_efficiency.store(efficiency, Ordering::Relaxed);
 
                             info!("PERFORMANCE: BPS={:.2}, Efficiency={}%, Active Workers={}, Created={}, Mined={}, Processed={}",

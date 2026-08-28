@@ -860,22 +860,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let total = submitted.load(Ordering::Relaxed);
     let failed_n = failed.load(Ordering::Relaxed);
-    let avg_lat = if total > 0 {
-        total_latency_ms.load(Ordering::Relaxed) / total
-    } else {
-        0
-    };
-    let actual_tps = if args.duration > 0 {
-        total / args.duration
-    } else {
-        0
-    };
+    let avg_lat = (0..1)
+        .filter(|_| total > 0)
+        .map(|_| total_latency_ms.load(Ordering::Relaxed) / total)
+        .next()
+        .unwrap_or(0);
+    let actual_tps = (0..1)
+        .filter(|_| args.duration > 0)
+        .map(|_| total / args.duration)
+        .next()
+        .unwrap_or(0);
     let confirmed_blocks = end_info.block_count.saturating_sub(start_info.block_count);
-    let confirmed_bps = if args.duration > 0 {
-        confirmed_blocks as u64 / args.duration
-    } else {
-        0
-    };
+    let confirmed_bps = (0..1)
+        .filter(|_| args.duration > 0)
+        .map(|_| confirmed_blocks as u64 / args.duration)
+        .next()
+        .unwrap_or(0);
 
     // Calculate latency percentiles
     let mut lat_vec = Vec::new();

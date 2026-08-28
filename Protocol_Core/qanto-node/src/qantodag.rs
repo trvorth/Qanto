@@ -5539,11 +5539,10 @@ impl QantoDAG {
 
         // Update throughput metrics
         let elapsed_ms = start_time.elapsed().as_millis();
-        let blocks_per_second = if elapsed_ms > 0 {
-            (results.len() as u128 * 1000 / elapsed_ms) as u64
-        } else {
-            0
-        };
+        let blocks_per_second = (results.len() as u128)
+            .checked_mul(1000)
+            .and_then(|r| r.checked_div(elapsed_ms))
+            .unwrap_or(0) as u64;
         self.performance_metrics
             .throughput_bps
             .store(blocks_per_second, Ordering::Relaxed);
@@ -5921,11 +5920,10 @@ impl QantoDAG {
             .fetch_add(blocks.len() as u64, Ordering::Relaxed);
 
         // Update throughput metrics
-        let blocks_per_second = if processing_time > 0 {
-            (blocks.len() as u64 * 1000) / processing_time
-        } else {
-            0
-        };
+        let blocks_per_second = (blocks.len() as u64)
+            .checked_mul(1000)
+            .and_then(|r| r.checked_div(processing_time))
+            .unwrap_or(0);
         self.performance_metrics
             .throughput_bps
             .store(blocks_per_second, Ordering::Relaxed);

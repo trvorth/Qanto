@@ -381,7 +381,7 @@ impl BlockTimingCoordinator {
         }
 
         if weight_sum > 0 {
-            Some(weighted_sum / weight_sum)
+            weighted_sum.checked_div(weight_sum)
         } else {
             None
         }
@@ -399,7 +399,7 @@ impl BlockTimingCoordinator {
             older_values.iter().map(|&x| x as u128).sum::<u128>() / older_values.len() as u128;
 
         if older_avg > 0 {
-            Some((recent_avg * crate::Q_SCALE) / older_avg)
+            recent_avg.checked_mul(crate::Q_SCALE).and_then(|r| r.checked_div(older_avg))
         } else {
             None
         }
@@ -538,11 +538,7 @@ impl BlockTimingCoordinator {
         }
 
         // Calculate performance ratio and trend
-        let performance_ratio = if target_bps > 0 {
-            (current_bps * crate::Q_SCALE) / target_bps
-        } else {
-            0
-        };
+        let performance_ratio = current_bps.checked_mul(crate::Q_SCALE).and_then(|p| p.checked_div(target_bps)).unwrap_or(0);
         let trend = self.calculate_performance_trend();
 
         // Determine new adaptive interval based on multiple factors

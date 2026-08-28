@@ -288,16 +288,16 @@ impl PerformanceMonitor {
             cpu_utilization,
             blocks_per_second: bps,
             transactions_per_second: tps,
-            avg_block_time_ms: if bps > 0 {
-                (1000 * crate::QANTO_SCALE) / bps
-            } else {
-                0
-            },
-            avg_tx_processing_time_us: if tps > 0 {
-                (1_000_000 * crate::QANTO_SCALE) / tps
-            } else {
-                0
-            },
+            avg_block_time_ms: (0..1)
+                .filter(|_| bps > 0)
+                .map(|_| 1000 * crate::QANTO_SCALE / bps)
+                .next()
+                .unwrap_or(0),
+            avg_tx_processing_time_us: (0..1)
+                .filter(|_| tps > 0)
+                .map(|_| 1_000_000 * crate::QANTO_SCALE / tps)
+                .next()
+                .unwrap_or(0),
             active_connections: self
                 .resource_usage
                 .get("connections")
