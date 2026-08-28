@@ -20,6 +20,12 @@ pub struct ExistencePulse {
     pub poe_score: f64,
 }
 
+impl Default for EternalExistence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EternalExistence {
     pub fn new() -> Self {
         Self {

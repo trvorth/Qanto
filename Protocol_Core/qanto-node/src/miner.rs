@@ -16,11 +16,7 @@ use anyhow::Result;
 use hex;
 use my_blockchain::qanhash::{MiningConfig, MiningDevice, QanhashMiner};
 use my_blockchain::qanto_standalone::hash::QantoHash;
-use qanto_consensus_primitives::{
-    consensus_parameters::{is_v2_active, ConsensusParametersV2, ProtocolVersion},
-    hash::{hash_v2, DomainV2, HashV2},
-    pow::{verify_qanhash_v2, work_target_v2},
-};
+use qanto_consensus_primitives::consensus_parameters::{is_v2_active, ConsensusParametersV2};
 use regex::Regex;
 use std::ops::Div;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -446,15 +442,15 @@ impl Miner {
         self.log_mining_start(block_template);
 
         // Deterministic target calculation from u64 fixed-point difficulty
-        let mut target_hash_bytes =
+        let target_hash_bytes =
             Self::calculate_target_from_difficulty(block_template.difficulty);
-        let (header_hash, mut target) =
+        let (header_hash, target) =
             self.prepare_mining_data(block_template, &target_hash_bytes)?;
         let block_index = block_template.height; // Use block height for epoch calculation, removed unnecessary cast
 
         let dag = my_blockchain::qanhash::get_qdag_sync(block_index);
 
-        let mut qanto_hash = QantoHash::new(header_hash);
+        let qanto_hash = QantoHash::new(header_hash);
 
         let mut nonce = get_nonce_with_deterministic_fallback();
 
@@ -522,15 +518,15 @@ impl Miner {
         self.log_mining_start(block_template);
 
         // V2 target calculation using canonical V2 hashing
-        let mut target_hash_bytes =
+        let target_hash_bytes =
             Self::calculate_target_from_difficulty(block_template.difficulty);
-        let (header_hash, mut target) =
+        let (header_hash, target) =
             self.prepare_mining_data(block_template, &target_hash_bytes)?;
         let block_index = block_template.height;
 
         let dag = my_blockchain::qanhash::get_qdag_sync(block_index);
 
-        let mut qanto_hash = QantoHash::new(header_hash);
+        let qanto_hash = QantoHash::new(header_hash);
 
         let mut nonce = get_nonce_with_deterministic_fallback();
 

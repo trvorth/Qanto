@@ -33,16 +33,14 @@
 //!   blockchains and ecosystems.
 
 use crate::difficulty_retarget::{
-    get_required_difficulty, record_solve_time, validate_block_difficulty, DifficultyState,
+    get_required_difficulty, DifficultyState,
 };
 use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
 use crate::saga::{PalletSaga, SagaError};
-use crate::transaction::{Transaction, TransactionError};
+use crate::transaction::TransactionError;
 use crate::types::UTXO;
 use ahash::AHashMap as HashMap;
 use futures::future;
-use qanto_consensus_primitives::block::BlockError;
-use qanto_consensus_primitives::pow::{verify_qanhash_v2, work_meets_difficulty_v2};
 use qanto_consensus_primitives::{is_v2_active, ConsensusParametersV2};
 use std::sync::Arc;
 use thiserror::Error;
@@ -115,7 +113,7 @@ impl Consensus {
     ) -> Result<(), ConsensusError> {
         // Check if V2 is active for this block height
         let consensus_params = ConsensusParametersV2::for_testnet_candidate();
-        if is_v2_active(block.height as u64, &consensus_params) {
+        if is_v2_active(block.height, &consensus_params) {
             // V2 validation path - delegate to DAG's V2 validation
             if dag_arc.is_valid_block_v2(block, utxos).await? {
                 Ok(())

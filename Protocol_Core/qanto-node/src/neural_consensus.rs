@@ -20,6 +20,12 @@ pub struct ConsensusPulse {
     pub veracity_history_depth: u32,
 }
 
+impl Default for NeuralConsensus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NeuralConsensus {
     pub fn new() -> Self {
         Self {

@@ -584,12 +584,11 @@ pub fn get_disk_usage_pct(path: &str) -> f32 {
 
     for disk in &disks {
         let mount_str = disk.mount_point().to_string_lossy();
-        if path_buf.starts_with(disk.mount_point()) {
-            if mount_str.len() > max_prefix_len {
+        if path_buf.starts_with(disk.mount_point())
+            && mount_str.len() > max_prefix_len {
                 max_prefix_len = mount_str.len();
                 best_match = Some(disk);
             }
-        }
     }
 
     if let Some(disk) = best_match {

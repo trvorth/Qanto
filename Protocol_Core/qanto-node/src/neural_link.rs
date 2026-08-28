@@ -23,6 +23,12 @@ pub struct NeuralLink {
     pub is_synchronized: bool,
 }
 
+impl Default for NeuralLink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NeuralLink {
     pub fn new() -> Self {
         Self {

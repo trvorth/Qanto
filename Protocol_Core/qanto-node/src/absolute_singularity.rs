@@ -20,6 +20,12 @@ pub struct ConsciousnessPulse {
     pub poc_score: f64,
 }
 
+impl Default for AbsoluteSingularity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AbsoluteSingularity {
     pub fn new() -> Self {
         Self {

@@ -5,7 +5,7 @@ use base64::Engine;
 use hkdf::Hkdf;
 use qanto_consensus_primitives::consensus_parameters::SchemaVersion;
 use qanto_core::protocol_identity::{
-    account_address_v2, account_id_v2, validate_account_address_v2, validator_id_v2,
+    account_address_v2, validate_account_address_v2, validator_id_v2,
     IDENTITY_VERSION_V2,
 };
 use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey};
@@ -847,10 +847,10 @@ mod tests {
         let app = mock_app();
         let app_handle = app.handle();
 
-        let created_address = create_wallet_impl(&app_handle, TEST_PASSWORD)
+        let created_address = create_wallet_impl(app_handle, TEST_PASSWORD)
             .await
             .expect("create identity-v2 wallet");
-        let created_file = read_keystore(&app_handle).await.expect("created keystore");
+        let created_file = read_keystore(app_handle).await.expect("created keystore");
         assert_eq!(created_file.version, IDENTITY_V2_KEYSTORE_VERSION);
 
         let salt = decode_b64(&created_file.kdf.salt_b64).expect("KDF salt");
@@ -886,22 +886,22 @@ mod tests {
             },
             ciphertext_b64: encode_b64(&legacy_ciphertext),
         };
-        write_keystore(&app_handle, &legacy_file)
+        write_keystore(app_handle, &legacy_file)
             .await
             .expect("write legacy keystore fixture");
 
         let session = WalletSessionState::default();
-        let migrated_address = unlock_wallet_impl(&app_handle, &session, TEST_PASSWORD)
+        let migrated_address = unlock_wallet_impl(app_handle, &session, TEST_PASSWORD)
             .await
             .expect("unlock and migrate legacy wallet");
         assert_eq!(migrated_address, created_address);
 
-        let wrong_password_error = unlock_wallet_impl(&app_handle, &session, "Wrong#Password123")
+        let wrong_password_error = unlock_wallet_impl(app_handle, &session, "Wrong#Password123")
             .await
             .expect_err("cached session must not bypass password verification");
         assert!(wrong_password_error.contains("invalid password or corrupted keystore"));
 
-        let migrated_file = read_keystore(&app_handle).await.expect("migrated keystore");
+        let migrated_file = read_keystore(app_handle).await.expect("migrated keystore");
         assert_eq!(migrated_file.version, IDENTITY_V2_KEYSTORE_VERSION);
         assert_ne!(migrated_file.aead.nonce_b64, legacy_nonce_b64);
         let mut migrated_payload = decrypt_payload(&migrated_file);
@@ -929,11 +929,11 @@ mod tests {
             },
             ciphertext_b64: encode_b64(&tampered_ciphertext),
         };
-        write_keystore(&app_handle, &tampered_file)
+        write_keystore(app_handle, &tampered_file)
             .await
             .expect("write tampered keystore");
 
-        let tamper_error = unlock_wallet_impl(&app_handle, &session, TEST_PASSWORD)
+        let tamper_error = unlock_wallet_impl(app_handle, &session, TEST_PASSWORD)
             .await
             .expect_err("cached session must not bypass identity validation");
         assert!(tamper_error.contains("account address/key mismatch"));

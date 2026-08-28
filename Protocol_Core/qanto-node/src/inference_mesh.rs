@@ -20,6 +20,12 @@ pub struct InferencePulse {
     pub routed: bool,
 }
 
+impl Default for InferenceMesh {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl InferenceMesh {
     pub fn new() -> Self {
         Self {

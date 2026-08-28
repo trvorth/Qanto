@@ -20,6 +20,12 @@ pub struct UnityPulse {
     pub pou_score: f64,
 }
 
+impl Default for InfiniteOmnipresence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl InfiniteOmnipresence {
     pub fn new() -> Self {
         Self {

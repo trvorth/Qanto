@@ -26,6 +26,12 @@ pub struct SentimentMatrix {
     pub market_influence: i128,
 }
 
+impl Default for NeuralMirror {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NeuralMirror {
     pub fn new() -> Self {
         Self {

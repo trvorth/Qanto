@@ -2889,13 +2889,13 @@ async fn handle_transactions(
         entries.retain(|e| {
             e.get("id")
                 .and_then(|v| v.as_str())
-                .map_or(false, |v| v.to_lowercase().contains(&s))
+                .is_some_and(|v| v.to_lowercase().contains(&s))
                 || e.get("sender")
                     .and_then(|v| v.as_str())
-                    .map_or(false, |v| v.to_lowercase().contains(&s))
+                    .is_some_and(|v| v.to_lowercase().contains(&s))
                 || e.get("receiver")
                     .and_then(|v| v.as_str())
-                    .map_or(false, |v| v.to_lowercase().contains(&s))
+                    .is_some_and(|v| v.to_lowercase().contains(&s))
         });
     }
 
@@ -3068,13 +3068,13 @@ async fn handle_governance_proposals(
         entries.retain(|e| {
             e.get("id")
                 .and_then(|v| v.as_str())
-                .map_or(false, |v| v.to_lowercase().contains(&s))
+                .is_some_and(|v| v.to_lowercase().contains(&s))
                 || e.get("proposer")
                     .and_then(|v| v.as_str())
-                    .map_or(false, |v| v.to_lowercase().contains(&s))
+                    .is_some_and(|v| v.to_lowercase().contains(&s))
                 || e.get("status")
                     .and_then(|v| v.as_str())
-                    .map_or(false, |v| v.to_lowercase().contains(&s))
+                    .is_some_and(|v| v.to_lowercase().contains(&s))
         });
     }
 
@@ -3362,7 +3362,7 @@ async fn handle_airdrop_status(
         let claimed = state
             .airdrop_claims
             .get(address)
-            .map_or(false, |v| *v.value());
+            .is_some_and(|v| *v.value());
         Ok(Json(serde_json::json!({
             "address": address, "claimed": claimed, "epoch": epoch,
         })))
@@ -3810,7 +3810,7 @@ async fn jsonrpc_handler(
                                         {
                                             metadata.insert(
                                                 "bridge_recipient".to_string(),
-                                                crate::transaction::pad_ethereum_address(&rec),
+                                                crate::transaction::pad_ethereum_address(rec),
                                             );
                                         }
                                         if let Some(chain) =
@@ -4415,6 +4415,47 @@ async fn metrics_prometheus_handler(State(_state): State<AppState>) -> Result<St
     Ok(metrics.export_prometheus().await)
 }
 
+// --- Phase 146: Sovereign Urban Zones (Geo-Fencing) ---
+
+pub struct GeoFencing {
+    pub saga_one_center: (i128, i128), // (Lat, Lng) scaled by 1e9
+    pub enclosure_radius_meters: u128, // Scaled by 1e9
+}
+
+impl GeoFencing {
+    pub fn new() -> Self {
+        Self {
+            saga_one_center: (40_712_800_000, -74_006_000_000), // Manhattan / SAGA-ONE (40.7128, -74.0060)
+            enclosure_radius_meters: 5000 * crate::QANTO_SCALE,
+        }
+    }
+}
+
+impl Default for GeoFencing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GeoFencing {
+    /// Verifies if a node's physical coordinates fall within a Sovereign Urban Zone.
+    pub fn is_within_sovereign_zone(&self, lat: i128, lng: i128) -> bool {
+        let (c_lat, c_lng) = self.saga_one_center;
+        let d_lat = (lat - c_lat).abs();
+        let d_lng = (lng - c_lng).abs();
+
+        // Simplified Euclidean distance for urban scale
+        // d_lat and d_lng are scaled by 1e9
+        let d_lat_sq = d_lat * d_lat; // Scaled by 1e18
+        let d_lng_sq = d_lng * d_lng; // Scaled by 1e18
+
+        let distance_degrees_scaled = crate::math::integer_sqrt((d_lat_sq + d_lng_sq) as u128); // Scaled by 1e9
+        let distance_approx_meters_scaled = distance_degrees_scaled * 111_000;
+
+        distance_approx_meters_scaled <= self.enclosure_radius_meters
+    }
+}
+
 #[cfg(test)]
 mod balance_tests {
     use super::*;
@@ -4492,46 +4533,5 @@ mod balance_tests {
         let resp = make_balance_response(&utxos, address);
         assert_eq!(resp.base_units, q * 2 + q / 2);
         assert_eq!(resp.balance, "2.500000000");
-    }
-}
-
-// --- Phase 146: Sovereign Urban Zones (Geo-Fencing) ---
-
-pub struct GeoFencing {
-    pub saga_one_center: (i128, i128), // (Lat, Lng) scaled by 1e9
-    pub enclosure_radius_meters: u128, // Scaled by 1e9
-}
-
-impl GeoFencing {
-    pub fn new() -> Self {
-        Self {
-            saga_one_center: (40_712_800_000, -74_006_000_000), // Manhattan / SAGA-ONE (40.7128, -74.0060)
-            enclosure_radius_meters: 5000 * crate::QANTO_SCALE,
-        }
-    }
-}
-
-impl Default for GeoFencing {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GeoFencing {
-    /// Verifies if a node's physical coordinates fall within a Sovereign Urban Zone.
-    pub fn is_within_sovereign_zone(&self, lat: i128, lng: i128) -> bool {
-        let (c_lat, c_lng) = self.saga_one_center;
-        let d_lat = (lat - c_lat).abs();
-        let d_lng = (lng - c_lng).abs();
-
-        // Simplified Euclidean distance for urban scale
-        // d_lat and d_lng are scaled by 1e9
-        let d_lat_sq = d_lat * d_lat; // Scaled by 1e18
-        let d_lng_sq = d_lng * d_lng; // Scaled by 1e18
-
-        let distance_degrees_scaled = crate::math::integer_sqrt((d_lat_sq + d_lng_sq) as u128); // Scaled by 1e9
-        let distance_approx_meters_scaled = distance_degrees_scaled * 111_000;
-
-        distance_approx_meters_scaled <= self.enclosure_radius_meters
     }
 }

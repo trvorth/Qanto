@@ -20,6 +20,12 @@ pub struct OptimizationProposal {
     pub reasoning: String,
 }
 
+impl Default for RecursiveEvolution {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RecursiveEvolution {
     pub fn new() -> Self {
         let now = SystemTime::now()

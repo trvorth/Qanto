@@ -39,13 +39,12 @@ use sha3::{Digest, Keccak256};
 
 // V2 imports
 use qanto_consensus_primitives::{
-    consensus_parameters::{is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion},
-    hash::{hash_v2, AccountIdV2, DomainV2, HashV2, TxIdV2},
+    consensus_parameters::{is_v2_active, ConsensusParametersV2, ProtocolVersion},
+    hash::{AccountIdV2, HashV2},
     identity_v2::account_id_v2,
-    transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2, TransactionSigningV2},
-    v2_records::*,
+    transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
 };
-use qanto_core::qanto_native_crypto::{QantoKeyPair, QantoPQPrivateKey, QantoPQPublicKey};
+use qanto_core::qanto_native_crypto::{QantoKeyPair, QantoPQPublicKey};
 
 // --- Performance & Fee Constants ---
 /// The maximum number of transactions allowed per minute to align with the 10M+ TPS goal.
@@ -209,8 +208,10 @@ pub(crate) struct TransactionSigningPayload {
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "UPPERCASE")]
+#[derive(Default)]
 pub enum TransactionKind {
     Coinbase,
+    #[default]
     Transfer,
     Stake,
     Unstake,
@@ -223,11 +224,6 @@ pub enum TransactionKind {
     AirdropClaim,
 }
 
-impl Default for TransactionKind {
-    fn default() -> Self {
-        TransactionKind::Transfer
-    }
-}
 
 fn metadata_is_empty(m: &HashMap<String, String>) -> bool {
     m.is_empty()
@@ -869,8 +865,8 @@ impl Transaction {
         };
 
         // Build V2 transaction body - AccountIdV2 wraps HashV2 so we extract the inner HashV2
-        let sender_hash_v2 = sender_hash.as_hash().clone();
-        let receiver_hash_v2 = receiver_hash.as_hash().clone();
+        let sender_hash_v2 = *sender_hash.as_hash();
+        let receiver_hash_v2 = *receiver_hash.as_hash();
         let body = TransactionBodyV2::new(
             kind,
             0, // nonce
@@ -2068,7 +2064,7 @@ impl Transaction {
         transactions
             .par_iter()
             .map(|tx| {
-                let params = consensus_params.clone();
+                let _params = consensus_params.clone();
                 if tx.chain_id != GLOBAL_CHAIN_ID.load(Ordering::Relaxed) as u32 {
                     return false;
                 }

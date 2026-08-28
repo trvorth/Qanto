@@ -1,17 +1,14 @@
-use core::fmt;
-use hex;
 use qanto_consensus_primitives::{
     block_v2::{
-        block_id_v2, build_tx_merkle_root_v2, compute_chain_work_v2, compute_pow_work_v2,
-        verify_block_pow_v2, BlockCoreV2, BlockCoreV2Params,
+        block_id_v2, build_tx_merkle_root_v2, compute_pow_work_v2, BlockCoreV2, BlockCoreV2Params,
     },
     consensus_parameters::{
         is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
         DOMAIN_REGISTRY,
     },
     hash::{
-        encode_hash_frame_v2, hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2, StateRootV2,
-        TxIdV2, ValidatorIdV2, WorkHashV2,
+        encode_hash_frame_v2, hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2,
+        TxIdV2,
     },
     identity_v2::{account_id_v2, identities_equal_constant_time, validator_id_v2},
     pow::{qanhash_v2, verify_qanhash_v2, work_meets_difficulty_v2, work_target_v2, PowError},
@@ -22,12 +19,12 @@ use qanto_consensus_primitives::{
     state_root_v2::state_root_v2,
     transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2, TransactionSigningV2},
     v2_records::{
-        account_id_record, block_core_v2, domain_registry_canonical_record, pow_work_record,
-        transaction_body_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root, validator_id_record,
+        account_id_record, domain_registry_canonical_record,
+        transaction_body_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
     },
 };
-use qanto_core::qanto_native_crypto::{QantoKeyPair as KeyPair, QantoPQPublicKey as PublicKey};
-use rand::{rngs::StdRng, thread_rng, SeedableRng};
+use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
+use rand::SeedableRng;
 
 const TESTNET_CHAIN_ID: u32 = 0x5141_4E54; // "QANT" as u32 (1363527796)
 const TESTNET_SCHEMA: u16 = 1; // V2_INITIAL
@@ -394,7 +391,7 @@ fn transaction_signing_v2_roundtrip_and_verification() {
         SchemaVersion::Initial,
     );
     let body_bytes = body.finish();
-    let tx_id = TxIdV2::from_hash(hash_v2(
+    let _tx_id = TxIdV2::from_hash(hash_v2(
         DomainV2::TxBody,
         TESTNET_CHAIN_ID,
         TESTNET_SCHEMA,
@@ -455,7 +452,7 @@ fn transaction_signing_v2_roundtrip_and_verification() {
 
     // Verify envelope has correct structure
     let envelope_bytes = envelope.canonical_bytes();
-    let decoded_env = DecodedRecord::decode(&envelope_bytes).unwrap();
+    let decoded_env = DecodedRecord::decode(envelope_bytes).unwrap();
     assert_eq!(decoded_env.fields().len(), 2); // body, signing
     assert_eq!(decoded_env.fields()[0].id, 1); // body
     assert_eq!(decoded_env.fields()[1].id, 2); // signing
@@ -555,13 +552,13 @@ fn block_core_v2_canonical_bytes_match_golden_vector() {
     let bytes = block.canonical_bytes();
     let expected = include_bytes!("vectors/block_v2.json");
     let expected: serde_json::Value = serde_json::from_slice(expected).unwrap();
-    assert_eq!(hex::encode(&bytes), expected["block_core_canonical_bytes"]);
+    assert_eq!(hex::encode(bytes), expected["block_core_canonical_bytes"]);
 
     let block_id = BlockIdV2::from_hash(hash_v2(
         DomainV2::BlockId,
         params.chain_id,
         SchemaVersion::Initial as u16,
-        &bytes,
+        bytes,
     ));
     assert_eq!(block_id.to_string(), expected["block_id_v2"]);
 }
@@ -722,13 +719,13 @@ fn block_id_v2_chain_separation() {
         DomainV2::BlockId,
         params1.chain_id,
         SchemaVersion::Initial as u16,
-        &bytes,
+        bytes,
     ));
     let id2 = BlockIdV2::from_hash(hash_v2(
         DomainV2::BlockId,
         params2.chain_id,
         SchemaVersion::Initial as u16,
-        &bytes,
+        bytes,
     ));
     assert_ne!(id1, id2);
 }
@@ -814,7 +811,7 @@ fn miner_and_validator_use_identical_pow_oracle() {
     // Use a real BlockCoreV2 to get the correct block_core_hash, then test both paths with it
     let nonce = 0xFEEDFACECAFEBEEFu64;
     let chain_id = TESTNET_CHAIN_ID;
-    let schema = TESTNET_SCHEMA as u16;
+    let schema = TESTNET_SCHEMA;
     let difficulty = 5000000;
 
     // Create a BlockCoreV2 - its block_core_hash is computed with chain_id=0, schema=0 internally
@@ -859,7 +856,7 @@ fn miner_and_validator_use_identical_pow_oracle() {
 
     // Check target
     let target = work_target_v2(difficulty).unwrap();
-    eprintln!("target: {}", hex::encode(&target));
+    eprintln!("target: {}", hex::encode(target));
     eprintln!("work_hash <= target: {}", work_hash.as_bytes() <= &target);
 
     // Block compute path - should use the same block_core_hash from the block
@@ -962,7 +959,7 @@ fn block_id_parity_header_replay_sync() {
         DomainV2::BlockId,
         params.chain_id,
         SchemaVersion::Initial as u16,
-        &bytes,
+        bytes,
     ));
     assert_eq!(block_id_1, block_id_2);
 
@@ -998,7 +995,7 @@ fn merkle_root_parity_all_paths() {
 fn state_root_parity_execution_and_verification() {
     let state_hash = HashV2::from_bytes([0xCCu8; 32]);
     let chain_id = TESTNET_CHAIN_ID;
-    let schema = TESTNET_SCHEMA as u16;
+    let _schema = TESTNET_SCHEMA;
 
     // Execution path (after applying block)
     let sr_1 = state_root_v2(state_hash, chain_id, SchemaVersion::Initial);
@@ -1030,7 +1027,7 @@ fn cross_crate_block_core_matches_node_construction() {
     let expected: serde_json::Value = serde_json::from_slice(expected).unwrap();
 
     // Verify the reference block core bytes match
-    let params = ConsensusParametersV2::for_testnet_candidate();
+    let _params = ConsensusParametersV2::for_testnet_candidate();
     let block = BlockCoreV2::new(BlockCoreV2Params {
         version: 2,
         parent_block_id: BlockIdV2::from_bytes(

@@ -450,7 +450,7 @@ impl OmegaState {
 
         // Integer log2: floor(log2(x)) for x > 0
         let log2_recent = if recent_actions > 0 {
-            63 - (recent_actions as u64).leading_zeros() as u128
+            63 - recent_actions.leading_zeros() as u128
         } else {
             0
         };
@@ -577,7 +577,7 @@ impl OmegaState {
             if c > 0 {
                 let c_u128 = c as u128;
                 let log2_c = integer_log2(c_u128);
-                let diff = if log2_len >= log2_c { log2_len - log2_c } else { 0 };
+                let diff = log2_len.saturating_sub(log2_c);
                 entropy += c_u128 * diff / len_u128;
             }
         }

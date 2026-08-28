@@ -1983,7 +1983,7 @@ fn convert_proto_credential(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ahash::AHashSet as HashSet;
+    
     use libp2p::gossipsub::IdentTopic;
     use libp2p::{gossipsub, identity, PeerId};
     use prost::Message;

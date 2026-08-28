@@ -48,27 +48,3 @@ use crate::attack_8_miner_reservation_griefing;
 use crate::attack_9_consensus_lock_bottleneck;
 
 // Re-export the attack test modules
-#[cfg(test)]
-pub use attack_10_blocks_map_performance::*;
-#[cfg(test)]
-pub use attack_11_saga_f64_nondeterminism::*;
-#[cfg(test)]
-pub use attack_12_omega_threat_manipulation::*;
-#[cfg(test)]
-pub use attack_1_single_parent_dag_safety_violation::*;
-#[cfg(test)]
-pub use attack_2_liveness_failure_fixed_difficulty::*;
-#[cfg(test)]
-pub use attack_3_finality_absence_reorg_any_depth::*;
-#[cfg(test)]
-pub use attack_4_evm_raw_tx_bypass_pq::*;
-#[cfg(test)]
-pub use attack_5_bridge_claim_forged_signature::*;
-#[cfg(test)]
-pub use attack_6_rpc_ws_unauthenticated::*;
-#[cfg(test)]
-pub use attack_7_p2p_eclipse_fixed_topics::*;
-#[cfg(test)]
-pub use attack_8_miner_reservation_griefing::*;
-#[cfg(test)]
-pub use attack_9_consensus_lock_bottleneck::*;

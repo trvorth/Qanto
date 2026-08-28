@@ -20,6 +20,12 @@ pub struct RecoveryPulse {
     pub reconstruction_depth: u32,
 }
 
+impl Default for MeshRecovery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MeshRecovery {
     pub fn new() -> Self {
         Self {

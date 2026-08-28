@@ -12,9 +12,9 @@
 //! This is a classic "selfish mining" / "longest chain" attack on single-parent DAGs.
 
 use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
-use crate::qantodag::{QantoBlock, QantoBlockCreationData, QantoDAG, INITIAL_BLOCK_REWARD};
+use crate::qantodag::{QantoBlock, QantoDAG};
 use crate::security_tests::new_dummy_with_storage_path;
-use crate::transaction::{Input, Output, Transaction, TransactionKind};
+use crate::transaction::{Input, Output, Transaction};
 use crate::types::{HomomorphicEncrypted, UTXO};
 use ahash::AHashMap as HashMap;
 use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
@@ -130,10 +130,10 @@ async fn create_transfer_tx(
 
 /// Creates a coinbase transaction for testing
 async fn create_coinbase_tx(
-    dag: &Arc<QantoDAG>,
+    _dag: &Arc<QantoDAG>,
     validator_sk: &QantoPQPrivateKey,
     validator_pk: &QantoPQPublicKey,
-    validator_addr: &str,
+    _validator_addr: &str,
     height: u64,
     parent_tip: &str,
     user_txs: &[Transaction],
@@ -395,9 +395,9 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let dag = wrap_and_init_dag(new_dummy_with_storage_path(temp_dir.path()));
 
-        let (honest_pk, honest_sk, honest_validator_addr, honest_account_addr) =
+        let (honest_pk, _honest_sk, honest_validator_addr, _honest_account_addr) =
             create_test_validator(&dag).await;
-        let (attacker_pk, attacker_sk, attacker_validator_addr, attacker_account_addr) =
+        let (attacker_pk, attacker_sk, attacker_validator_addr, _attacker_account_addr) =
             create_test_validator(&dag).await;
         let (victim_pk, victim_sk, victim_validator_addr, victim_account_addr) =
             create_test_validator(&dag).await;

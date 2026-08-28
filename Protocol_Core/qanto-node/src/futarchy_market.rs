@@ -28,6 +28,12 @@ pub struct MarketOutcome {
     pub veracity_score: u128,
 }
 
+impl Default for FutarchyMarket {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FutarchyMarket {
     pub fn new() -> Self {
         Self {

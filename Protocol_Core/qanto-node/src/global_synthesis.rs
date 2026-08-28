@@ -20,6 +20,12 @@ pub struct SynthesisPulse {
     pub poi_v2_score: u128,   // Scaled by QANTO_SCALE
 }
 
+impl Default for GlobalSynthesis {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GlobalSynthesis {
     pub fn new() -> Self {
         Self {

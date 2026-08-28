@@ -532,7 +532,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while current_utxos.len() < target_utxos {
         let current_len = current_utxos.len();
         // Calculate factor: how much to split each UTXO (factor <= 10 to fit in txn limits)
-        let factor = ((target_utxos + current_len - 1) / current_len).min(10);
+        let factor = target_utxos.div_ceil(current_len).min(10);
         if factor <= 1 {
             break;
         }

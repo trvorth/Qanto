@@ -20,6 +20,12 @@ pub struct UBICredit {
     pub last_refill: u64,
 }
 
+impl Default for UBICreditEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl UBICreditEngine {
     pub fn new() -> Self {
         Self {

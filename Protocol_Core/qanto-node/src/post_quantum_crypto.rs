@@ -103,6 +103,12 @@ pub struct PqcTelemetry {
     pub formula: &'static str,
 }
 
+impl Default for PqcTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PqcTelemetry {
     pub fn new() -> Self {
         Self {

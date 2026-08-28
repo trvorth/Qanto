@@ -40,6 +40,12 @@ pub struct CosmicConsensus {
     pub hls_config: HLSConfig,
 }
 
+impl Default for CosmicConsensus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CosmicConsensus {
     pub fn new() -> Self {
         Self {

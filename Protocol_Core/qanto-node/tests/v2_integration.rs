@@ -1,11 +1,6 @@
-use qanto::block_producer::BlockProducer;
-use qanto::qantodag::QantoBlock;
-use qanto_consensus_primitives::{
-    consensus_parameters::{
-        is_v2_active, ConsensusParametersV2, ProtocolVersion, ACTIVATION_HEIGHT,
-    },
-    hash::DomainV2,
-};
+use qanto_consensus_primitives::consensus_parameters::{
+        is_v2_active, ConsensusParametersV2, ACTIVATION_HEIGHT,
+    };
 
 #[test]
 fn v2_activation_guard_is_zero_in_private_profile() {

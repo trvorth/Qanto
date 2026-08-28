@@ -14,12 +14,12 @@
 //! - Validator set can be manipulated
 
 use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
+use crate::qantodag::{QantoBlock, QantoDAG};
 use crate::security_tests::new_dummy_with_storage_path;
-use crate::transaction::{Transaction, TransactionKind};
+use crate::transaction::Transaction;
 use crate::types::UTXO;
 use ahash::AHashMap as HashMap;
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
+use qanto_core::protocol_identity::validator_id_v2;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -141,11 +141,11 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let dag = wrap_and_init_dag(new_dummy_with_storage_path(temp_dir.path()));
 
-        let (validator_pk, validator_sk, validator_addr) = create_test_validator(&dag).await;
-        let (user_pk, _user_sk, _user_addr) = create_test_validator(&dag).await;
+        let (_validator_pk, _validator_sk, _validator_addr) = create_test_validator(&dag).await;
+        let (_user_pk, _user_sk, _user_addr) = create_test_validator(&dag).await;
 
-        let utxos = Arc::new(RwLock::new(HashMap::<String, UTXO>::new()));
-        let tip = dag.tips.get(&1234).unwrap().iter().next().unwrap().clone();
+        let _utxos = Arc::new(RwLock::new(HashMap::<String, UTXO>::new()));
+        let _tip = dag.tips.get(&1234).unwrap().iter().next().unwrap().clone();
 
         // Try to create a block with BridgeClaim transaction
         // Note: BridgeClaim construction may not be fully exposed

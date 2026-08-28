@@ -30,8 +30,7 @@ pub const EMISSION_V2_TARGET_BLOCK_TIME_MS: u64 = 31;
 pub const EMISSION_V2_PERIOD_DURATION_SECONDS: u64 = HALVING_PERIOD;
 /// Number of blocks in one reward-decay period, rounded up.
 pub const EMISSION_V2_PERIOD_BLOCKS: u64 =
-    (EMISSION_V2_PERIOD_DURATION_SECONDS * 1_000 + EMISSION_V2_TARGET_BLOCK_TIME_MS - 1)
-        / EMISSION_V2_TARGET_BLOCK_TIME_MS;
+    (EMISSION_V2_PERIOD_DURATION_SECONDS * 1_000).div_ceil(EMISSION_V2_TARGET_BLOCK_TIME_MS);
 /// Initial chain-0 subsidy under the inactive V2 rules.
 pub const EMISSION_V2_INITIAL_REWARD: u128 = INITIAL_REWARD;
 /// Fixed-point reward recurrence multiplier under the inactive V2 rules.

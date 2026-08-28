@@ -20,6 +20,12 @@ pub struct FinalityPulse {
     pub finalized: bool,
 }
 
+impl Default for MeshFinality {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MeshFinality {
     pub fn new() -> Self {
         Self {

@@ -31,6 +31,12 @@ pub struct ComplianceReport {
     pub inference_lineage_hash: [u8; 32],
 }
 
+impl Default for NeuralTruthEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NeuralTruthEngine {
     pub fn new() -> Self {
         Self {
@@ -51,7 +57,7 @@ impl NeuralTruthEngine {
     ) -> u128 {
         println!("NTE: Analyzing Claim ID {:X?}...", claim_id);
 
-        let zma_score = zma_proof.map_or(0u128, |p| p.veracity_score as u128); // Reference cast until ZMAProof is updated
+        let zma_score = zma_proof.map_or(0u128, |p| p.veracity_score); // Reference cast until ZMAProof is updated
         let final_score = (7 * zma_score + 3 * agent_consensus) / 10;
 
         let result = FactCheckResult {

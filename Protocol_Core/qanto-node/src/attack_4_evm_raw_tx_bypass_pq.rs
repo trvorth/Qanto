@@ -21,9 +21,8 @@ use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQ
 use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
 use crate::security_tests::new_dummy_with_storage_path;
 use crate::transaction::Transaction;
-use crate::types::UTXO;
 use ahash::AHashMap as HashMap;
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
+use qanto_core::protocol_identity::validator_id_v2;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -165,10 +164,10 @@ async fn create_valid_block(
 
 /// Creates a coinbase transaction for testing
 async fn create_coinbase_tx(
-    dag: &Arc<QantoDAG>,
+    _dag: &Arc<QantoDAG>,
     validator_sk: &QantoPQPrivateKey,
     validator_pk: &QantoPQPublicKey,
-    validator_addr: &str,
+    _validator_addr: &str,
     height: u64,
     parent_tip: &str,
     user_txs: &[Transaction],
@@ -293,7 +292,7 @@ mod tests {
 
         // Create a transfer with INVALID signature
         // Use create_valid_signed_tx to get a properly signed transaction, then corrupt it
-        let user_account_addr =
+        let _user_account_addr =
             qanto_core::protocol_identity::account_address_v2(1234, user_pk.as_bytes()).unwrap();
         let mut good_tx = crate::security_tests::create_valid_signed_tx(
             &user_sk,

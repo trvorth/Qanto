@@ -13,8 +13,6 @@ use crate::qantodag::{QantoDAG, QantoDAGError};
 use crate::types::UTXO;
 use crate::wallet::Wallet;
 // use hex;
-use qanto_consensus_primitives::{is_v2_active, ConsensusParametersV2, SchemaVersion};
-use qanto_core::protocol_identity::{account_id_v2, validator_id_v2};
 
 // Re-export the decoupled producer
 pub use crate::decoupled_producer::DecoupledProducer;
@@ -549,7 +547,7 @@ mod tests {
         MAX_TRANSACTIONS_PER_BLOCK,
     };
     use crate::saga::PalletSaga;
-    use crate::security_tests::create_valid_signed_tx;
+    
     use crate::transaction::{Input, Output};
     use crate::types::{HomomorphicEncrypted, UTXO};
     use crate::wallet::Wallet;
@@ -578,7 +576,7 @@ mod tests {
         let storage = QantoStorage::new(storage_config).expect("Failed to create storage");
 
         // Pre-seed genesis block with valid PQ key to avoid dummy key signing failure
-        let (validator_pk, validator_sk) =
+        let (_validator_pk, validator_sk) =
             generate_pq_keypair(Some([42u8; 32])).expect("generate PQ keypair");
         let genesis_timestamp = 1_717_250_400u64;
         let genesis_data = QantoBlockCreationData {
@@ -665,7 +663,7 @@ mod tests {
         let storage = QantoStorage::new(storage_config).expect("Failed to create storage");
 
         // Use the provided validator private key for genesis
-        let validator_pk = validator_sk.public_key();
+        let _validator_pk = validator_sk.public_key();
         let genesis_timestamp = 1_717_250_400u64;
         let genesis_data = QantoBlockCreationData {
             validator_private_key: validator_sk,
@@ -738,7 +736,7 @@ mod tests {
         )
         .to_string();
         // Legacy validator_id for wallet.validator_id() (uses VALIDATOR_DOMAIN_V2)
-        let validator_id_legacy =
+        let _validator_id_legacy =
             qanto_core::protocol_identity::validator_address_v2(1234, validator_pk.as_bytes())
                 .expect("validator address derivation");
         crate::transaction::GLOBAL_CHAIN_ID.store(1234, std::sync::atomic::Ordering::Relaxed);

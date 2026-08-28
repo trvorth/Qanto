@@ -20,6 +20,12 @@ pub struct MaterialProof {
     pub zk_material_commitment: [u8; 32],
 }
 
+impl Default for A2ABridge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl A2ABridge {
     pub fn new() -> Self {
         Self {

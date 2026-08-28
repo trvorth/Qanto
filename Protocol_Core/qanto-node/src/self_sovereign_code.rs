@@ -21,6 +21,12 @@ pub struct AutonomyPulse {
     pub autonomous: bool,
 }
 
+impl Default for SelfSovereignCode {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SelfSovereignCode {
     pub fn new() -> Self {
         Self {

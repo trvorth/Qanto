@@ -843,7 +843,7 @@ mod tests {
 
         let app = mock_app();
         let app_handle = app.handle();
-        remove_test_keystore(&app_handle);
+        remove_test_keystore(app_handle);
 
         let session = WalletSessionState::default();
         let recipient = deterministic_recipient_address();
@@ -856,7 +856,7 @@ mod tests {
             .parse::<u128>()
             .expect("recipient initial balance should parse");
 
-        let sender = create_wallet_impl(&app_handle, TEST_PASSWORD)
+        let sender = create_wallet_impl(app_handle, TEST_PASSWORD)
             .await
             .expect("wallet should be created");
         assert_eq!(sender.len(), 64, "wallet address must remain 64 hex chars");
@@ -885,7 +885,7 @@ mod tests {
         );
 
         let send_response = send_transaction_impl(
-            &app_handle,
+            app_handle,
             &session,
             recipient.clone(),
             "5".to_string(),
@@ -899,7 +899,7 @@ mod tests {
             "tx hash must remain 64 hex chars"
         );
 
-        let sender_tx = wait_for_transaction(&app_handle, &sender, &send_response.tx_hash)
+        let sender_tx = wait_for_transaction(app_handle, &sender, &send_response.tx_hash)
             .await
             .expect("sender history should contain confirmed transaction");
         assert_eq!(sender_tx.sender, sender);
@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(sender_tx.amount_base_units, SEND_BASE_UNITS.to_string());
         assert!(!sender_tx.in_mempool, "sender tx should exit mempool");
 
-        let recipient_tx = wait_for_transaction(&app_handle, &recipient, &send_response.tx_hash)
+        let recipient_tx = wait_for_transaction(app_handle, &recipient, &send_response.tx_hash)
             .await
             .expect("recipient history should contain confirmed transaction");
         assert_eq!(recipient_tx.sender, sender_tx.sender);
@@ -941,7 +941,7 @@ mod tests {
             "recipient confirmed balance should reflect incoming transfer"
         );
 
-        remove_test_keystore(&app_handle);
+        remove_test_keystore(app_handle);
         std::env::remove_var("QANTO_APP_DATA_DIR");
     }
 }

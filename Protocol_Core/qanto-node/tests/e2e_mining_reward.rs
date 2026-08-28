@@ -89,7 +89,7 @@ fn test_halving_10_year_schedule() {
     // With factor 0.999 per period: 50 → 49.95 → 49.90005 → ...
     assert_eq!(emission.calculate_reward(genesis_time).unwrap(), 50 * scale);
     assert_eq!(
-        emission.calculate_reward(genesis_time + 1 * hp).unwrap(),
+        emission.calculate_reward(genesis_time + hp).unwrap(),
         49 * scale + 950_000_000
     );
     assert_eq!(

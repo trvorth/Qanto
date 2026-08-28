@@ -18,6 +18,12 @@ pub struct ShardManager {
     pub current_tps: u64,
 }
 
+impl Default for ShardManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ShardManager {
     pub fn new() -> Self {
         let mut shards = HashMap::new();

@@ -8,12 +8,11 @@ use crate::transaction::{
     Input, Output, Transaction, TransactionConfig, TransactionError, TransactionKind,
     GLOBAL_CHAIN_ID,
 };
-use crate::types::{HomomorphicEncrypted, QuantumResistantSignature, UTXO};
+use crate::types::{HomomorphicEncrypted, UTXO};
 use ahash::AHashMap as HashMap;
 use k256::ecdsa::signature::hazmat::PrehashSigner;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
 // Helper to create a valid signed non-coinbase transfer transaction (async)
@@ -129,7 +128,7 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
     use qanto_consensus_primitives::ConsensusParametersV2;
     use qanto_core::balance_stream::BalanceBroadcaster;
     use std::num::NonZeroUsize;
-    use std::sync::{Arc as StdArc, Weak};
+    use std::sync::Arc as StdArc;
     use tokio::sync::Semaphore;
 
     let storage_config = get_storage_config(temp_path);
@@ -829,7 +828,7 @@ async fn test_security_tampered_genesis_load() {
     let genesis_id = {
         use crate::persistence::{genesis_id_key, GENESIS_BLOCK_ID_KEY};
         use crate::post_quantum_crypto::generate_pq_keypair;
-        use crate::qanto_storage::{QantoStorage, WriteBatch};
+        use crate::qanto_storage::WriteBatch;
         use crate::qantodag::{QantoBlock, QantoBlockCreationData, INITIAL_BLOCK_REWARD};
         use crate::types::HomomorphicEncrypted;
 
@@ -837,7 +836,7 @@ async fn test_security_tampered_genesis_load() {
         let db = crate::qanto_storage::QantoStorage::new(storage_config).unwrap();
 
         // Create genesis block with valid PQ keypair
-        let (validator_pk, validator_sk) =
+        let (_validator_pk, validator_sk) =
             generate_pq_keypair(Some([42u8; 32])).expect("generate PQ keypair");
         let genesis_timestamp = 1_717_250_400u64;
         let genesis_data = QantoBlockCreationData {

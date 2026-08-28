@@ -6,7 +6,7 @@
 
 use crate::config::LoggingConfig;
 use crate::difficulty_retarget::{
-    get_required_difficulty, record_solve_time, validate_block_difficulty, DifficultyState,
+    get_required_difficulty, DifficultyState,
     GENESIS_DIFFICULTY,
 };
 use crate::emission::Emission;
@@ -3191,7 +3191,7 @@ impl QantoDAG {
         let coinbase_context = QantoBlock::compute_coinbase_context(
             chain_id_val,
             height,
-            &[selected_parent.clone()],
+            std::slice::from_ref(&selected_parent),
             &filtered_transactions,
         );
         let reward_tx = Transaction::new_coinbase(
@@ -3820,11 +3820,11 @@ impl QantoDAG {
         // V2 PoW validation using canonical V2 QR-verify
         // Recompute block_core_hash from canonical block core
         use qanto_consensus_primitives::{
-            consensus_parameters::{is_v2_active, ConsensusParametersV2, SchemaVersion},
-            hash::{hash_v2, BlockIdV2, DomainV2, HashV2, WorkHashV2},
-            pow::{qanhash_v2, verify_qanhash_v2, work_meets_difficulty_v2},
+            consensus_parameters::SchemaVersion,
+            hash::{hash_v2, BlockIdV2, DomainV2, HashV2},
+            pow::{qanhash_v2, verify_qanhash_v2},
             v2_records::{
-                block_core_v2, pow_work_record, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
+                block_core_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
             },
         };
 
@@ -3897,7 +3897,7 @@ impl QantoDAG {
                     .collect();
 
                 while level.len() > 1 {
-                    let mut next = Vec::with_capacity((level.len() + 1) / 2);
+                    let mut next = Vec::with_capacity(level.len().div_ceil(2));
                     for chunk in level.chunks(2) {
                         let left = chunk[0];
                         let right = if chunk.len() == 2 { chunk[1] } else { left };
@@ -4526,7 +4526,7 @@ impl QantoDAG {
         // Persist UTXO changes to the database
         let put_key = crate::persistence::utxo_key(&new_utxo_id);
         let utxo_bytes =
-            crate::persistence::encode_utxo(&new_utxo).map_err(|e| QantoDAGError::Generic(e))?;
+            crate::persistence::encode_utxo(&new_utxo).map_err(QantoDAGError::Generic)?;
         if let Err(e) = self.persistence_writer.enqueue_put(put_key, utxo_bytes) {
             return Err(QantoDAGError::DatabaseError(e));
         }
@@ -4950,7 +4950,7 @@ impl QantoDAG {
         // Persist the new UTXO to database
         let put_utxo_key = crate::persistence::utxo_key(&new_utxo_id);
         let utxo_bytes =
-            crate::persistence::encode_utxo(&new_utxo).map_err(|e| QantoDAGError::Generic(e))?;
+            crate::persistence::encode_utxo(&new_utxo).map_err(QantoDAGError::Generic)?;
         if let Err(e) = self
             .persistence_writer
             .enqueue_put(put_utxo_key, utxo_bytes)
@@ -6624,15 +6624,14 @@ impl QantoDAG {
             if block.chain_id != chain_id {
                 continue;
             }
-            if block.height == 0 {
-                if genesis_block
+            if block.height == 0
+                && genesis_block
                     .as_ref()
                     .map(|current| block.id < current.id)
                     .unwrap_or(true)
                 {
                     genesis_block = Some(block.clone());
                 }
-            }
             for parent_id in &block.parents {
                 children
                     .entry(parent_id.clone())
@@ -6804,7 +6803,7 @@ impl QantoDAGOptimizations for QantoDAG {
 
         use crate::optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator};
         use crossbeam::channel::bounded;
-        use std::sync::Weak;
+        
 
         // Create QantoStorage for testing with a unique temp directory to avoid RocksDB lock conflicts
         let unique_suffix = SystemTime::now()

@@ -15,11 +15,10 @@ use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQ
 use crate::qantodag::{QantoBlock, QantoDAG};
 use crate::security_tests::new_dummy_with_storage_path;
 use crate::transaction::Transaction;
-use crate::types::UTXO;
 use ahash::AHashMap as HashMap;
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
+use qanto_core::protocol_identity::validator_id_v2;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
 fn wrap_and_init_dag(dag: QantoDAG) -> Arc<QantoDAG> {
@@ -150,10 +149,10 @@ async fn create_valid_block(
 
 /// Creates a coinbase transaction for testing
 async fn create_coinbase_tx(
-    dag: &Arc<QantoDAG>,
+    _dag: &Arc<QantoDAG>,
     validator_sk: &QantoPQPrivateKey,
     validator_pk: &QantoPQPublicKey,
-    validator_addr: &str,
+    _validator_addr: &str,
     height: u64,
     parent_tip: &str,
     user_txs: &[Transaction],
@@ -349,7 +348,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let dag = wrap_and_init_dag(new_dummy_with_storage_path(temp_dir.path()));
 
-        let (miner_pk, _miner_sk, _miner_addr) = create_test_validator(&dag).await;
+        let (_miner_pk, _miner_sk, _miner_addr) = create_test_validator(&dag).await;
 
         // Check consensus.get_required_difficulty at different heights
         let consensus = crate::consensus::Consensus::new(Arc::new(crate::saga::PalletSaga::new()));

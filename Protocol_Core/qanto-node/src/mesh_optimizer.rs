@@ -26,6 +26,12 @@ pub struct OptimizationEvent {
     pub shard_id: u32,
 }
 
+impl Default for MeshOptimizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MeshOptimizer {
     pub fn new() -> Self {
         Self {

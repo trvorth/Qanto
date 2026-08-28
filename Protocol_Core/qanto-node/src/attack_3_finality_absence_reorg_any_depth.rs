@@ -14,9 +14,8 @@ use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQ
 use crate::qantodag::{QantoBlock, QantoDAG};
 use crate::security_tests::new_dummy_with_storage_path;
 use crate::transaction::Transaction;
-use crate::types::UTXO;
 use ahash::AHashMap as HashMap;
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
+use qanto_core::protocol_identity::validator_id_v2;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -148,10 +147,10 @@ async fn create_valid_block(
 
 /// Creates a coinbase transaction for testing
 async fn create_coinbase_tx(
-    dag: &Arc<QantoDAG>,
+    _dag: &Arc<QantoDAG>,
     validator_sk: &QantoPQPrivateKey,
     validator_pk: &QantoPQPublicKey,
-    validator_addr: &str,
+    _validator_addr: &str,
     height: u64,
     parent_tip: &str,
     user_txs: &[Transaction],
@@ -288,7 +287,7 @@ mod tests {
         let dag = wrap_and_init_dag(new_dummy_with_storage_path(temp_dir.path()));
 
         let (honest_pk, honest_sk, honest_addr) = create_test_validator(&dag).await;
-        let (attacker_pk, attacker_sk, attacker_addr) = create_test_validator(&dag).await;
+        let (_attacker_pk, _attacker_sk, attacker_addr) = create_test_validator(&dag).await;
 
         *dag.validators.get_mut(&attacker_addr).unwrap() =
             51 * crate::transaction::SMALLEST_UNITS_PER_QAN;
@@ -322,7 +321,7 @@ mod tests {
 
         // Attacker builds private chain from genesis (simulating withheld blocks)
         // In a real attack, these would NOT be added to the network DAG until release
-        let genesis_id = dag.tips.get(&1234).unwrap().iter().next().unwrap().clone();
+        let _genesis_id = dag.tips.get(&1234).unwrap().iter().next().unwrap().clone();
 
         // This test demonstrates the CONCEPT - in reality the DAG may prevent this
         // via height validation, which would actually be a security feature
@@ -369,7 +368,7 @@ mod tests {
         let genesis_id = dag.tips.get(&1234).unwrap().iter().next().unwrap().clone();
 
         // Create two conflicting blocks at same height, same validator
-        let mut block1 =
+        let block1 =
             create_valid_block(&dag, &sk, &pk, &validator_addr, &genesis_id, 1, vec![]).await;
         let mut block2 =
             create_valid_block(&dag, &sk, &pk, &validator_addr, &genesis_id, 1, vec![]).await;

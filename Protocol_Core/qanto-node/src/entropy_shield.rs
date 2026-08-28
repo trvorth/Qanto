@@ -14,6 +14,12 @@ pub struct EntropyShield {
     pub stability_invariant: f64, // Target Delta S <= 0
 }
 
+impl Default for EntropyShield {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EntropyShield {
     pub fn new() -> Self {
         Self {

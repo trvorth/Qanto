@@ -20,6 +20,12 @@ pub struct HarmonyPulse {
     pub poh_score: u128,    // Scaled by QANTO_SCALE
 }
 
+impl Default for FinalTranscendence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FinalTranscendence {
     pub fn new() -> Self {
         Self {

@@ -8,7 +8,6 @@
 //! consensus's hardcoded equality check.
 
 use crate::QANTO_SCALE;
-use std::time::Duration;
 
 /// Epoch length in blocks for difficulty retargeting
 pub const RETARGET_EPOCH_BLOCKS: u64 = 2016; // ~2 weeks at 10-min blocks

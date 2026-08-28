@@ -75,7 +75,7 @@ impl BridgeMintRequest {
         }
 
         let without_prefix = trimmed.trim_start_matches("0x").trim_start_matches("0X");
-        if without_prefix.is_empty() || without_prefix.len() % 2 != 0 {
+        if without_prefix.is_empty() || !without_prefix.len().is_multiple_of(2) {
             return Err(format!("{field} must be valid hex data"));
         }
         if let Some(expected_len) = expected_len {

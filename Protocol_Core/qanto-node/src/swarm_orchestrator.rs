@@ -26,6 +26,12 @@ pub enum TaskStatus {
     Verified,
 }
 
+impl Default for SwarmOrchestrator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SwarmOrchestrator {
     pub fn new() -> Self {
         Self {

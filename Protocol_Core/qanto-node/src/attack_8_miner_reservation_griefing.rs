@@ -16,14 +16,9 @@
 
 use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
 use crate::qantodag::{QantoBlock, QantoDAG};
-use crate::security_tests::new_dummy_with_storage_path;
 use crate::transaction::Transaction;
-use crate::types::UTXO;
-use ahash::AHashMap as HashMap;
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
+use qanto_core::protocol_identity::validator_id_v2;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::RwLock;
 
 fn wrap_and_init_dag(dag: QantoDAG) -> Arc<QantoDAG> {
     if !dag.tips.contains_key(&0) {
@@ -60,10 +55,10 @@ async fn create_test_validator(
 
 fn create_transfer_tx(
     from_pk: &QantoPQPublicKey,
-    to_pk: &QantoPQPublicKey,
-    amount: u128,
-    fee: u128,
-    nonce: u64,
+    _to_pk: &QantoPQPublicKey,
+    _amount: u128,
+    _fee: u128,
+    _nonce: u64,
 ) -> Transaction {
     let (_, sk) = generate_pq_keypair(None).unwrap();
     Transaction::new_dummy_signed(&sk, from_pk).unwrap()
@@ -72,7 +67,7 @@ fn create_transfer_tx(
 /// ATTACK DEMONSTRATION: Miner reservation griefing
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
 
     #[tokio::test]
     async fn attack_8_reservation_griefing_mempool_exhaustion() {

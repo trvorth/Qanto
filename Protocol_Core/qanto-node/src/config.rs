@@ -1157,7 +1157,7 @@ mod tests {
         // If not in the main message, check the source chain
         fn error_contains_field(e: &dyn std::error::Error, field: &str) -> bool {
             e.to_string().contains(field)
-                || e.source().map_or(false, |s| error_contains_field(s, field))
+                || e.source().is_some_and(|s| error_contains_field(s, field))
         }
         assert!(
             error_contains_field(&err, "unknown field `rogue_field`"),
@@ -1181,12 +1181,12 @@ mod tests {
         assert!(matches!(err, ConfigError::Load { .. }));
         fn error_contains_field(e: &dyn std::error::Error, field: &str) -> bool {
             e.to_string().contains(field)
-                || e.source().map_or(false, |s| error_contains_field(s, field))
+                || e.source().is_some_and(|s| error_contains_field(s, field))
         }
         assert!(
             error_contains_field(&err, "unknown field `rogue_nested`"),
             "Expected 'unknown field `rogue_nested`' in error or its sources: {}",
-            err.to_string()
+            err
         );
     }
 

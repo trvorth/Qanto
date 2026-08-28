@@ -16,6 +16,12 @@ pub struct ArbitrageRoute {
     pub expected_savings: f64,
 }
 
+impl Default for NeuralArbitrageEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NeuralArbitrageEngine {
     pub fn new() -> Self {
         let mut energy_costs = HashMap::new();

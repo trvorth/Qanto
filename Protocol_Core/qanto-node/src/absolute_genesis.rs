@@ -425,7 +425,7 @@ pub fn compute_genesis_commitments(
         qanto_consensus_primitives::hash::hash_v2(
             qanto_consensus_primitives::hash::DomainV2::StateRoot,
             network_chain_id,
-            GENESIS_STATE_SCHEMA as u16,
+            GENESIS_STATE_SCHEMA,
             &state_record.finish(),
         )
         .into_bytes(),
@@ -939,7 +939,7 @@ pub fn load_persisted_utxos(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::qanto_storage::StorageConfig;
+    
     use std::sync::Mutex;
     use tempfile::tempdir;
 

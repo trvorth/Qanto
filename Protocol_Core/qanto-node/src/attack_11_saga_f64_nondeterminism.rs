@@ -13,16 +13,8 @@
 //! but that function is marked #[allow(dead_code)] and NOT used in
 //! the active validation path (qantodag.rs uses fixed reward = fees only).
 
-use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
 use crate::qantodag::{QantoBlock, QantoDAG};
-use crate::security_tests::new_dummy_with_storage_path;
-use crate::transaction::Transaction;
-use crate::types::UTXO;
-use ahash::AHashMap as HashMap;
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::RwLock;
 
 fn wrap_and_init_dag(dag: QantoDAG) -> Arc<QantoDAG> {
     if !dag.tips.contains_key(&0) {
@@ -45,7 +37,7 @@ fn wrap_and_init_dag(dag: QantoDAG) -> Arc<QantoDAG> {
 /// ATTACK DEMONSTRATION: SAGA f64 non-determinism
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
 
     #[tokio::test]
     async fn attack_11_saga_f64_nondeterminism_reward_calculation() {
