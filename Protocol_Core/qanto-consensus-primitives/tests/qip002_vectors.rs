@@ -1,3 +1,5 @@
+#![allow(dead_code, clippy::unusual_byte_groupings)]
+
 use qanto_consensus_primitives::{
     block_v2::{
         block_id_v2, build_tx_merkle_root_v2, compute_pow_work_v2, BlockCoreV2, BlockCoreV2Params,

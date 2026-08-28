@@ -1811,6 +1811,7 @@ impl QantoDAG {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn set_bypass_reward_check(&self, bypass: bool) {
         self.bypass_reward_check.store(bypass, Ordering::Relaxed);
     }

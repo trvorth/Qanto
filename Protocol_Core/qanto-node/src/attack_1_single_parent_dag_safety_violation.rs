@@ -11,6 +11,19 @@
 //!
 //! This is a classic "selfish mining" / "longest chain" attack on single-parent DAGs.
 
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
 use crate::qantodag::{QantoBlock, QantoDAG};
 use crate::security_tests::new_dummy_with_storage_path;

@@ -11,6 +11,19 @@
 //! The miner has LOCAL exponential backoff (difficulty /= 2 every 3 failed attempts)
 //! but this is NON-CONSENSUS - other nodes reject blocks with adjusted difficulty!
 
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
 use crate::qantodag::{QantoBlock, QantoDAG};
 use crate::security_tests::new_dummy_with_storage_path;

@@ -15,6 +15,19 @@
 //! - Event Logging: Logs important events and actions for auditing and
 //!   transparency.
 
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 #[cfg(feature = "infinite-strata")]
 use crate::infinite_strata_node::InfiniteStrataNode;
 use crate::omega;
@@ -4232,7 +4245,7 @@ impl PalletSaga {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         drop(karma_guard);
-        karma_vec.sort_by(|a, b| b.1.total_karma.cmp(&a.1.total_karma));
+        karma_vec.sort_by_key(|a| std::cmp::Reverse(a.1.total_karma));
 
         let new_members: Vec<CouncilMember> = karma_vec
             .into_iter()

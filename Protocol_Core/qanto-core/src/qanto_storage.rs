@@ -12,6 +12,7 @@
 //! - Automatic compaction and garbage collection
 //! - Blockchain-optimized data structures
 
+#![allow(dead_code)]
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
@@ -1883,7 +1884,7 @@ impl QantoStorage {
     /// Put while the caller owns the exclusive visibility gate (LEGACY - kept for backward compatibility).
     /// Now delegates to put_unlocked_cf with default column family.
     #[deprecated(
-        since = "Task 4.2",
+        since = "4.2.0",
         note = "Use put_unlocked_cf with ColumnFamily::Default instead"
     )]
     fn put_unlocked_legacy(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), QantoStorageError> {

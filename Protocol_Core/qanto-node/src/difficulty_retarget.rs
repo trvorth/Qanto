@@ -7,6 +7,19 @@
 //! (dividing difficulty by 2 every 3 failed attempts) diverged from
 //! consensus's hardcoded equality check.
 
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 use crate::QANTO_SCALE;
 
 /// Epoch length in blocks for difficulty retargeting

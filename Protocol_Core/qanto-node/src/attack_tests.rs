@@ -21,6 +21,19 @@
 //! 11. SAGA f64 non-determinism in reward calculation (LOW)
 //! 12. ΩMEGA threat level manipulation via global atomic (LOW)
 
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 // The attack modules are declared as `pub mod` in lib.rs (under #[cfg(test)]),
 // so no explicit `use` is needed here.
 

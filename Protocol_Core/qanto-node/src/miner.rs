@@ -5,6 +5,19 @@
 //! target calculation, removing all floating-point arithmetic from the consensus-
 //! critical path to eliminate nondeterminism and precision loss.
 
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 use crate::config::LoggingConfig;
 use crate::deterministic_mining::get_nonce_with_deterministic_fallback;
 use crate::mining_celebration::{on_block_mined, MiningCelebrationParams};

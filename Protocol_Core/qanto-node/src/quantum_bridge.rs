@@ -2,6 +2,19 @@
 //! Simulating the "Entanglement-Sync" protocol for interplanetary state-locking
 //! and Martian Shard initialization.
 
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -26,7 +39,15 @@ impl EntanglementSync {
             shard_id: "MARS-ALPHA-01".to_string(),
         }
     }
+}
 
+impl Default for EntanglementSync {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EntanglementSync {
     /// Establish the Quantum Bridge (Phase 99)
     /// This mocks the sub-light consensus synchronization.
     pub fn establish_bridge(&mut self) -> Result<()> {

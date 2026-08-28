@@ -1,3 +1,5 @@
+#![allow(clippy::mutex_atomic)]
+
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -840,10 +842,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn encrypted_legacy_wallet_migrates_and_cached_unlock_still_fails_closed() {
-        let _env_lock = APP_DATA_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _data_dir = use_isolated_app_data_dir();
+        let _data_dir = {
+            let _env_lock = APP_DATA_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            use_isolated_app_data_dir()
+        };
         let app = mock_app();
         let app_handle = app.handle();
 

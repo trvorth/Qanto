@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use qanto_consensus_primitives::{
     hash::{BlockIdV2, HashV2},
     record::{DecodedRecord, WireType},

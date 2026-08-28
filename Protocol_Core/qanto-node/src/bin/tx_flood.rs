@@ -523,7 +523,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tx_timestamps = Arc::new(RwLock::new(HashMap::new()));
 
     // Create more initial UTXOs for better parallelism using a dynamic multi-stage split
-    let target_utxos = (args.tps * 10).max(100).min(10000) as usize;
+    let target_utxos = (args.tps * 10).clamp(100, 10000) as usize;
     println!("Target UTXO pool size: {target_utxos}");
 
     let mut current_utxos = vec![funding];

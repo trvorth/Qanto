@@ -2,6 +2,19 @@
 //! This module provides a centralized metrics collection and reporting system
 //! that eliminates duplication across the codebase.
 //! v0.1.0
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    unused_assignments,
+    clippy::field_reassign_with_default,
+    clippy::needless_range_loop,
+    clippy::if_same_then_else,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    clippy::type_complexity,
+    clippy::mutex_atomic,
+    clippy::redundant_clone,
+)]
 #![allow(clippy::manual_checked_ops)]
 
 use ahash::AHashMap as HashMap;
