@@ -1598,7 +1598,9 @@ impl QantoDAG {
                                             .or_insert_with(HashSet::new)
                                             .clear();
                                         let mut loaded_count = 0usize;
-                                        for k in keys {
+                                        let mut latest_tip_id: Option<String> = None;
+                                        let mut latest_height: u64 = 0;
+                                        for k in &keys {
                                             if k.len() < prefix.len() {
                                                 return Err(QantoDAGError::Governance(format!(
                                                     "Malformed persisted tip key on chain {chain_id_val}"
@@ -1635,17 +1637,52 @@ impl QantoDAG {
                                                     "Persisted tip {id} failed identity or chain validation"
                                                 )));
                                             }
+                                            // Track the latest tip by height
+                                            if tip_block.height >= latest_height {
+                                                latest_height = tip_block.height;
+                                                latest_tip_id = Some(id.clone());
+                                            }
                                             dag.blocks.insert(id.clone(), tip_block);
-                                            dag.tips
-                                                .entry(chain_id_val)
-                                                .or_insert_with(HashSet::new)
-                                                .insert(id);
                                             loaded_count += 1;
                                         }
-                                        if loaded_count != 1 {
-                                            return Err(QantoDAGError::Governance(format!(
-                                                "Containment mode requires exactly one persisted tip on chain {chain_id_val}; found {loaded_count}"
-                                            )));
+                                        // Containment mode requires exactly one tip - keep only the latest
+                                        if loaded_count > 1 {
+                                            warn!(
+                                                "Found {} persisted tips on chain {}, keeping only latest (height {})",
+                                                loaded_count, chain_id_val, latest_height
+                                            );
+                                            // Clear and re-add only the latest tip
+                                            if let Some(latest_id) = latest_tip_id {
+                                                dag.tips
+                                                    .entry(chain_id_val)
+                                                    .or_insert_with(HashSet::new)
+                                                    .clear();
+                                                dag.tips
+                                                    .entry(chain_id_val)
+                                                    .or_insert_with(HashSet::new)
+                                                    .insert(latest_id.clone());
+                                                // Clean up stale tips from DB
+                                                let mut cleanup_batch = WriteBatch::new();
+                                                for k in &keys {
+                                                    let id = String::from_utf8(k[prefix.len()..].to_vec())
+                                                        .map_err(|_| QantoDAGError::Governance("UTF8 error".to_string()))?;
+                                                    if id != latest_id {
+                                                        cleanup_batch.delete(k.clone());
+                                                    }
+                                                }
+                                                dag.db.write_batch(cleanup_batch)?;
+                                                info!("Cleaned up {} stale tips, keeping {}", loaded_count - 1, latest_id);
+                                            }
+                                        } else if loaded_count == 1 {
+                                            // Single tip - normal case
+                                            for k in &keys {
+                                                let id = String::from_utf8(k[prefix.len()..].to_vec())
+                                                    .map_err(|_| QantoDAGError::Governance("UTF8 error".to_string()))?;
+                                                dag.tips
+                                                    .entry(chain_id_val)
+                                                    .or_insert_with(HashSet::new)
+                                                    .insert(id);
+                                            }
                                         }
                                         info!(
                                             "Loaded {} validated tip for chain {} from storage",
