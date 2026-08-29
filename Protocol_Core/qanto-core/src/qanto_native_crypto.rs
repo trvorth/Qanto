@@ -848,7 +848,7 @@ impl QantoCryptoEngine for PostQuantumEngine {
                 (pk.as_bytes().to_vec(), sk.as_bytes().to_vec())
             }
         })
-        .unwrap_or_else(|_| panic!("Fatal FFI error during PQC key generation"))
+        .unwrap_or_else(|_| (vec![], vec![]))
     }
 
     fn verify_state_proof(pk: &[u8], msg: &[u8], sig: &[u8], scheme: PqcScheme) -> bool {

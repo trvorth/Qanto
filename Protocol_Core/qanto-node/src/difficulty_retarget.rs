@@ -134,10 +134,14 @@ fn retarget(state: &mut DifficultyState, height: u64) {
     // If blocks are too slow (observed > target), decrease difficulty
     // If blocks are too fast (observed < target), increase difficulty
     let raw_factor_num = target_ms * 100; // basis points for precision
-    let raw_factor_den = observed_avg_ms;
+    let raw_factor_den = observed_avg_ms.max(1); // Prevent divide-by-zero
 
     // Clamp to ±25%
-    let mut factor_bps = (raw_factor_num * 100) / raw_factor_den; // basis points
+    let mut factor_bps = if raw_factor_den > 0 {
+        (raw_factor_num * 100) / raw_factor_den
+    } else {
+        10000 // No adjustment if denominator is zero
+    };
     factor_bps = factor_bps.clamp(MIN_CHANGE_FACTOR * 100, MAX_CHANGE_FACTOR * 100); // 7500..12500
 
     // Apply: new_difficulty = old_difficulty * factor_bps / 10000
