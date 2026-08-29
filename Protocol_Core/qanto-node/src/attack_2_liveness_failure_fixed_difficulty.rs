@@ -218,7 +218,7 @@ mod tests {
         let (miner_pk, miner_sk, miner_addr) = create_test_validator(&dag).await;
         let utxos = Arc::new(RwLock::new(HashMap::new()));
 
-        // Initially, mining works at INITIAL_DIFFICULTY
+        // Initially, mining works at GENESIS_DIFFICULTY (with slow-start: height 1 uses genesis/100)
         let initial_tip = dag.tips.get(&1234).unwrap().iter().next().unwrap().clone();
         let block = create_valid_block(
             &dag,
@@ -228,7 +228,7 @@ mod tests {
             &initial_tip,
             1,
             vec![],
-            crate::QANTO_SCALE as u64,
+            crate::QANTO_SCALE as u64 / crate::difficulty_retarget::SLOW_START_DIVISOR as u64,
         )
         .await;
 
@@ -236,7 +236,7 @@ mod tests {
         println!("First block add result: {:?}", added);
         assert!(
             added.is_ok() && added.unwrap(),
-            "Initial block should be accepted at INITIAL_DIFFICULTY"
+            "Initial block should be accepted at slow-start difficulty"
         );
         let tip_after_block1 = dag.tips.get(&1234).unwrap().iter().next().unwrap().clone();
 
@@ -371,8 +371,10 @@ mod tests {
         let diff_at_10000 = consensus.get_required_difficulty(10000).await;
         let diff_at_1000000 = consensus.get_required_difficulty(1_000_000).await;
 
-        // Verify adaptive difficulty returns u128 and starts at genesis difficulty
-        assert_eq!(diff_at_1, crate::difficulty_retarget::GENESIS_DIFFICULTY);
+        // Verify adaptive difficulty returns u128 with slow-start ramp
+        // Genesis block (height 0) uses full genesis difficulty
+        assert_eq!(diff_at_1, crate::difficulty_retarget::GENESIS_DIFFICULTY / crate::difficulty_retarget::SLOW_START_DIVISOR);
+        // Height 100 is past the slow-start interval, uses state difficulty
         assert_eq!(diff_at_100, crate::difficulty_retarget::GENESIS_DIFFICULTY);
         assert_eq!(
             diff_at_10000,
@@ -384,8 +386,10 @@ mod tests {
         );
 
         println!(
-            "CONFIRMED: get_required_difficulty returns adaptive difficulty (u128) starting at genesis: {}",
-            crate::difficulty_retarget::GENESIS_DIFFICULTY
+            "CONFIRMED: get_required_difficulty returns adaptive difficulty (u128) with slow-start: genesis={}, height1={}, height100={}",
+            crate::difficulty_retarget::GENESIS_DIFFICULTY,
+            diff_at_1,
+            diff_at_100
         );
         println!("ADAPTIVE DIFFICULTY ENABLED - retarget will adjust based on solve times");
     }

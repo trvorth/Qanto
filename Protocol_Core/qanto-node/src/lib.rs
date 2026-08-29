@@ -129,6 +129,8 @@ pub use my_blockchain::qanhash;
 
 pub mod qantowallet;
 pub mod qds;
+pub mod state_rent;
+pub mod treasury;
 
 #[cfg(test)]
 pub mod attack_10_blocks_map_performance;

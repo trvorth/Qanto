@@ -43,8 +43,18 @@ pub const MIN_DIFFICULTY: u128 = QANTO_SCALE;
 /// Maximum difficulty cap (prevents runaway)
 pub const MAX_DIFFICULTY: u128 = QANTO_SCALE * 1_000_000;
 
-/// Genesis difficulty (matches INITIAL_DIFFICULTY)
-pub const GENESIS_DIFFICULTY: u128 = QANTO_SCALE;
+/// Genesis difficulty calibrated for public testnet development.
+/// At 1e9 hashes/sec, produces ~1 block/second.
+/// For production mainnet, recalibrate to match expected launch hashrate
+/// (e.g., 6e15 for 100 MH/s targeting 60s block time).
+pub const GENESIS_DIFFICULTY: u128 = QANTO_SCALE; // 1e9 — practical for testnet dev
+
+/// Slow-start interval: first N blocks use reduced difficulty for fair launch
+pub const SLOW_START_INTERVAL: u64 = 100;
+
+/// Slow-start multiplier: difficulty is divided by this factor during slow-start
+/// Set to 1 to disable slow-start (uniform difficulty across all heights)
+pub const SLOW_START_DIVISOR: u128 = 1; // Disabled for testnet uniformity
 
 /// Difficulty retarget state persisted per chain
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +89,13 @@ pub fn get_required_difficulty(state: &DifficultyState, height: u64) -> u128 {
     if height == 0 {
         return GENESIS_DIFFICULTY;
     }
-    state.current_difficulty
+    let effective_difficulty = if height < SLOW_START_INTERVAL {
+        // Slow-start: easier difficulty for fair launch
+        GENESIS_DIFFICULTY / SLOW_START_DIVISOR
+    } else {
+        state.current_difficulty
+    };
+    effective_difficulty
 }
 
 /// Record a block's solve time and update EMA.

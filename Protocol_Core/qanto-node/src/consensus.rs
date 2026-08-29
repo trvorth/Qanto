@@ -134,6 +134,12 @@ impl Consensus {
         }
     }
 
+    /// Confirmation depth for effective finality (Phase 1 of QCP-013).
+    /// Blocks at depth ≥ CONFIRMATION_DEPTH are treated as effectively final
+    /// for UI/UX purposes. No consensus change — Nakamoto-style, but wallets
+    /// and explorers can use this for display confidence.
+    pub const CONFIRMATION_DEPTH: u64 = 6; // ~6 minutes at 1 block/min
+
     /// Historical alternate validator retained only as non-callable reference
     /// until its helper methods are deleted during the V2 cutover.
     #[allow(dead_code)]
