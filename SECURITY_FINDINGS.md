@@ -88,12 +88,12 @@
 
 | ID | Title | Component | Status |
 |----|-------|-----------|--------|
-| F-007 | No BFT finality / validator set / slashing | consensus.rs, qantodag.rs | OPEN — requires V2 activation |
+| F-007 | No BFT finality / validator set / slashing | consensus.rs, qantodag.rs | OPEN — requires V2 activation (QCP-013) |
 | F-008 | Custom storage engine unproven at scale | qanto_storage.rs | OPEN |
 | F-009 | OMEGA global state → liveness DoS via entropy decay | omega.rs | OPEN |
-| F-010 | No state rent / storage bonds | gas_fee_model.rs | OPEN |
-| F-011 | No on-chain treasury module | emission.rs | OPEN |
-| F-012 | f64 in gas_fee_model congestion multiplier (non-consensus) | gas_fee_model.rs | OPEN (non-critical) |
+| F-010 | No state rent / storage bonds | gas_fee_model.rs | OPEN (QCP-014) |
+| F-011 | No on-chain treasury module | emission.rs | OPEN (QCP-015) |
+| F-012 | f64 in gas_fee_model congestion multiplier (non-consensus) | gas_fee_model.rs | **FIXED** — Converted to deterministic u128 fixed-point arithmetic |
 | F-013 | Debug endpoints in production code | qantodag.rs | OPEN |
 | F-014 | Hardcoded default HMAC secret (`qanto_secret_key_for_p2p`) | p2p.rs | OPEN (LOW-MEDIUM) |
 
