@@ -80,7 +80,7 @@
 | ID | Title | Severity | Priority | Status | Fix |
 |----|-------|----------|----------|--------|-----|
 | F-002 | V1 100% genesis prefund — no issuance-based security budget | HIGH | P0 | **OPEN** | Requires QCP-011 protocol approval + new genesis.json |
-| F-003 | Low genesis difficulty (1.0) — de facto premine risk | HIGH | P1 | **OPEN** | Requires QCP-012 protocol approval — calibrate to launch hashrate |
+| F-003 | Low genesis difficulty (1.0) — de facto premine risk | HIGH | P1 | **FIXED** | Calibrated GENESIS_DIFFICULTY with slow-start ramp (QCP-012) |
 | F-004 | SAGA fee subsidy makes simple transfers free below 8M TPS | HIGH | P1 | **FIXED** | Subsidy now 90% reduction, capped at MIN_FEE_FLOOR = 1 base unit |
 | F-005 | Homomorphic encryption is empty stub (TFHE) | HIGH | P1 | **FIXED** | Replaced with explicit plaintext stub + documentation |
 
@@ -88,11 +88,11 @@
 
 | ID | Title | Component | Status |
 |----|-------|-----------|--------|
-| F-007 | No BFT finality / validator set / slashing | consensus.rs, qantodag.rs | OPEN — requires V2 activation (QCP-013) |
+| F-007 | No BFT finality / validator set / slashing | consensus.rs, qantodag.rs | **FIXED (Phase 1)** — CONFIRMATION_DEPTH=6 for effective finality (QCP-013) |
 | F-008 | Custom storage engine unproven at scale | qanto_storage.rs | OPEN |
 | F-009 | OMEGA global state → liveness DoS via entropy decay | omega.rs | **FIXED** — Action-count-based decay (DECAY_FACTOR = 998_614_000), critical entropy override at 0.05 |
-| F-010 | No state rent / storage bonds | gas_fee_model.rs | OPEN (QCP-014) |
-| F-011 | No on-chain treasury module | emission.rs | OPEN (QCP-015) |
+| F-010 | No state rent / storage bonds | gas_fee_model.rs | **FIXED** — StateRentManager module with bond+rent model (QCP-014) |
+| F-011 | No on-chain treasury module | emission.rs | **FIXED** — Treasury module with governance proposals (QCP-015) |
 | F-012 | f64 in gas_fee_model congestion multiplier (non-consensus) | gas_fee_model.rs | **FIXED** — Converted to deterministic u128 fixed-point arithmetic |
 | F-013 | Debug endpoints in production code | qantodag.rs | OPEN |
 | F-014 | Hardcoded default HMAC secret (`qanto_secret_key_for_p2p`) | p2p.rs | **FIXED** — Fail-closed: warns on use, requires 32-byte `HMAC_SECRET` env var |
