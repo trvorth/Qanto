@@ -306,7 +306,6 @@ pub async fn run() -> Result<()> {
                 // Create/update genesis.json to match the new wallet
                 let (_sk, pk) = new_wallet.get_keypair()?;
                 let pk_hex = hex::encode(pk.as_bytes());
-                let validator_id = new_wallet.validator_id();
                 let account_address = new_wallet.address();
                 
                 let genesis = serde_json::json!({
@@ -314,7 +313,7 @@ pub async fn run() -> Result<()> {
                     "networkId": "qanto-local-testnet",
                     "chainId": 1234u32,
                     "genesisTimestamp": 1717250400u64,
-                    "genesisValidator": validator_id,
+                    "genesisValidator": new_wallet.validator_id(),
                     "genesisValidatorPublicKey": pk_hex,
                     "contractAddress": "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394",
                     "tokenomics": {
@@ -327,7 +326,7 @@ pub async fn run() -> Result<()> {
                     "allocations": [
                         {
                             "address": account_address,
-                            "accountPublicKey": hex::encode(pk.as_bytes()),
+                            "accountPublicKey": pk_hex,
                             "amountQanto": "21000000000",
                             "amountBaseUnits": "21000000000000000000",
                             "role": "testnet-prefund"

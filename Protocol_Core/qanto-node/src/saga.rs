@@ -3341,6 +3341,18 @@ impl PalletSaga {
             },
         );
 
+        // --- Block reward ---
+        // Base block subsidy in QANTO_SCALE units (1.0 = 1 QAN). Added to fees.
+        // Calibrated for testnet: 100 QAN per block.
+        rules.insert(
+            "base_block_subsidy".to_string(),
+            EpochRule {
+                value: 100.0,
+                description: "Base block subsidy (in QAN) added to fees for miner reward."
+                    .to_string(),
+            },
+        );
+
         // --- SCS Weights ---
         rules.insert(
             "scs_trust_weight".to_string(),
