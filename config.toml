@@ -1,24 +1,24 @@
-p2p_address = "/ip4/0.0.0.0/tcp/30303/ws"
-api_address = "0.0.0.0:8081"
+p2p_address = "/ip4/127.0.0.1/tcp/30303/ws"
+api_address = "127.0.0.1:8081"
+peers = []
+local_full_p2p_address = "/ip4/127.0.0.1/tcp/30303/ws/p2p/12D3KooWPtkBQqtHDY3kaQPPmRuyqqmvDBnKTGXrc32wsC6iq1pB"
+network_id = "qanto-local-testnet"
 chain_id = 1234
-
-peers = ["/dns4/trvorth-qanto-testnet.hf.space/tcp/443/wss/p2p/12D3KooWK8KoCFm4VjZkSBQqAtsVLV1ZatX7VtjzSdFLQbr893F5"]
-local_full_p2p_address = "/ip4/0.0.0.0/tcp/30303/ws/p2p/12D3KooWKaKVVKwQBzK3M1f3NkWxjvvn5u8fYRQKbGwGbsCh9xUn"
-network_id = "qanto-testnet"
-genesis_validator = "ae527b01ffcb3baae0106fbb954acd184e02cb379a3319ff66d3cdfb4a63f9d3"
+genesis_validator = "facd309cbded89f1a1ffac7c0cfdca25cebcc6ed2761549cfccfc663a8e973fe"
+genesis_manifest_hash = "5ef93af1e40aeb42239476ad6ed7ec1ed8396c5e618aac6041ab6d8ed95edfd0"
 contract_address = "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394"
-target_block_time = 31
-difficulty = 1
+target_block_time = 3000
+difficulty = 1000000000
 max_amount = 21000000000
 use_gpu = false
 zk_enabled = true
-mining_threads = 4
+mining_threads = 2
 mining_enabled = true
 adaptive_mining_enabled = false
 num_chains = 1
 mining_chain_id = 0
-mining_interval_ms = 30
-dummy_tx_interval_ms = 15
+mining_interval_ms = 500
+dummy_tx_interval_ms = 500
 dummy_tx_per_cycle = 100
 mempool_max_age_secs = 3600
 mempool_max_size_bytes = 67108864
@@ -52,5 +52,5 @@ mesh_outbound_min = 4
 address = "127.0.0.1:50051"
 
 [mempool]
-capacity = 25000000
 parallel_verification_threads = 64
+capacity = 25000000

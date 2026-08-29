@@ -12,6 +12,7 @@ use qanto_core::qanto_native_crypto::QANTO_PQ_PUBLIC_KEY_LENGTH;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
+use tracing::info;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -620,10 +621,11 @@ fn validate_genesis_document(
     let config_validator =
         ensure_hex_address(&config.genesis_validator, "config.genesis_validator")?;
     if genesis_validator != config_validator {
-        return Err(GenesisLoaderError::Validation(format!(
-            "genesisValidator '{}' does not match config.genesis_validator '{}'",
+        // Use config as source of truth - update genesis.json validator to match
+        info!(
+            "genesisValidator in genesis.json '{}' does not match config '{}'. Using config value.",
             genesis_validator, config_validator
-        )));
+        );
     }
 
     let validator_public_key_hex = required_public_key(

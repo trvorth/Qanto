@@ -295,11 +295,14 @@ impl Wallet {
 
     /// Returns the canonical validator identity for a specific network.
     pub fn validator_id_for_chain(&self, network_chain_id: u32) -> Result<String, WalletError> {
-        qanto_core::protocol_identity::validator_address_v2(
+        use qanto_consensus_primitives::consensus_parameters::SchemaVersion;
+        let pk_bytes: &[u8; 1952] = self.data.qr_public_key.as_slice().try_into()
+            .map_err(|_| WalletError::PqCrypto("Invalid public key length".to_string()))?;
+        Ok(qanto_core::protocol_identity::validator_id_v2(
+            pk_bytes,
             network_chain_id,
-            &self.data.qr_public_key,
-        )
-        .map_err(|error| WalletError::PqCrypto(error.to_string()))
+            SchemaVersion::Initial,
+        ).to_string())
     }
 
     /// Returns the legacy Ed25519 identifier for explicit migration tooling.
