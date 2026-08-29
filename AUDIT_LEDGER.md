@@ -302,6 +302,49 @@ The following are conscious protocol-design choices, recorded as design decision
 
 These are explicit, approved design parameters for the testnet phase, not unaddressed defects.
 
+**Date**: 2026-08-29
+
+**Toolchain**: nightly-2026-06-28 (rustc 1.98.0-nightly, cargo 1.98.0-nightly)
+
+**Git**: branch `audit/qanto-continuous-remediation`, head `bf4a6a639`
+
+**Build**: PASS (0 errors)
+**Tests**: PASS (418 passed, 0 failed, 1 ignored)
+**Clippy**: PASS — 0 warnings in project code (only external `block v0.1.6` future-incompat notice)
+**Fmt**: PASS
+
+### Phase 14 — CONTINUOUS REMEDIATION 2 (Re-audit, 2026-08-29)
+
+**Status**: COMPLETE
+
+#### Objective
+Independent adversarial re-audit to confirm prior conclusions and hunt for missed issues.
+
+#### Method
+- Security scan: separated production vs test code for unsafe/unwrap/expect/panic/unimplemented/unreachable
+- Consensus determinism scan: traced all f64/f32/HashMap/HashSet/SystemTime in consensus path
+- Crypto scan: PQC path verification (ML-DSA-65, Ed25519, HMAC, Dilithium, SphincsPlus)
+- Production path reachability: verified all f64 code paths against live consensus flow
+
+#### Findings
+
+**CRITICAL — FALSE POSITIVE (resolved):**
+- `saga.rs:calculate_dynamic_reward` uses f64 arithmetic (including `sqrt`, `ln_1p`) — **NOT consensus-visible**. Its only caller, `consensus.rs:validate_block_reward` (line 279), is marked `#[allow(dead_code)]` and is unreachable in production. The prior audit's conclusion holds.
+
+**CONFIRMED SECURE:**
+- HMAC default secret (`p2p.rs:66`) is fail-closed: warns on use, requires 32-byte `HMAC_SECRET` env var for testnet (`p2p.rs:204-214`)
+- `ML-DSA-65` (Dilithium3) active for transaction/block PQ signatures
+- `Ed25519` active in hybrid (wallet/P2P identity) — classical, documented
+- `unimplemented!` in `transaction_v2.rs` (2) are in dead/stub functions only
+- `panic!` in `qanto_native_crypto.rs:851` is inside `catch_unwind` + FFI boundary (wallet-only, not consensus)
+- `unsafe` blocks (37) are all in: `memory_optimization.rs` (14, mmap), `qanhash.rs` (9, GPU hash), `metal_gpu.rs` (4), `qanto_serde.rs` (2), `metrics.rs` (2, libc), `performance_monitoring.rs` (2), `performance_validation.rs` (1), `mempool.rs` (1), `cuda_gpu.rs` (1) — all I/O or GPU, not consensus
+
+#### Verification
+- `cargo build --workspace --all-targets`: 0 errors
+- `cargo test --workspace`: 418 passed, 0 failed, 1 ignored
+- `cargo clippy --workspace --all-targets`: 0 project-code warnings
+- **Verdict confirmed: PUBLIC TESTNET READY WITH BLOCKERS**
+
 ---
 
 *End of ledger.*
