@@ -156,8 +156,10 @@ async fn create_coinbase_tx(
         qanto_core::protocol_identity::account_address_v2(chain_id, validator_pk.as_bytes())
             .unwrap();
 
-    // Calculate coinbase amount = sum of fees from user transactions (containment mode: no block subsidy)
+    // Calculate coinbase amount = sum of fees + base subsidy
     let total_fees = user_txs.iter().map(|tx| tx.fee).sum::<u128>();
+    let base_subsidy = crate::QANTO_SCALE * 100;
+    let coinbase_amount = total_fees.saturating_add(base_subsidy);
 
     // Compute coinbase context properly - must match QantoBlock::compute_coinbase_context
     let coinbase_context =
@@ -165,13 +167,13 @@ async fn create_coinbase_tx(
 
     let output = Output {
         address: reward_address.clone(),
-        amount: total_fees,
-        homomorphic_encrypted: HomomorphicEncrypted::new(total_fees, &[0u8; 32]),
+        amount: coinbase_amount,
+        homomorphic_encrypted: HomomorphicEncrypted::new(coinbase_amount, &[0u8; 32]),
     };
 
     Transaction::new_coinbase(
         reward_address,
-        total_fees,
+        coinbase_amount,
         vec![output],
         validator_sk,
         chain_id,
@@ -197,8 +199,10 @@ async fn create_valid_block(
 
     let paillier_pk = crate::types::HomomorphicEncrypted::generate_keypair().0;
 
-    // Calculate reward = sum of fees from user transactions (containment mode: no block subsidy)
+    // Calculate reward = sum of fees from user transactions + base subsidy
     let total_fees = txs.iter().map(|tx| tx.fee).sum::<u128>();
+    let base_subsidy = crate::QANTO_SCALE * 100; // 100 QAN per block
+    let total_reward = total_fees.saturating_add(base_subsidy);
 
     // Create coinbase transaction first (pass user txs for proper context computation)
     let coinbase_tx = create_coinbase_tx(
@@ -227,7 +231,7 @@ async fn create_valid_block(
         timestamp: now,
         current_epoch: 0,
         height,
-        reward: total_fees,
+        reward: total_reward,
         nonce: 0,
         effort: 0,
         chain_work: crate::miner::U256::ZERO,

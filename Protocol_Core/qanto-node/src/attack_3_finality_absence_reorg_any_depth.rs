@@ -123,7 +123,7 @@ async fn create_valid_block(
         timestamp: now,
         current_epoch: 0,
         height,
-        reward: total_fees,
+        reward: total_fees.saturating_add(crate::QANTO_SCALE * 100),
         nonce: 0,
         effort: 0,
         chain_work: crate::miner::U256::ZERO,
@@ -173,8 +173,9 @@ async fn create_coinbase_tx(
         qanto_core::protocol_identity::account_address_v2(chain_id, validator_pk.as_bytes())
             .unwrap();
 
-    // Calculate coinbase amount = sum of fees from user transactions (containment mode: no block subsidy)
+    // Calculate coinbase amount = sum of fees + base subsidy
     let total_fees = user_txs.iter().map(|tx| tx.fee).sum::<u128>();
+    let coinbase_amount = total_fees.saturating_add(crate::QANTO_SCALE * 100);
 
     // Compute coinbase context properly - must match QantoBlock::compute_coinbase_context
     let coinbase_context =
@@ -182,13 +183,13 @@ async fn create_coinbase_tx(
 
     let output = crate::transaction::Output {
         address: reward_address.clone(),
-        amount: total_fees,
-        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(total_fees, &[0u8; 32]),
+        amount: coinbase_amount,
+        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(coinbase_amount, &[0u8; 32]),
     };
 
     crate::transaction::Transaction::new_coinbase(
         reward_address,
-        total_fees,
+        coinbase_amount,
         vec![output],
         validator_sk,
         chain_id,

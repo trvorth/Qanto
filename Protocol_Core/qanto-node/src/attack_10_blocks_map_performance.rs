@@ -97,21 +97,22 @@ async fn create_valid_block(
 
     let paillier_pk = crate::types::HomomorphicEncrypted::generate_keypair().0;
 
-    // Create coinbase transaction (no user txs, so fees = 0)
+    // Create coinbase transaction (no user txs, so fees = 0, plus base subsidy)
     let chain_id = 1234u32;
     let reward_address =
         qanto_core::protocol_identity::account_address_v2(chain_id, validator_pk.as_bytes())
             .unwrap();
+    let base_subsidy = crate::QANTO_SCALE * 100;
     let coinbase_context =
         QantoBlock::compute_coinbase_context(chain_id, height, &[parent_tip.to_string()], &txs);
     let output = crate::transaction::Output {
         address: reward_address.clone(),
-        amount: 0u128,
-        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(0u128, &[0u8; 32]),
+        amount: base_subsidy,
+        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(base_subsidy, &[0u8; 32]),
     };
     let coinbase_tx = crate::transaction::Transaction::new_coinbase(
         reward_address,
-        0u128,
+        base_subsidy,
         vec![output],
         validator_sk,
         chain_id,
@@ -136,7 +137,7 @@ async fn create_valid_block(
         timestamp: now,
         current_epoch: 0,
         height,
-        reward: total_fees,
+        reward: total_fees.saturating_add(crate::QANTO_SCALE * 100),
         nonce: 0,
         effort: 0,
         chain_work: crate::miner::U256::ZERO,

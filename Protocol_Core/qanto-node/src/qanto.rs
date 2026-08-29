@@ -231,6 +231,17 @@ pub async fn run() -> Result<()> {
 
             let mut node_config = Config::load(&config)?;
 
+            // Honor the local node policy for the ΛΣ-ΩMEGA stability gate.
+            // This is NOT a consensus setting: ΩMEGA's accept/reject decision is
+            // node-local and is never part of block finalization. On a fresh
+            // testnet the heuristic rejects every transaction, so testnet configs
+            // disable it to keep value transfer usable. `reflect_on_action` already
+            // honors the QANTO_OMEGA_DISABLE environment flag.
+            if node_config.omega_disabled {
+                std::env::set_var("QANTO_OMEGA_DISABLE", "true");
+                info!("ΛΣ-ΩMEGA pre-transaction gate disabled by node configuration (testnet policy).");
+            }
+
             let bootnodes_opt = if bootnode.is_empty() {
                 None
             } else {

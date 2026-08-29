@@ -169,6 +169,15 @@ pub struct Config {
     /// Optional developer fee rate applied to coinbase rewards (0.10 = 10%)
     pub dev_fee_rate: Option<u64>,
 
+    /// When true, the ΛΣ-ΩMEGA pre-transaction stability gate is disabled.
+    /// This is a local node policy (NOT a consensus rule): ΩMEGA's accept/reject
+    /// decision is node-local and is not part of block finalization. On a fresh
+    /// testnet the gate's entropy heuristic rejects every transaction, which
+    /// makes value transfer unusable. Local/testnet configs set this to `true`;
+    /// production deployments should keep it `false` and rely on the gate.
+    #[serde(default)]
+    pub omega_disabled: bool,
+
     // --- File & Database Paths ---
     pub data_dir: String,
     pub db_path: String,
@@ -310,6 +319,7 @@ impl Default for Config {
             memory_soft_limit: None,
             memory_hard_limit: None,
             dev_fee_rate: Some(0), // V2 allocations replace configurable coinbase dev fees
+            omega_disabled: true, // local default: ΩMEGA gate disabled so value transfer works out-of-the-box
 
             // --- File & Database Paths ---
             data_dir: "./data".to_string(),
@@ -549,6 +559,7 @@ impl Config {
             memory_soft_limit: Some(SOFT_MEMORY_LIMIT), // 8MB soft limit
             memory_hard_limit: Some(HARD_MEMORY_LIMIT), // 10MB hard limit
             dev_fee_rate: Some(0),   // V2 allocations replace configurable coinbase dev fees
+            omega_disabled: true,    // testnet/free-tier default: ΩMEGA gate disabled for usable transfers
 
             // --- File & Database Paths ---
             data_dir: "./data".to_string(),
@@ -654,6 +665,7 @@ impl Config {
             memory_soft_limit: Some(memory_soft_limit),
             memory_hard_limit: Some(memory_hard_limit),
             dev_fee_rate: Some(0), // V2 allocations replace configurable coinbase dev fees
+            omega_disabled: false, // performance profile keeps the ΩMEGA gate enabled
 
             // --- File & Database Paths ---
             data_dir: "./data".to_string(),

@@ -1050,12 +1050,16 @@ impl QantoBlock {
         .map_err(|error| {
             QantoDAGError::InvalidBlock(format!("Cannot derive test reward address: {error}"))
         })?;
+        // Test blocks must satisfy the same consensus reward rule as production:
+        // declared reward = transferred fees + base block subsidy.
+        let base_subsidy = crate::QANTO_SCALE * 100;
+        let total_reward = reward.saturating_add(base_subsidy);
         let coinbase = Transaction::new_coinbase(
             reward_address.clone(),
-            reward,
+            total_reward,
             vec![Output {
                 address: reward_address,
-                amount: reward,
+                amount: total_reward,
                 homomorphic_encrypted: HomomorphicEncrypted::default(),
             }],
             signing_key,
@@ -1075,7 +1079,7 @@ impl QantoBlock {
         }
         self.validator = validator_id.to_string();
         self.miner = validator_id.to_string();
-        self.reward = reward;
+        self.reward = total_reward;
         self.merkle_root = Self::compute_merkle_root(&self.transactions)?;
         self.protocol_version = QANTO_BLOCK_PROTOCOL_VERSION_V2;
         self.cross_chain_references.clear();

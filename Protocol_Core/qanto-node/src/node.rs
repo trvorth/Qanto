@@ -1616,6 +1616,7 @@ impl Node {
                     .route("/balance/{address}", get(get_balance))
                     .route("/utxos/{address}", get(get_utxos))
                     .route("/transaction", post(submit_transaction))
+                    .route("/transfer", post(transfer))
                     .route("/submit-transactions", post(submit_transactions))
                     .route("/block/{id}", get(get_block))
                     .route("/dag", get(get_dag))
@@ -2372,6 +2373,159 @@ async fn submit_transaction(
         .transactions_accepted
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(Json(tx_id))
+}
+
+/// Builds, signs, and submits a value-transfer transaction from the node's own
+/// wallet to a recipient address. This is the primary user-facing "send QAN"
+/// path: it selects a UTXO owned by the node wallet, spends it into a recipient
+/// output plus a change output, signs with the wallet's post-quantum key, and
+/// broadcasts it through the same pipeline as externally-submitted transactions.
+#[derive(serde::Deserialize)]
+struct TransferRequest {
+    to: String,
+    amount: u128,
+    #[serde(default)]
+    fee: u128,
+}
+
+#[axum::debug_handler]
+async fn transfer(
+    State(state): State<AppState>,
+    Json(req): Json<TransferRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !ADDRESS_REGEX_COMPILED.is_match(&req.to) {
+        return Err(ApiError {
+            code: 400,
+            message: "Invalid recipient address format".to_string(),
+            details: None,
+        });
+    }
+    if req.amount == 0 {
+        return Err(ApiError {
+            code: 400,
+            message: "Transfer amount must be greater than zero".to_string(),
+            details: None,
+        });
+    }
+
+    let sender_address = state.wallet.address();
+    let (sk, _pk) = match state.wallet.get_keypair() {
+        Ok(kp) => kp,
+        Err(e) => {
+            return Err(ApiError {
+                code: 500,
+                message: "Failed to load node wallet keypair".to_string(),
+                details: Some(e.to_string()),
+            })
+        }
+    };
+    let chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let fee = req.fee.max(crate::transaction::MIN_FEE_FLOOR);
+
+    // Select an unspent UTXO owned by this wallet with enough value to cover
+    // amount + fee. Prefer the smallest sufficient UTXO to limit change churn.
+    let utxos_guard = state.utxos.read().await;
+    let mut candidates: Vec<(String, u128)> = utxos_guard
+        .iter()
+        .filter(|(_, u)| u.address == sender_address && u.amount >= req.amount + fee)
+        .map(|(id, u)| (id.clone(), u.amount))
+        .collect();
+    candidates.sort_by_key(|(_, amt)| *amt);
+    let (utxo_id, utxo_amount) = match candidates.into_iter().next() {
+        Some(c) => c,
+        None => {
+            return Err(ApiError {
+                code: 400,
+                message: "Insufficient spendable balance in node wallet".to_string(),
+                details: Some(format!(
+                    "No UTXO owned by {} covers amount {} + fee {}",
+                    sender_address, req.amount, fee
+                )),
+            })
+        }
+    };
+    let (tx_input_id, _) = match utxo_id.rsplit_once('_') {
+        Some((tx_id, _)) => (tx_id.to_string(), 0u32),
+        None => (utxo_id.clone(), 0u32),
+    };
+    let inputs = vec![crate::transaction::Input {
+        tx_id: tx_input_id,
+        output_index: 0,
+    }];
+    drop(utxos_guard);
+
+    let change = utxo_amount.saturating_sub(req.amount + fee);
+    let mut outputs = vec![crate::transaction::Output {
+        address: req.to.clone(),
+        amount: req.amount,
+        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(req.amount, &[0u8; 32]),
+    }];
+    if change > 0 {
+        outputs.push(crate::transaction::Output {
+            address: sender_address.clone(),
+            amount: change,
+            homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(change, &[0u8; 32]),
+        });
+    }
+
+    let config = crate::transaction::TransactionConfig {
+        sender: sender_address.clone(),
+        receiver: req.to.clone(),
+        amount: req.amount,
+        fee,
+        gas_limit: 50000,
+        gas_price: 1,
+        priority_fee: 0,
+        inputs,
+        outputs,
+        metadata: Some(HashMap::new()),
+        tx_timestamps: Arc::new(RwLock::new(HashMap::new())),
+        chain_id,
+        tx_kind: crate::transaction::TransactionKind::Transfer,
+    };
+
+    let tx = match Transaction::new(
+        config,
+        &sk,
+        &qanto_consensus_primitives::consensus_parameters::ConsensusParametersV2::for_testnet_candidate(),
+        0,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return Err(ApiError {
+                code: 500,
+                message: "Failed to construct signed transfer transaction".to_string(),
+                details: Some(e.to_string()),
+            })
+        }
+    };
+
+    if let Err(e) = crate::rpc_backend::ingest_transaction_locally_and_broadcast(
+        tx.clone(),
+        &state.mempool,
+        &state.utxos,
+        &state.dag,
+        &state.p2p_command_sender,
+    )
+    .await
+    {
+        return Err(ApiError {
+            code: 500,
+            message: "Failed to broadcast transfer transaction".to_string(),
+            details: Some(e),
+        });
+    }
+
+    info!("Transfer {} submitted from {} to {}", tx.id, sender_address, req.to);
+    Ok(Json(serde_json::json!({
+        "tx_id": tx.id,
+        "sender": sender_address,
+        "receiver": req.to,
+        "amount": req.amount.to_string(),
+        "fee": fee.to_string(),
+    })))
 }
 
 #[tracing::instrument(skip(state, tx_list), fields(batch_size = tx_list.len()), name = "api.submit_transactions")]
