@@ -2273,7 +2273,7 @@ async fn get_balance(
 async fn get_utxos(
     State(state): State<AppState>,
     AxumPath(address): AxumPath<String>,
-) -> Result<Json<HashMap<String, UTXO>>, ApiError> {
+) -> Result<Json<HashMap<String, serde_json::Value>>, ApiError> {
     if !ADDRESS_REGEX_COMPILED.is_match(&address) {
         warn!("Invalid address format for UTXO fetch: {address}");
         return Err(ApiError {
@@ -2283,10 +2283,21 @@ async fn get_utxos(
         });
     }
     let utxos_read_guard = state.utxos.read().await;
-    let filtered_utxos_map = utxos_read_guard
+    let filtered_utxos_map: HashMap<String, serde_json::Value> = utxos_read_guard
         .iter()
         .filter(|(_, utxo_item)| utxo_item.address == address)
-        .map(|(key_str, value_utxo)| (key_str.clone(), value_utxo.clone()))
+        .map(|(key_str, u)| {
+            (
+                key_str.clone(),
+                serde_json::json!({
+                    "address": u.address,
+                    "amount": u.amount.to_string(),
+                    "tx_id": u.tx_id,
+                    "output_index": u.output_index,
+                    "explorer_link": u.explorer_link,
+                }),
+            )
+        })
         .collect();
     Ok(Json(filtered_utxos_map))
 }
@@ -2422,7 +2433,7 @@ async fn transfer(
     let chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
     let fee = req.fee.max(crate::transaction::MIN_FEE_FLOOR);
 
-    // Select an unspent UTXO owned by this wallet with enough value to cover
+    // Select an unspendable UTXO owned by this wallet with enough value to cover
     // amount + fee. Prefer the smallest sufficient UTXO to limit change churn.
     // Also exclude UTXOs already referenced by pending mempool transactions to
     // avoid double-spend rejections when submitting multiple rapid transfers.
@@ -2882,11 +2893,19 @@ async fn get_address_details(
     let utxos_read_guard = state.utxos.read().await;
     let balance_resp = make_balance_response(&utxos_read_guard, &address);
 
-    // 2. Fetch UTXO set
-    let filtered_utxos: Vec<UTXO> = utxos_read_guard
+    // 2. Fetch UTXO set (convert to JSON to avoid u128 serialization panic)
+    let filtered_utxos: Vec<serde_json::Value> = utxos_read_guard
         .values()
         .filter(|utxo_item| utxo_item.address == address)
-        .cloned()
+        .map(|u| {
+            serde_json::json!({
+                "address": u.address,
+                "amount": u.amount.to_string(),
+                "tx_id": u.tx_id,
+                "output_index": u.output_index,
+                "explorer_link": u.explorer_link,
+            })
+        })
         .collect();
     drop(utxos_read_guard);
 
