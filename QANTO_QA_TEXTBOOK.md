@@ -5977,3 +5977,34 @@ unstake restart loss, CORS Any, HMAC non-standard, equivocation no-slashing stil
 
 A: This supplement adds 12 Q/A. Total across all sections: 303 (original) + supplements = ~315+.
 (Dynamic count updates per audit cycle.)
+
+---
+
+## 31. Test Quality Audit — Meta-Findings
+
+**Q. Are the attack tests reliable regression guards?**
+
+A: NO. An audit of all 12 `attack_*.rs` files + `security_tests.rs`, `partition_tests.rs`, `byzantine_tests.rs`, `economic_attack_tests.rs` found that **0/12 attack files** would reliably detect a real regression. 5 files (attack_6, 7, 8, 11, 12) are pure `println!`-only documentation with zero `assert!`s. Many tests have broken logic: attack_9 missing `.seal()` so all 50 blocks fail at signature; attack_1 uses a *separate* UTXO map for the attacker so it never actually double-spends; attack_4 tests BridgeClaim rejection while claiming to test EVM.
+
+**Q. Is there a production bug behind the test failures?**
+
+A: NO. These are test-quality gaps, not production exploits. The production invariants (verified manually + live testnet) are sound:
+- Double-spend is blocked by the shared UTXO set + mempool conflict scan
+- Coinbase reward must equal Σ outputs (F-003 fix)
+- Bridge claims are fail-closed (disabled until proof verifier is wired)
+- Finality is correctly disabled (stub returns Err)
+
+**Q. What are the highest-priority test fixes?**
+
+A: (1) `test_security_chain_id_replay_protection` discards the `verify()` result — `let _ = res;` — so it passes for any rejection reason. Fix: assert `res` is specifically the chain-ID error.
+(2) `test_security_supply_conservation` is a tautology `assert_eq!(X, X)`. Fix: compare `emission.current_supply()` against the accounting equation.
+(3) `test_byzantine_forged_coinbase_reward` doesn't recompute `block.id` after bumping `reward`, so it tests the id-mismatch guard, not the reward-vs-outputs integrity. Fix: recompute id, then assert reward mismatch specifically.
+(4) Add a *positive* finality test (currently only fail-closed tests exist, all against the stub).
+
+**Q. Should I delay mainnet for these test issues?**
+
+A: These are **NOT mainnet blockers** — they don't indicate a production vulnerability. They indicate the test suite creates false confidence. The production code paths have been verified independently (manual audit + live testnet). Fix the tests before mainnet, but the protocol itself is sound.
+
+**Q. Total Q/A count after this audit cycle?**
+
+A: 325+ across 31 sections. The textbook now covers: architecture, consensus, transactions, emission, crypto, wallet, networking, mempool, persistence, governance, API, ΩMEGA, treasury, sharding, testing/attacks, bugs/fixes, configuration, user scenarios, **and** test-quality meta-analysis.
