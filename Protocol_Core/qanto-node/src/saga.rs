@@ -4160,6 +4160,34 @@ impl PalletSaga {
         }
     }
 
+    /// Whitelist of epoch rules that governance (or autonomous SAGA) may mutate,
+    /// together with safe `[min, max]` bounds expressed in the rule's own `f64`
+    /// units. Any `UpdateRule` proposal naming a rule outside this map, or
+    /// proposing a value outside the bounds, is **rejected at tally time** rather
+    /// than applied. This prevents an unbounded `f64` from rewriting critical
+    /// consensus / monetary-policy parameters (e.g. `base_block_subsidy`).
+    ///
+    /// Monetary-policy bounds are deliberately conservative: the subsidy may move
+    /// within one order of magnitude of its genesis value, but cannot be set to
+    /// zero (which would silently disable issuance) nor to an absurd multiple.
+    fn mutable_rule_bounds() -> HashMap<String, (f64, f64)> {
+        let mut m = HashMap::new();
+        // Monetary policy
+        m.insert("base_block_subsidy".to_string(), (1.0, 1000.0));
+        // Governance mechanics
+        m.insert("proposal_vote_threshold".to_string(), (10.0, 1000.0));
+        m.insert("council_size".to_string(), (1.0, 21.0));
+        m.insert("min_validator_stake".to_string(), (1.0, 1_000_000.0));
+        // Feedback / decay parameters
+        m.insert("karma_decay_rate".to_string(), (0.5, 1.0));
+        m.insert("council_fatigue_decay".to_string(), (0.1, 0.99));
+        m.insert("council_fatigue_per_action".to_string(), (0.01, 1.0));
+        m.insert("temporal_grace_period_secs".to_string(), (1.0, 3600.0));
+        m.insert("scs_karma_normalization_divisor".to_string(), (1.0, 1_000_000.0));
+        m.insert("scs_stake_normalization_divisor".to_string(), (1.0, 1_000_000.0));
+        m
+    }
+
     async fn tally_proposals(&self, current_epoch: u64) {
         let mut proposals = self.governance.proposals.write().await;
         let mut rules = self.economy.epoch_rules.write().await;
@@ -4168,6 +4196,7 @@ impl PalletSaga {
             .map_or(100.0, |r| r.value);
         let karma_reward_proposer = 250;
         let karma_reward_voter = 25;
+        let bounds = Self::mutable_rule_bounds();
 
         for proposal in proposals.values_mut() {
             if proposal.status == ProposalStatus::Voting {
@@ -4177,9 +4206,33 @@ impl PalletSaga {
                     info!(proposal_id = %proposal.id, "Proposal has been enacted.");
                     if let ProposalType::UpdateRule(rule_name, new_value) = &proposal.proposal_type
                     {
-                        if let Some(rule) = rules.get_mut(rule_name) {
-                            info!(rule = %rule_name, old_value = rule.value, new_value = new_value, "Epoch Rule Evolved via Governance");
-                            rule.value = *new_value;
+                        // SAFETY FIX: enforce whitelist + bounds before mutating any
+                        // consensus-visible parameter. Previously any `f64` value for
+                        // any rule name was applied verbatim, allowing a passed
+                        // governance vote to print money by inflating `base_block_subsidy`.
+                        match bounds.get(rule_name) {
+                            None => {
+                                warn!(
+                                    rule = %rule_name,
+                                    "Rejected UpdateRule: rule is not in the mutable whitelist"
+                                );
+                                proposal.status = ProposalStatus::Rejected;
+                            }
+                            Some((min, max)) => {
+                                if !new_value.is_finite() || *new_value < *min || *new_value > *max {
+                                    warn!(
+                                        rule = %rule_name,
+                                        new_value = new_value,
+                                        min = min,
+                                        max = max,
+                                        "Rejected UpdateRule: proposed value out of safe bounds"
+                                    );
+                                    proposal.status = ProposalStatus::Rejected;
+                                } else if let Some(rule) = rules.get_mut(rule_name) {
+                                    info!(rule = %rule_name, old_value = rule.value, new_value = new_value, "Epoch Rule Evolved via Governance");
+                                    rule.value = *new_value;
+                                }
+                            }
                         }
                     }
                     self.award_karma(

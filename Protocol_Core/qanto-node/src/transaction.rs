@@ -1315,7 +1315,11 @@ impl Transaction {
             }
             let total_output_value: u128 = self.outputs.iter().map(|o| o.amount).sum();
 
-            if total_input_value < total_output_value + self.fee {
+            // FIX: Use exact equality (==) to match verify_single_transaction() and
+            // prevent a consensus-split between the standalone and batch verification
+            // paths. A transaction whose inputs exceed outputs+fee would otherwise
+            // pass standalone verify() but be rejected by batch verification.
+            if total_input_value != total_output_value + self.fee {
                 return Err(TransactionError::InsufficientFunds);
             }
         }
