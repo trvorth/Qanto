@@ -21,6 +21,8 @@ pub enum GasFeeError {
     InvalidGasPrice { price: u128 },
     #[error("Fee calculation error: {reason}")]
     FeeCalculationError { reason: String },
+    #[error("Arithmetic overflow in fee calculation: {0}")]
+    Overflow(String),
     #[error("Legacy ECDSA schemes are deprecated. Please use a Hybrid Signature.")]
     LegacySchemeDeprecated,
 }
@@ -206,7 +208,12 @@ impl GasFeeModel {
             StorageDuration::ShortTerm => STORAGE_RATE_SHORT_TERM,
             StorageDuration::Permanent => STORAGE_RATE_PERMANENT,
         };
-        let storage_fee = transaction_size * storage_rate;
+        // FIX (F-015): Use checked arithmetic to prevent silent u128 overflow.
+        // Previously unchecked `*` and `+` could wrap in release builds, letting
+        // a sender pay a much smaller fee while keeping the transaction well-formed.
+        let storage_fee = transaction_size
+            .checked_mul(storage_rate)
+            .ok_or(GasFeeError::Overflow("storage_fee overflow".to_string()))?;
 
         // 4. Calculate gas fee
         let gas_used = self.estimate_gas_usage(transaction, complexity);
@@ -277,7 +284,9 @@ impl GasFeeModel {
             }
         }
 
-        let gas_fee = gas_used * gas_price;
+        let gas_fee = gas_used
+            .checked_mul(gas_price)
+            .ok_or(GasFeeError::Overflow("gas_fee overflow".to_string()))?;
 
         // 5. Calculate congestion multiplier (fixed-point, deterministic)
         let congestion_mult_fixed = self.calculate_congestion_multiplier_fixed();
@@ -286,14 +295,20 @@ impl GasFeeModel {
 
         // 6. Apply congestion multiplier to base components
         // adjusted_fee = base_components * congestion_mult_fixed / QANTO_SCALE
-        let base_components = base_fee + complexity_fee + storage_fee + gas_fee;
+        let base_components = base_fee
+            .checked_add(complexity_fee)
+            .and_then(|v| v.checked_add(storage_fee))
+            .and_then(|v| v.checked_add(gas_fee))
+            .ok_or(GasFeeError::Overflow("base_components overflow".to_string()))?;
         let adjusted_fee = base_components
             .checked_mul(congestion_mult_fixed)
             .and_then(|v| v.checked_div(crate::QANTO_SCALE))
             .unwrap_or(0);
 
         // 7. Add priority fee (not affected by congestion)
-        let mut total_fee = adjusted_fee + priority_fee;
+        let mut total_fee = adjusted_fee
+            .checked_add(priority_fee)
+            .ok_or(GasFeeError::Overflow("total_fee overflow".to_string()))?;
 
         // 8. SAGA AI Subsidy: For simple P2P transfers, if the network is operating
         //    under capacity (below SAGA_SUBSIDY_THRESHOLD), the fee is partially subsidized.

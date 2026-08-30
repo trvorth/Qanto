@@ -1246,7 +1246,9 @@ impl Transaction {
                     ));
                 }
 
-                total_input_value += utxo.amount;
+                total_input_value = total_input_value.checked_add(utxo.amount).ok_or_else(|| {
+                    TransactionError::InvalidStructure("Input value overflow".to_string())
+                })?;
             }
 
             let total_output_value: u128 = self.outputs.iter().map(|o| o.amount).sum();
@@ -1311,7 +1313,9 @@ impl Transaction {
                     error_msg.push_str(" does not belong to sender");
                     return Err(TransactionError::InvalidStructure(error_msg));
                 }
-                total_input_value += utxo.amount;
+                total_input_value = total_input_value.checked_add(utxo.amount).ok_or_else(|| {
+                    TransactionError::InvalidStructure("Input value overflow".to_string())
+                })?;
             }
             let total_output_value: u128 = self.outputs.iter().map(|o| o.amount).sum();
 
@@ -1412,7 +1416,9 @@ impl Transaction {
                     error_msg.push_str(" does not belong to sender");
                     return Err(TransactionError::InvalidStructure(error_msg));
                 }
-                total_input_value += utxo.amount;
+                total_input_value = total_input_value.checked_add(utxo.amount).ok_or_else(|| {
+                    TransactionError::InvalidStructure("Input value overflow".to_string())
+                })?;
             }
             let total_output_value: u128 = tx.outputs.iter().map(|o| o.amount).sum();
 
