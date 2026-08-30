@@ -3477,13 +3477,15 @@ impl QantoDAG {
         // Calculate target hash for enhanced diagnostics
         let target_hash = crate::miner::Miner::calculate_target_from_difficulty(block.difficulty);
 
-        // Enhanced debug prints for PoW validation
-        println!("DEBUG PoW Validation:");
-        println!("  Block ID: {}", block.id);
-        println!("  Block difficulty: {}", block.difficulty);
-        println!("  Block nonce: {}", block.nonce);
-        println!("  Calculated Hash: {block_pow_hash}");
-        println!("  Target Hash: {}", hex::encode(target_hash));
+        // FIX: Replaced debug println! with tracing::debug! to avoid log spam on hot path.
+        debug!(
+            "PoW Validation: Block {}, difficulty {}, nonce {}, hash {}, target {}",
+            block.id,
+            block.difficulty,
+            block.nonce,
+            block_pow_hash,
+            hex::encode(target_hash)
+        );
 
         if !block.is_pow_valid_with_pow_hash(block_pow_hash) {
             // Enhanced error message with all diagnostic information
