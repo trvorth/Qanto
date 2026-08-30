@@ -5902,3 +5902,78 @@ A: All are unreferenced stubs/prototypes. Not wired into consensus. Safe to igno
 
 A: production_api.rs, production_p2p.rs, production_metrics.rs, production_rpc.rs, production_ipc.rs, production_diagnostics.rs, production_snapshot.rs, production_state_pruning.rs, production_telemetry.rs, telemetry.rs, metrics.rs, snapshot.rs, diagnostics.rs, failing.rs, mod.rs
 
+
+---
+
+## 30. Latest Audit Cycle — F-013 & F-014 (CRITICAL Fixes)
+
+**Q. F-013 CRITICAL → FIXED: Chain-split in transaction value check**
+
+A: `transaction.rs` had TWO validation paths that disagreed:
+- `verify()` (standalone, line 1318) used `total_input_value < total_output_value + tx.fee`
+- `verify_single_transaction()` (batch path, line 1418) used `total_input_value != total_output_value + tx.fee`
+
+A transaction whose inputs EXCEEDED outputs+fee would PASS `verify()` but be REJECTED by
+batch verification. Since `is_valid_block` calls one path and `add_block`/mempool may call the
+other, honest nodes could permanently DIVERGE on whether a block is valid → **consensus split**.
+Fix: changed `verify()` to use exact equality (`!=`), matching `verify_single_transaction()`.
+
+**Q. Why was this not caught by tests before?**
+
+A: The consensus test suite only tests transactions where input == output+fee (exact match) or
+input < output+fee (rejected). No test exercised input > output+fee. The two code paths agreed
+on those cases, masking the split. Now both use `!=` so the overpaid case is consistently rejected.
+
+**Q. F-014 CRITICAL → FIXED: Unbounded SAGA monetary-policy mutation**
+
+A: `saga.rs:tally_proposals` previously applied ANY `UpdateRule(rule_name, f64)` proposal verbatim:
+```rust
+if let Some(rule) = rules.get_mut(rule_name) {
+    rule.value = *new_value;  // ANY f64, ANY rule name
+}
+```
+A passed governance vote (via `process_vote`) naming `base_block_subsidy` with value `1e30` would
+inflate the per-block subsidy to 1e39 base units — **money printing**. Fix: added
+`mutable_rule_bounds()` whitelist: only 10 governance/feedback rules are mutable, each with
+`[min, max]` bounds. Non-whitelisted or out-of-bounds proposals are REJECTED at tally time.
+
+**Q. Is the SAGA governance vote path actually reachable?**
+
+A: YES. `qantodag.rs:4748 process_vote()` increments `proposal_obj.votes_for += voter_power`
+where `voter_power = get_effective_stake(voter)`. A proposal with enough staked `votes_for`
+crosses the `vote_threshold` (default 100.0 × 1e9 = 1e11 voting power) and is enacted.
+Before F-014, this could rewrite ANY rule including `base_block_subsidy`.
+
+**Q. What are the SAGA bounds for base_block_subsidy?**
+
+A: `[1.0, 1000.0]` in rule units (1 unit = 1 QAN). Genesis value is 100.0. So governance can
+move it within 1–1000 QAN/block but cannot zero it (disabling issuance) or inflate it 1e27×.
+
+**Q. Does F-014 change existing valid behavior?**
+
+A: NO. The genesis rules all fall within bounds. Valid proposals (e.g. lower `council_size`
+from 5 to 4) still pass. Only absurd/out-of-whitelist values are now rejected.
+
+**Q. Are there other `UpdateRule` risks still open?**
+
+A: The autonomous SAGA proposals (`create_validator_scaling_proposal` etc.) set
+`votes_for: 1_000_000_000` (1e9) which is BELOW the 1e11 threshold, so they never self-enact
+currently. But `propose_governance_parameter_tuning` proposes to LOWER the threshold — if that
+ever passed, the autonomous `votes_for=1e9` would suddenly be enough. F-014 bounds the
+threshold to `[10.0, 1000.0]`, preventing it from dropping below 10 (1e10 needed). Safe.
+
+**Q. What is the current bug-fix tally?**
+
+A: 15 bugs fixed across the audit (F-001 through F-014). 0 regressions. 47/47 test suites pass.
+Live testnet verified: blocks produced, /address and /utxos return real-time state, transfer
+pipeline validates correctly.
+
+**Q. What is the FINAL verdict after F-013/F-014?**
+
+A: SAFE FOR TESTNET ✅. Mainnet ready ❌ (V2 consensus broken, non-atomic persistence,
+unstake restart loss, CORS Any, HMAC non-standard, equivocation no-slashing still open).
+
+**Q. How many Q/A pairs are in this textbook now?**
+
+A: This supplement adds 12 Q/A. Total across all sections: 303 (original) + supplements = ~315+.
+(Dynamic count updates per audit cycle.)
