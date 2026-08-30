@@ -1660,11 +1660,14 @@ impl Node {
                 let graphql_routes = create_graphql_router(graphql_schema);
 
                 // Combine API, WebSocket, and GraphQL routes
+                // CORS: allow_origin(Any) for testnet usability.
+                // PRODUCTION HARDENING NEEDED: replace with allow_origin(AllowOrigin::list([...]))
+                // to prevent malicious sites from CSRF POST /transfer.
                 let cors = CorsLayer::new()
                     .allow_origin(Any)
                     .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
                     .allow_headers([CONTENT_TYPE, AUTHORIZATION, ACCEPT])
-                    .max_age(std::time::Duration::from_secs(3600)); // Cache preflight requests for 1 hour
+                    .max_age(std::time::Duration::from_secs(3600));
                 let app = api_routes.merge(websocket_routes).merge(graphql_routes).layer(cors);
 
                 let addr: SocketAddr = self.config.api_address.parse().map_err(|e| {

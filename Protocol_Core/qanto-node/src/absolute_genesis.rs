@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::persistence::{
-    balance_key, decode_utxo, encode_balance, encode_utxo, utxo_key, utxos_prefix,
+    balance_key, decode_utxo, encode_balance, encode_utxo, genesis_id_key, utxo_key, utxos_prefix,
+    GENESIS_BLOCK_ID_KEY,
 };
 use crate::qanto_storage::{QantoStorage, WriteBatch};
 use crate::transaction::{DECIMALS_PER_QAN, SMALLEST_UNITS_PER_QAN};
@@ -853,6 +854,11 @@ pub fn persist_genesis_state(
     batch.put(
         GENESIS_STATE_ROOT_KEY.to_vec(),
         state.allocation_state_root.as_bytes().to_vec(),
+    );
+    // FIX: Write GENESIS_BLOCK_ID_KEY so has_genesis_block() returns true after persist.
+    batch.put(
+        GENESIS_BLOCK_ID_KEY.to_vec(),
+        b"1".to_vec(),
     );
 
     db.write_batch(batch)

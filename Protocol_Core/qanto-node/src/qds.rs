@@ -18,7 +18,7 @@ pub enum QDSRequest {
 pub enum QDSResponse {
     Balance {
         address: String,
-        confirmed_balance: u64,
+        confirmed_balance: String, // FIX: Use String to avoid u64 truncation above u64::MAX
     },
     Ack {
         accepted: bool,

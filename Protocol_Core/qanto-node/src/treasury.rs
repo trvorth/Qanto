@@ -63,8 +63,10 @@ pub struct DisbursementProposal {
 /// Treasury state
 #[derive(Debug, Clone)]
 pub struct Treasury {
-    /// Current balance (in base units)
+    /// Fast approximate balance gauge (non-authoritative; wraps above u64::MAX)
     pub balance: Arc<AtomicU64>,
+    /// Authoritative balance (u128) to avoid silent truncation above u64::MAX
+    pub total_deposited: Arc<std::sync::Mutex<u128>>,
     /// Active proposals
     pub proposals: Arc<std::sync::RwLock<HashMap<String, DisbursementProposal>>>,
     /// Total stake (for quorum calculation)
@@ -83,6 +85,7 @@ impl Treasury {
     pub fn new() -> Self {
         Self {
             balance: Arc::new(AtomicU64::new(0)),
+            total_deposited: Arc::new(std::sync::Mutex::new(0)),
             proposals: Arc::new(std::sync::RwLock::new(HashMap::new())),
             total_stake: Arc::new(AtomicU64::new(0)),
             proposal_counter: Arc::new(AtomicU64::new(0)),
@@ -94,12 +97,30 @@ impl Treasury {
         block_reward.saturating_mul(TREASURY_PERCENTAGE) / TREASURY_DENOMINATOR
     }
 
+    // NOTE: Treasury balances are tracked as u128 internally to avoid silent
+    // truncation above u64::MAX (genesis prefund alone is 21e18 > u64::MAX).
+    // The AtomicU64 is retained only as a fast approximate gauge; the
+    // authoritative balance is `total_deposited` below.
     /// Add funds to treasury (from block reward)
     pub fn deposit(&self, amount: u128) {
-        self.balance.fetch_add(amount as u64, Ordering::Relaxed);
+        // Use the u128 authoritative counter to avoid silent truncation.
+        if let Ok(mut total) = self.total_deposited.lock() {
+            *total = total.saturating_add(amount);
+        }
+        // Best-effort gauge (wraps, non-authoritative).
+        self.balance.fetch_add((amount & u64::MAX as u128) as u64, Ordering::Relaxed);
     }
 
-    /// Get current treasury balance
+    /// Get current treasury balance (authoritative, u128)
+    pub fn balance_u128(&self) -> u128 {
+        if let Ok(total) = self.total_deposited.lock() {
+            *total
+        } else {
+            0
+        }
+    }
+
+    /// Get current treasury balance (legacy u64 gauge; non-authoritative)
     pub fn balance(&self) -> u64 {
         self.balance.load(Ordering::Relaxed)
     }

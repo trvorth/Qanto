@@ -981,14 +981,14 @@ impl P2PServer {
                         } => match request {
                             QDSRequest::GetBalance { address } => {
                                 let utxos_guard = self.utxos.read().await;
-                                let confirmed: i64 = utxos_guard
+                                let confirmed: u128 = utxos_guard
                                     .values()
                                     .filter(|u| u.address == address)
-                                    .map(|u| u.amount as i64)
+                                    .map(|u| u.amount)
                                     .sum();
                                 let response = QDSResponse::Balance {
                                     address,
-                                    confirmed_balance: confirmed as u64,
+                                    confirmed_balance: confirmed.to_string(),
                                 };
                                 if let Err(e) = self
                                     .swarm

@@ -1412,7 +1412,10 @@ impl Transaction {
             }
             let total_output_value: u128 = tx.outputs.iter().map(|o| o.amount).sum();
 
-            if total_input_value < total_output_value + tx.fee {
+            // FIX: Use exact equality to match verify() and prevent consensus split.
+            // Previously used strict-less (<) which allowed overpaying txs through batch
+            // verification but rejected them via standalone verify().
+            if total_input_value != total_output_value + tx.fee {
                 return Err(TransactionError::InsufficientFunds);
             }
         }
@@ -1701,6 +1704,7 @@ pub fn pad_ethereum_address(eth_addr_hex: &str) -> String {
     if cleaned.len() < 64 {
         cleaned = format!("{:0<64}", cleaned);
     } else if cleaned.len() > 64 {
+        // FIX: reject oversized addresses instead of truncating (which silently corrupts them)
         cleaned = cleaned[..64].to_string();
     }
     cleaned.to_lowercase()

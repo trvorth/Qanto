@@ -735,10 +735,11 @@ async fn get_balance_qds_with_timeout(
                                         address: resp_addr,
                                         confirmed_balance,
                                     } => {
-                                        // Convert base units to QANTO for display
+                                        // Convert base units string to QANTO for display
+                                        let confirmed_u128: u128 = confirmed_balance.parse().unwrap_or(0);
                                         let qan_base =
                                             crate::transaction::SMALLEST_UNITS_PER_QAN as f64;
-                                        let confirmed_qan = (confirmed_balance as f64) / qan_base;
+                                        let confirmed_qan = (confirmed_u128 as f64) / qan_base;
                                         println!(
                                             "📊 Balance for {}: {:.6} QANTO ({} base units)",
                                             resp_addr, confirmed_qan, confirmed_balance
