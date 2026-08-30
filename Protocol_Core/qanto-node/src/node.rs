@@ -2424,10 +2424,26 @@ async fn transfer(
 
     // Select an unspent UTXO owned by this wallet with enough value to cover
     // amount + fee. Prefer the smallest sufficient UTXO to limit change churn.
+    // Also exclude UTXOs already referenced by pending mempool transactions to
+    // avoid double-spend rejections when submitting multiple rapid transfers.
     let utxos_guard = state.utxos.read().await;
+    let pending_inputs: std::collections::HashSet<String> = {
+        let mempool_guard = state.mempool.read().await;
+        let mut inputs = std::collections::HashSet::new();
+        for tx in mempool_guard.get_pending_transactions().await {
+            for input in &tx.inputs {
+                inputs.insert(format!("{}_{}", input.tx_id, input.output_index));
+            }
+        }
+        inputs
+    };
     let mut candidates: Vec<(String, u128)> = utxos_guard
         .iter()
-        .filter(|(_, u)| u.address == sender_address && u.amount >= req.amount + fee)
+        .filter(|(id, u)| {
+            u.address == sender_address
+                && u.amount >= req.amount + fee
+                && !pending_inputs.contains(id.as_str())
+        })
         .map(|(id, u)| (id.clone(), u.amount))
         .collect();
     candidates.sort_by_key(|(_, amt)| *amt);
@@ -2444,13 +2460,16 @@ async fn transfer(
             })
         }
     };
-    let (tx_input_id, _) = match utxo_id.rsplit_once('_') {
-        Some((tx_id, _)) => (tx_id.to_string(), 0u32),
+    let (tx_input_id, output_index) = match utxo_id.rsplit_once('_') {
+        Some((tx_id, idx)) => {
+            let idx: u32 = idx.parse().unwrap_or(0);
+            (tx_id.to_string(), idx)
+        }
         None => (utxo_id.clone(), 0u32),
     };
     let inputs = vec![crate::transaction::Input {
         tx_id: tx_input_id,
-        output_index: 0,
+        output_index,
     }];
     drop(utxos_guard);
 

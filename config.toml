@@ -1,11 +1,11 @@
 p2p_address = "/ip4/127.0.0.1/tcp/30303/ws"
 api_address = "127.0.0.1:8081"
 peers = []
-local_full_p2p_address = "/ip4/127.0.0.1/tcp/30303/ws/p2p/12D3KooWCPgaCCvBrPf4uhi8kDCT29DJ8gEkgcmioh8C5gT1TUE1"
+local_full_p2p_address = "/ip4/127.0.0.1/tcp/30303/ws/p2p/12D3KooWBMvAidtV3i79ayrCRuqRZW7W4Ko3xVFmMZsLkihHw5Zf"
 network_id = "qanto-local-testnet"
 chain_id = 1234
-genesis_validator = "e010f3ae198d062c032ae666bdf768077ed8b21b67ff7ee95af7df1c181fc4f2"
-genesis_manifest_hash = "b87d135184bc3a9159a9cba12ba3f512b0eacc589ef40847b840d9a11f12786e"
+genesis_validator = "969542b480477bad54f36bf24eecd9fda7ac9115525d0523fb0c113dcbce8d51"
+genesis_manifest_hash = "41093a1020cb5d564893ce46fe1c997d473afa255c248510de324675c018c577"
 contract_address = "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394"
 target_block_time = 3000
 difficulty = 1000000000
