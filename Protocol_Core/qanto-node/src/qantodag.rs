@@ -4176,9 +4176,16 @@ impl QantoDAG {
             block.id, total_fees, expected_reward_total, block.reward
         );
 
-        // Verify coinbase signature against validator's public key
-        let skip_coinbase_sig = self.bypass_reward_check.load(Ordering::Relaxed)
-            && coinbase_tx.signature.signer_public_key.is_empty();
+        // Verify coinbase signature against validator's public key.
+        // FIX: Coinbase signature MUST always be verified. The previous bypass_reward_check
+        // was a permanent chain split risk: if flipped to true AND coinbase had empty
+        // signer_public_key, no signature verification occurred → arbitrary coinbase accepted.
+        // The bypass_reward_check field is now test-only (#[cfg(test)]).
+        if coinbase_tx.signature.signer_public_key.is_empty() {
+            return Err(QantoDAGError::InvalidBlock(
+                "Coinbase transaction must have a non-empty signer public key".to_string(),
+            ));
+        }
 
         let validator_pubkey = QantoPQPublicKey::from_bytes(&block.signature.signer_public_key)
             .map_err(|_e| {
@@ -4196,7 +4203,7 @@ impl QantoDAG {
             ))
         })?;
 
-        if !skip_coinbase_sig {
+        {
             coinbase_tx
                 .verify_signature(&validator_pubkey, &self.consensus_params, 0)
                 .map_err(|e| {

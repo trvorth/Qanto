@@ -755,16 +755,17 @@ impl P2PServer {
     }
 
     fn subscribe_to_topics(
-        _topic_prefix: &str,
+        topic_prefix: &str,
         gossipsub: &mut gossipsub::Behaviour,
     ) -> Result<Vec<IdentTopic>, P2PError> {
-        // Use specific versioned Qanto topics for better protocol organization
+        // FIX: Scope topics by topic_prefix (network_id) to prevent cross-network pollution.
+        // Two testnets on the same LAN would otherwise share gossip topics.
         let topics_str = [
-            "/qanto/blocks/1",             // Versioned block propagation topic
-            "/qanto/utxo/1",               // Versioned UTXO state updates topic
-            "/qanto/transactions/1",       // Versioned transaction propagation topic
-            "/qanto/carbon_credentials/1", // Versioned carbon offset credentials topic
-            "/qanto/state_sync/1",         // Versioned state synchronization topic
+            &format!("/{}/blocks/1", topic_prefix),
+            &format!("/{}/utxo/1", topic_prefix),
+            &format!("/{}/transactions/1", topic_prefix),
+            &format!("/{}/carbon_credentials/1", topic_prefix),
+            &format!("/{}/state_sync/1", topic_prefix),
         ];
 
         let mut topics = Vec::new();
