@@ -3207,7 +3207,23 @@ impl QantoDAG {
             .current_epoch
             .load(std::sync::atomic::Ordering::Relaxed);
 
-        let current_difficulty = difficulty_override.unwrap_or(GENESIS_DIFFICULTY as u64);
+        // F-019: Compute the live difficulty from the difficulty state.
+        // Previously this defaulted to GENESIS_DIFFICULTY, which made any block
+        // built via create_candidate_block fail is_valid_block's
+        // `block.difficulty == get_required_difficulty(&state, block.height)`
+        // check for any height >= SLOW_START_INTERVAL. Fall back to the genesis
+        // value ONLY when the difficulty state is uninitialised (i.e., before
+        // genesis has loaded), which is the only case where GENESIS_DIFFICULTY
+        // is the correct answer.
+        let state_difficulty = {
+            let state = self.difficulty_state.read().await;
+            if state.current_difficulty == 0 {
+                GENESIS_DIFFICULTY as u64
+            } else {
+                state.current_difficulty as u64
+            }
+        };
+        let current_difficulty = difficulty_override.unwrap_or(state_difficulty);
 
         // Calculate total fees from filtered transactions (excluding coinbase which will be added later)
         let total_fees = filtered_transactions.iter().try_fold(0u128, |total, tx| {
@@ -4010,29 +4026,53 @@ impl QantoDAG {
         let zero_state_root = HashV2::from_bytes([0u8; 32]);
 
         // Parent block ID (first parent or zero for genesis)
+        // F-018: Reject malformed parent IDs rather than silently substituting zero
+        // (silent zero fallback would let any malformed parent split the chain).
         let parent_block_id = if block.parents.is_empty() {
             BlockIdV2::from_bytes([0u8; 32])
         } else {
-            BlockIdV2::from_bytes(
-                hex::decode(&block.parents[0])
-                    .unwrap_or_else(|_| vec![0u8; 32])
-                    .try_into()
-                    .unwrap_or([0u8; 32]),
-            )
+            let parent_bytes: [u8; 32] = hex::decode(&block.parents[0])
+                .map_err(|error| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "Parent block ID {} is not valid hex: {error}",
+                        block.parents[0]
+                    ))
+                })?
+                .try_into()
+                .map_err(|_| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "Parent block ID {} is not 32 bytes (got {} bytes)",
+                        block.parents[0],
+                        hex::decode(&block.parents[0])
+                            .map(|v| v.len())
+                            .unwrap_or(0)
+                    ))
+                })?;
+            BlockIdV2::from_bytes(parent_bytes)
         };
 
         // Build canonical block core V2 record
         // validator_id and miner_id are HashV2 from validator_id_v2 (not Result)
         // state_parent_block_id: derive from block.state_parent field (QIP-004 selected-state-parent)
+        // F-018: Same hardened decoding as parent_block_id.
         let state_parent_block_id = if block.state_parent.is_empty() {
             BlockIdV2::from_bytes([0u8; 32])
         } else {
-            BlockIdV2::from_bytes(
-                hex::decode(&block.state_parent)
-                    .unwrap_or_else(|_| vec![0u8; 32])
-                    .try_into()
-                    .unwrap_or([0u8; 32]),
-            )
+            let sp_bytes: [u8; 32] = hex::decode(&block.state_parent)
+                .map_err(|error| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "State parent {} is not valid hex: {error}",
+                        block.state_parent
+                    ))
+                })?
+                .try_into()
+                .map_err(|_| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "State parent {} is not 32 bytes",
+                        block.state_parent
+                    ))
+                })?;
+            BlockIdV2::from_bytes(sp_bytes)
         };
         let block_core_rec = block_core_v2(
             block.protocol_version as u8,
@@ -4842,6 +4882,15 @@ impl QantoDAG {
                     .to_string(),
             ));
         }
+
+        // F-020: Acquire the consensus lock for the entire body of
+        // process_bridge_claim. Without this, two parallel calls for the same
+        // claim_key can both pass the contains_key check at line ~4887 and
+        // both mint. Quorum/capacity checks below also rely on a stable view
+        // of total_claimed, which is mutated here. Note this path is currently
+        // disabled at the BRIDGE_PROOF_VERIFIER_AVAILABLE gate above, but the
+        // lock must be in place before the constant flips.
+        let _bridge_lock = self.consensus_lock.lock().await;
 
         let eth_tx_hash = tx.metadata.get("bridge_source_tx_hash").ok_or_else(|| {
             QantoDAGError::Governance("Missing source transaction hash".to_string())

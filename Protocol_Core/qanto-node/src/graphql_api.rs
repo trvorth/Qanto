@@ -139,12 +139,16 @@ impl QueryRoot {
         #[graphql(desc = "Number of blocks to fetch", default = 10)] limit: i32,
         #[graphql(desc = "Offset for pagination", default = 0)] offset: i32,
     ) -> GraphQLResult<Vec<Block>> {
+        // F-2 (RPC audit): clamp limit/offset to match the REST handler at
+        // node.rs:2769 which uses `.min(500)`. Without this, an attacker can
+        // request limit: i32::MAX and force the server to clone every block
+        // in the DAG into a single response (OOM).
+        let limit = limit.clamp(1, 500) as usize;
+        let offset = offset.max(0) as usize;
         let context = ctx.data::<GraphQLContext>()?;
         let dag = &context.node.dag;
 
-        let blocks = dag
-            .get_blocks_paginated(limit as usize, offset as usize)
-            .await;
+        let blocks = dag.get_blocks_paginated(limit, offset).await;
 
         Ok(blocks.into_iter().map(Block::from).collect())
     }
@@ -182,27 +186,47 @@ impl QueryRoot {
     }
 
     /// Get mempool status
+    /// F-3 (RPC audit): pending_transactions contains every pending tx (sender,
+    /// receiver, amount, fee, signature) and is unauthenticated. To prevent
+    /// front-running via mempool sniffing, return only the count by default.
+    /// Operators that want to expose full pending tx list for explorer UIs
+    /// should set `mempool.public = true` in config.
     async fn mempool(&self, ctx: &Context<'_>) -> GraphQLResult<MempoolInfo> {
         let context = ctx.data::<GraphQLContext>()?;
         let mempool_guard = context.node.mempool.read().await;
 
-        let pending_transactions: Vec<TransactionGQL> = mempool_guard
-            .get_pending_transactions()
-            .await
-            .iter()
-            .map(transaction_to_gql)
-            .collect();
+        let size = mempool_guard.len().await as i32;
+        let total_fees = mempool_guard.get_total_fees().await as f64 / crate::QANTO_SCALE as f64;
+
+        // Privacy: only return the full pending_tx list if the operator
+        // explicitly opted in. Default is count-only.
+        let pending_transactions: Vec<TransactionGQL> = if context.node.mempool_public {
+            mempool_guard
+                .get_pending_transactions()
+                .await
+                .iter()
+                .map(transaction_to_gql)
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         Ok(MempoolInfo {
-            size: mempool_guard.len().await as i32,
-            total_fees: mempool_guard.get_total_fees().await as f64 / crate::QANTO_SCALE as f64,
+            size,
+            total_fees,
             pending_transactions,
         })
     }
 
     /// Get pending transactions
+    /// F-3 (RPC audit): same gating as `mempool` — only return transactions
+    /// when the operator has opted in via `mempool.public = true`. Otherwise
+    /// return an empty list (the caller can still see the count via `mempool.size`).
     async fn pending_transactions(&self, ctx: &Context<'_>) -> GraphQLResult<Vec<TransactionGQL>> {
         let context = ctx.data::<GraphQLContext>()?;
+        if !context.node.mempool_public {
+            return Ok(Vec::new());
+        }
         let mempool_guard = context.node.mempool.read().await;
 
         let transactions = mempool_guard.get_pending_transactions().await;

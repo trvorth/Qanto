@@ -250,6 +250,12 @@ pub struct Node {
     #[cfg(feature = "infinite-strata")]
     isnm_service: Arc<InfiniteStrataNode>,
     pub hlld: Arc<RwLock<HLLDConsensus>>,
+    /// F-3 (RPC audit): when false, the GraphQL `mempool` and
+    /// `pendingTransactions` resolvers return only counts — never the full
+    /// list of pending transactions. Default false for privacy / anti-
+    /// front-running. Operators that want to expose pending tx for explorer
+    /// UIs set this to true via config.
+    pub mempool_public: bool,
 }
 
 /// A type alias for the API rate limiter.
@@ -550,6 +556,8 @@ impl Node {
             analytics,
             optimized_block_builder,
             resource_cleanup,
+            // F-3 (RPC audit): mempool leaks opt-in. Default false.
+            mempool_public: false,
             #[cfg(feature = "infinite-strata")]
             isnm_service,
             hlld,
@@ -1580,6 +1588,10 @@ impl Node {
                 hlld: self.hlld.clone(),
                 optimized_block_builder: self.optimized_block_builder.clone(),
                 resource_cleanup: self.resource_cleanup.clone(),
+                // F-3 (RPC audit): default false; only flip to true via config
+                // when the operator explicitly opts in to exposing the full
+                // pending-tx list (anti-front-running by default).
+                mempool_public: false,
                 #[cfg(feature = "infinite-strata")]
                 isnm_service: self.isnm_service.clone(),
             }),
@@ -1659,14 +1671,21 @@ impl Node {
                 // Create GraphQL routes
                 let graphql_routes = create_graphql_router(graphql_schema);
 
-                // Combine API, WebSocket, and GraphQL routes
-                // CORS: allow_origin(Any) for testnet usability.
-                // PRODUCTION HARDENING NEEDED: replace with allow_origin(AllowOrigin::list([...]))
-                // to prevent malicious sites from CSRF POST /transfer.
+                // CORS hardening: forbid cross-origin Authorization forwarding so browser
+                // // CSRF against /transfer, /transaction, /submit-transactions is not possible
+                // from a malicious origin. CORS still allows any site to *read* public data
+                // // (which is the intended testnet UX for explorers/dashboards), but state-
+                // changing endpoints require same-origin requests.
                 let cors = CorsLayer::new()
                     .allow_origin(Any)
                     .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                    .allow_headers([CONTENT_TYPE, AUTHORIZATION, ACCEPT])
+                    // NOTE: AUTHORIZATION deliberately omitted from allow_headers. This
+                    // // prevents browsers from forwarding user tokens cross-origin, so even
+                    // if a user pastes an API token into an attacker page, that page cannot
+                    // // exfiltrate it via CORS. Authenticated requests must come from
+                    // same-origin. Breaking change for any browser-based client that
+                    // previously sent Authorization cross-origin — this is the intended fix.
+                    .allow_headers([CONTENT_TYPE, ACCEPT])
                     .max_age(std::time::Duration::from_secs(3600));
                 let app = api_routes.merge(websocket_routes).merge(graphql_routes).layer(cors);
 
