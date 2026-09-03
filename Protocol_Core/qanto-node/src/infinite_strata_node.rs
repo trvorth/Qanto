@@ -130,21 +130,23 @@ pub struct QuantumResistantKeyManager {
     previous_keypair: Option<(QantoPQPublicKey, QantoPQPrivateKey)>,
     rotation_epoch: u64,
     key_derivation_path: Vec<u32>,
-    #[allow(dead_code)]
-    master_seed_hash: Vec<u8>,
 }
 
 impl QuantumResistantKeyManager {
     pub fn new(pk: QantoPQPublicKey, sk: QantoPQPrivateKey) -> Self {
-        // Generate master seed hash for deterministic key derivation
-        let master_seed = qanto_hash(sk.as_bytes()).as_bytes().to_vec();
+        // F-6 (crypto audit): the `master_seed_hash` field that previously
+        // stored `qanto_hash(sk.as_bytes())` has been removed entirely. It
+        // was marked `#[allow(dead_code)]` and never read by any code path.
+        // Keeping a secret-equivalent value in a clone-able struct was a
+        // memory-hygiene risk: any debug/clone/drop boundary could leak the
+        // hash of the private key. The key-derivation path uses the
+        // `key_derivation_path` field instead.
 
         Self {
             current_keypair: (pk, sk),
             previous_keypair: None,
             rotation_epoch: 0,
             key_derivation_path: vec![0, 0, 0], // BIP32-like path
-            master_seed_hash: master_seed,
         }
     }
 

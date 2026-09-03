@@ -1164,7 +1164,13 @@ impl QantoBlock {
             QantoDAGError::QuantumSignature(crate::post_quantum_crypto::PQError::VerificationError)
         })?;
 
-        Ok(pq_verify(&pk, &data_to_verify, &sig).unwrap_or_default())
+        // F-021 (consensus audit): propagate pq_verify errors instead of
+        // collapsing them to `false` via `unwrap_or_default()`. The
+        // conservative outcome (reject on any error) is preserved, but
+        // operators now get a distinguishable error type in logs/metrics
+        // when the underlying verification machinery returns Err vs
+        // simply returning a malformed-signature false.
+        pq_verify(&pk, &data_to_verify, &sig).map_err(QantoDAGError::QuantumSignature)
     }
 
     /// V2 signature verification with consensus parameters
@@ -3435,14 +3441,23 @@ impl QantoDAG {
             QantoDAGError::InvalidBlock("Block size does not fit this platform".to_string())
         })?;
 
-        if block.transactions.len() > MAX_TRANSACTIONS_PER_BLOCK || serialized_size > MAX_BLOCK_SIZE
-        {
+        // F-028 (consensus audit): use the wire format (JSON via
+        // serde_json::to_vec, used at line 2537 in add_block) for the
+        // size check, not bincode. A block that passes the bincode size
+        // check can still exceed MAX_BLOCK_SIZE on the wire because JSON
+        // serialises the same struct to more bytes than bincode.
+        let json_size = serde_json::to_vec(block)
+            .map_err(|error| {
+                QantoDAGError::InvalidBlock(format!("Block size encoding failed (JSON): {error}"))
+            })?
+            .len();
+        if block.transactions.len() > MAX_TRANSACTIONS_PER_BLOCK || json_size > MAX_BLOCK_SIZE {
             let mut error_msg = String::with_capacity(64);
             error_msg.push_str("Block exceeds size limits: ");
             error_msg.push_str(&block.transactions.len().to_string());
             error_msg.push_str(" txns, ");
-            error_msg.push_str(&serialized_size.to_string());
-            error_msg.push_str(" bytes");
+            error_msg.push_str(&json_size.to_string());
+            error_msg.push_str(" bytes (JSON wire size)");
             return Err(QantoDAGError::InvalidBlock(error_msg));
         }
 
@@ -3680,7 +3695,6 @@ impl QantoDAG {
                 ))
             })?;
 
-
         // Detailed coinbase transaction analysis
         debug!(
             "Block {} coinbase transaction details: tx.amount={}, outputs.len()={}, outputs={:?}",
@@ -3737,15 +3751,10 @@ impl QantoDAG {
                 )));
             }
             let output = &coinbase_tx.outputs[0];
-            if output.address != expected_reward_address
-                || output.amount != expected_reward_total
-            {
+            if output.address != expected_reward_address || output.amount != expected_reward_total {
                 return Err(QantoDAGError::InvalidBlock(format!(
                     "Coinbase output incorrect. Expected reward address: {} ({}), got {} ({})",
-                    expected_reward_address,
-                    expected_reward_total,
-                    output.address,
-                    output.amount
+                    expected_reward_address, expected_reward_total, output.address, output.amount
                 )));
             }
         }
@@ -3882,14 +3891,23 @@ impl QantoDAG {
             QantoDAGError::InvalidBlock("Block size does not fit this platform".to_string())
         })?;
 
-        if block.transactions.len() > MAX_TRANSACTIONS_PER_BLOCK || serialized_size > MAX_BLOCK_SIZE
-        {
+        // F-028 (consensus audit): use the wire format (JSON via
+        // serde_json::to_vec, used at line 2537 in add_block) for the
+        // size check, not bincode. A block that passes the bincode size
+        // check can still exceed MAX_BLOCK_SIZE on the wire because JSON
+        // serialises the same struct to more bytes than bincode.
+        let json_size = serde_json::to_vec(block)
+            .map_err(|error| {
+                QantoDAGError::InvalidBlock(format!("Block size encoding failed (JSON): {error}"))
+            })?
+            .len();
+        if block.transactions.len() > MAX_TRANSACTIONS_PER_BLOCK || json_size > MAX_BLOCK_SIZE {
             let mut error_msg = String::with_capacity(64);
             error_msg.push_str("Block exceeds size limits: ");
             error_msg.push_str(&block.transactions.len().to_string());
             error_msg.push_str(" txns, ");
-            error_msg.push_str(&serialized_size.to_string());
-            error_msg.push_str(" bytes");
+            error_msg.push_str(&json_size.to_string());
+            error_msg.push_str(" bytes (JSON wire size)");
             return Err(QantoDAGError::InvalidBlock(error_msg));
         }
 
@@ -3946,20 +3964,32 @@ impl QantoDAG {
         );
 
         // Compute transaction root using V2 typed Merkle
+        // F-024 (consensus audit): propagate bincode serialization errors
+        // instead of silently using an empty byte vector. A non-serializable
+        // transaction would otherwise get the all-zeros body hash, which
+        // could collide with another transaction that legitimately
+        // serializes to empty bytes — breaking Merkle uniqueness.
         let tx_ids: Vec<qanto_consensus_primitives::hash::TxIdV2> = block
             .transactions
             .iter()
-            .map(|tx| {
-                let tx_bytes = bincode::serialize(tx).unwrap_or_default();
+            .enumerate()
+            .map(|(i, tx)| {
+                let tx_bytes = bincode::serialize(tx).map_err(|error| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "Transaction at index {i} failed to serialize for body hash: {error}"
+                    ))
+                })?;
                 let body_hash = hash_v2(
                     DomainV2::TxBody,
                     block.chain_id,
                     SchemaVersion::Initial as u16,
                     &tx_bytes,
                 );
-                qanto_consensus_primitives::hash::TxIdV2::from_hash(body_hash)
+                Ok(qanto_consensus_primitives::hash::TxIdV2::from_hash(
+                    body_hash,
+                ))
             })
-            .collect();
+            .collect::<Result<Vec<_>, QantoDAGError>>()?;
 
         let computed_tx_root = {
             if tx_ids.is_empty() {
@@ -4043,9 +4073,7 @@ impl QantoDAG {
                     QantoDAGError::InvalidBlock(format!(
                         "Parent block ID {} is not 32 bytes (got {} bytes)",
                         block.parents[0],
-                        hex::decode(&block.parents[0])
-                            .map(|v| v.len())
-                            .unwrap_or(0)
+                        hex::decode(&block.parents[0]).map(|v| v.len()).unwrap_or(0)
                     ))
                 })?;
             BlockIdV2::from_bytes(parent_bytes)
@@ -4301,15 +4329,10 @@ impl QantoDAG {
                 )));
             }
             let output = &coinbase_tx.outputs[0];
-            if output.address != expected_reward_address
-                || output.amount != expected_reward_total
-            {
+            if output.address != expected_reward_address || output.amount != expected_reward_total {
                 return Err(QantoDAGError::InvalidBlock(format!(
                     "Coinbase output incorrect. Expected reward address: {} ({}), got {} ({})",
-                    expected_reward_address,
-                    expected_reward_total,
-                    output.address,
-                    output.amount
+                    expected_reward_address, expected_reward_total, output.address, output.amount
                 )));
             }
         }

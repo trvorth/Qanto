@@ -226,9 +226,8 @@ impl NetworkMessage {
         use hmac::{Hmac, Mac};
         use sha3::Sha3_256;
         type HmacSha3 = Hmac<Sha3_256>;
-        let mut mac = HmacSha3::new_from_slice(secret.as_bytes()).map_err(|error| {
-            P2PError::HmacKeyLength
-        })?;
+        let mut mac =
+            HmacSha3::new_from_slice(secret.as_bytes()).map_err(|error| P2PError::HmacKeyLength)?;
         mac.update(b"qanto.p2p.hmac.v1");
         mac.update(data);
         Ok(mac.finalize().into_bytes().to_vec())

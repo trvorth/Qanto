@@ -437,6 +437,10 @@ pub struct MutationRoot;
 #[Object]
 impl MutationRoot {
     /// Submit a new transaction
+    /// F-5 (RPC audit): reject transactions with empty quantum signature
+    /// and/or empty signer public key. The previous code accepted these
+    /// because it skipped the verify step entirely. Any client hitting
+    /// this GraphQL endpoint can no longer submit an unsigned tx.
     async fn submit_transaction(
         &self,
         ctx: &Context<'_>,
@@ -445,6 +449,24 @@ impl MutationRoot {
         let context = ctx.data::<GraphQLContext>()?;
         let node = &context.node;
         let dag = &node.dag;
+
+        // F-5 (RPC audit): require non-empty quantum signature.
+        // Unsigned transactions were accepted by the previous
+        // implementation which is a P0 because the GraphQL endpoint is
+        // unauthenticated and cross-origin attackers could drain arbitrary
+        // balances.
+        let sig_input = input.signature.clone().unwrap_or_default();
+        let sig_bytes = hex::decode(&sig_input)
+            .map_err(|e| async_graphql::Error::new(format!("Invalid signature hex: {e}")))?;
+        if sig_bytes.is_empty() {
+            return Err(async_graphql::Error::new(
+                "Transaction signature is required and must be non-empty",
+            ));
+        }
+        let sender_pk_bytes = hex::decode(&input.from).unwrap_or_default();
+        if sender_pk_bytes.is_empty() {
+            return Err(async_graphql::Error::new("Sender public key is required"));
+        }
 
         // Create transaction from input
         let transaction = Transaction {
@@ -460,8 +482,8 @@ impl MutationRoot {
             inputs: vec![],
             outputs: vec![],
             signature: crate::types::QuantumResistantSignature {
-                signature: hex::decode(input.signature.unwrap_or_default()).unwrap_or_default(),
-                signer_public_key: hex::decode("").unwrap_or_default(),
+                signature: sig_bytes,
+                signer_public_key: sender_pk_bytes,
             },
             timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -473,6 +495,19 @@ impl MutationRoot {
             chain_id: crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
                 as u32,
         };
+
+        // F-5 (RPC audit): verify the transaction before adding to mempool.
+        // The REST path at node.rs:2364 already does this; GraphQL must
+        // mirror it. Without this check the resolver would accept any
+        // well-formed Transaction with any signature, regardless of whether
+        // the signature actually corresponds to the sender.
+        let utxos_read_guard = node.utxos.read().await;
+        if let Err(error) = transaction.verify(dag, &utxos_read_guard).await {
+            return Err(async_graphql::Error::new(format!(
+                "Transaction verification failed: {error}"
+            )));
+        }
+        drop(utxos_read_guard);
 
         // Submit to mempool
         let utxos = HashMap::new();

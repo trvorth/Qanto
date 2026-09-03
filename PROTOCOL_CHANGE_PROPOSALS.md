@@ -252,9 +252,9 @@ paths (`/transfer`, `/submit-transactions`, `/rpc`).
 | ID | Title | Severity | Implemented? | Block mainnet? |
 |----|-------|----------|--------------|----------------|
 | QIP-009 | Per-account nonce in V2 signing | P0 | NO | YES |
-| QIP-010 | Replace QantoP256 with real ECDSA or delete | P0 | NO | YES |
+| QIP-010 | Replace QantoP256 with real ECDSA or delete | P0 | **YES (2026-09-03, commit 88e8c8d6d)** | YES |
 | QIP-011 | Domain separation for qanto_hash | P1 | NO | RECOMMENDED |
-| QIP-012 | Real HMAC + constant-time compare | P0 | NO | YES |
+| QIP-012 | Real HMAC + constant-time compare | P0 | **YES (2026-09-03, commit b355d817c)** | YES |
 | QIP-013 | Per-IP rate limiting | P2 | NO | NO (testnet OK) |
 
 ## Already applied (no proposal needed)

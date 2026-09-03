@@ -717,6 +717,149 @@ pub mod pqcrypto_compat {
     }
 }
 
+/// ECDSA P-256 compatibility module providing drop-in replacements for p256 crate types.
+///
+/// This module provides signing and verification functionality using the P-256 elliptic curve
+/// with Qanto's native cryptographic implementations underneath.
+pub mod ecdsa {
+    use super::*;
+
+    /// A P-256 ECDSA signing key for creating digital signatures.
+    ///
+    /// This structure wraps a Qanto P-256 private key and provides
+    /// compatibility with the p256 crate's SigningKey interface.
+    #[derive(Clone, Serialize, Deserialize)]
+    pub struct SigningKey {
+        inner: QantoP256PrivateKey,
+    }
+
+    /// A P-256 ECDSA verifying key for validating digital signatures.
+    ///
+    /// This structure wraps a Qanto P-256 public key and provides
+    /// compatibility with the p256 crate's VerifyingKey interface.
+    #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+    pub struct VerifyingKey {
+        inner: QantoP256PublicKey,
+    }
+
+    /// A P-256 ECDSA signature for digital signature verification.
+    ///
+    /// This structure wraps a Qanto P-256 signature and provides
+    /// compatibility with the p256 crate's Signature interface.
+    #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+    pub struct Signature {
+        inner: QantoP256Signature,
+    }
+
+    impl SigningKey {
+        /// Get the corresponding verifying key
+        ///
+        /// # Returns
+        /// The VerifyingKey that corresponds to this SigningKey
+        pub fn verifying_key(&self) -> VerifyingKey {
+            VerifyingKey {
+                inner: self.inner.public_key(),
+            }
+        }
+
+        /// Convert the signing key to raw bytes
+        ///
+        /// # Returns
+        /// A 32-byte array containing the private key material
+        pub fn to_bytes(&self) -> [u8; 32] {
+            *self.inner.as_bytes()
+        }
+    }
+
+    impl VerifyingKey {
+        /// Create a verifying key from raw bytes
+        ///
+        /// # Arguments
+        /// * `bytes` - The raw public key material
+        ///
+        /// # Returns
+        /// A Result containing the VerifyingKey or an error
+        pub fn from_bytes(bytes: &[u8]) -> Result<Self, QantoNativeCryptoError> {
+            let inner = QantoP256PublicKey::from_bytes(bytes)?;
+            Ok(Self { inner })
+        }
+
+        /// Convert the verifying key to raw bytes
+        ///
+        /// # Returns
+        /// A 64-byte array containing the public key material
+        pub fn to_bytes(&self) -> [u8; 64] {
+            self.inner.to_bytes()
+        }
+    }
+
+    impl Signature {
+        /// Create a signature from raw bytes
+        ///
+        /// # Arguments
+        /// * `bytes` - The raw signature data
+        ///
+        /// # Returns
+        /// A Result containing the Signature or an error
+        pub fn from_bytes(bytes: &[u8]) -> Result<Self, QantoNativeCryptoError> {
+            let inner = QantoP256Signature::from_bytes(bytes).map_err(|e| {
+                eprintln!("Failed to create P256 Signature from bytes: {e:?}");
+                e
+            })?;
+            Ok(Self { inner })
+        }
+
+        /// Convert the signature to raw bytes
+        ///
+        /// # Returns
+        /// A 64-byte array containing the signature data
+        pub fn to_bytes(&self) -> [u8; 64] {
+            self.inner.0
+        }
+    }
+
+    /// Digital signature traits for P-256 ECDSA
+    pub mod signature {
+        use super::*;
+
+        /// Trait for types that can create signatures
+        pub trait Signer<S> {
+            /// Sign a message and return a signature
+            fn sign(&self, message: &[u8]) -> S;
+        }
+
+        /// Trait for types that can verify signatures
+        pub trait Verifier<S> {
+            /// The error type returned by verification failures
+            type Error;
+
+            /// Verify a signature against a message
+            fn verify(&self, message: &[u8], signature: &S)
+                -> std::result::Result<(), Self::Error>;
+        }
+
+        impl Signer<Signature> for SigningKey {
+            /// Sign a message using this signing key
+            fn sign(&self, message: &[u8]) -> Signature {
+                let inner = self.inner.sign(message).unwrap();
+                Signature { inner }
+            }
+        }
+
+        impl Verifier<Signature> for VerifyingKey {
+            type Error = QantoNativeCryptoError;
+
+            /// Verify a signature using this verifying key
+            fn verify(
+                &self,
+                message: &[u8],
+                signature: &Signature,
+            ) -> std::result::Result<(), Self::Error> {
+                self.inner.verify(message, &signature.inner)
+            }
+        }
+    }
+}
 
 /// Libp2p Identity Compatibility
 /// Provides compatibility with libp2p's identity types

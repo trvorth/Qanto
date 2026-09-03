@@ -625,6 +625,7 @@ impl QantoNetServer {
         let local_peer_id = PeerId::new(match &keypair {
             QantoKeyPair::PostQuantum { public, .. } => public.as_bytes(),
             QantoKeyPair::Ed25519 { public, .. } => public.as_bytes(),
+            QantoKeyPair::P256 { public, .. } => public.as_bytes(),
         });
 
         Ok(Self {
@@ -1108,6 +1109,7 @@ impl QantoNetServer {
         let public_key = match keypair {
             QantoKeyPair::PostQuantum { public, .. } => public.as_bytes().to_vec(),
             QantoKeyPair::Ed25519 { public, .. } => public.as_bytes().to_vec(),
+            QantoKeyPair::P256 { public, .. } => public.as_bytes().to_vec(),
         };
 
         let handshake_data = format!(
