@@ -30,6 +30,13 @@ use tokio::time::{interval, Duration};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
+/// Maximum WebSocket message size (64KB)
+const MAX_WS_MESSAGE_SIZE: usize = 64 * 1024;
+/// Maximum concurrent WebSocket connections
+const MAX_WS_CONNECTIONS: usize = 1000;
+/// Maximum subscriptions per client (balance + transactions)
+const MAX_WS_SUBSCRIPTIONS_PER_CLIENT: usize = 100;
+
 /// Network health metrics structure
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkHealth {
@@ -366,6 +373,28 @@ pub async fn websocket_handler(
 
 /// Handle individual WebSocket connections
 async fn handle_websocket(socket: WebSocket, state: WebSocketServerState) {
+    // Check connection cap before accepting
+    let current_count = state.clients.read().await.len();
+    if current_count >= MAX_WS_CONNECTIONS {
+        let (mut sender, _) = socket.split();
+        let err = WebSocketMessage::Error {
+            message: format!(
+                "Server at capacity: {} connections. Try again later.",
+                MAX_WS_CONNECTIONS
+            ),
+            code: 503,
+        };
+        let json = serde_json::to_string(&err).unwrap_or_default();
+        let _ = sender
+            .send(axum::extract::ws::Message::Text(json.into()))
+            .await;
+        warn!(
+            "Connection rejected: at capacity ({} >= {})",
+            current_count, MAX_WS_CONNECTIONS
+        );
+        return;
+    }
+
     let client_id = Uuid::new_v4().to_string();
     let client = ClientConnection {
         subscriptions: Vec::new(),
@@ -604,6 +633,20 @@ async fn handle_client_message(
     client_id: &str,
     state: &WebSocketServerState,
 ) -> Result<()> {
+    // Enforce maximum message size
+    if text.len() > MAX_WS_MESSAGE_SIZE {
+        warn!(
+            "Message from client {} exceeds maximum size ({} > {} bytes)",
+            client_id,
+            text.len(),
+            MAX_WS_MESSAGE_SIZE
+        );
+        // Note: Cannot send error back directly here as we don't have access to sender.
+        // The client will not receive an explicit error for oversized messages,
+        // but the message will be dropped to prevent DoS.
+        return Ok(());
+    }
+
     let message: WebSocketMessage = serde_json::from_str(text)?;
 
     match message {
@@ -613,6 +656,15 @@ async fn handle_client_message(
         } => {
             let mut clients = state.clients.write().await;
             if let Some(client) = clients.get_mut(client_id) {
+                let total_subs =
+                    client.subscriptions.len() + client.balance_subscriptions.len();
+                if total_subs >= MAX_WS_SUBSCRIPTIONS_PER_CLIENT {
+                    warn!(
+                        "Client {} reached subscription limit ({} >= {})",
+                        client_id, total_subs, MAX_WS_SUBSCRIPTIONS_PER_CLIENT
+                    );
+                    return Ok(());
+                }
                 if !client.subscriptions.contains(&subscription_type) {
                     client.subscriptions.push(subscription_type.clone());
                 }
@@ -625,6 +677,15 @@ async fn handle_client_message(
         WebSocketMessage::SubscribeBalance { address } => {
             let mut clients = state.clients.write().await;
             if let Some(client) = clients.get_mut(client_id) {
+                let total_subs =
+                    client.subscriptions.len() + client.balance_subscriptions.len();
+                if total_subs >= MAX_WS_SUBSCRIPTIONS_PER_CLIENT {
+                    warn!(
+                        "Client {} reached subscription limit ({} >= {})",
+                        client_id, total_subs, MAX_WS_SUBSCRIPTIONS_PER_CLIENT
+                    );
+                    return Ok(());
+                }
                 if !client.balance_subscriptions.contains(&address) {
                     client.balance_subscriptions.push(address.clone());
                     info!(

@@ -192,7 +192,10 @@ pub fn reset_channel_health() {
 
 /// Create GraphQL schema
 pub fn create_graphql_schema() -> QantoSchema {
-    Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish()
+    Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
+        .limit_depth(10)
+        .limit_complexity(1000)
+        .finish()
 }
 
 /// GraphQL Schema type
@@ -370,6 +373,8 @@ pub use crate::graphql_api::{TransactionInput, TransactionResponse};
 /// Create GraphQL schema
 pub fn create_schema(context: GraphQLContext) -> QantoSchema {
     Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
+        .limit_depth(10)
+        .limit_complexity(1000)
         .data(context)
         .finish()
 }
