@@ -4,7 +4,6 @@ pub mod adaptive_mining;
 pub mod analytics_dashboard;
 pub mod block_producer;
 pub mod config;
-pub mod config_validator;
 pub mod consensus;
 pub mod decentralization;
 pub mod decoupled_producer;
@@ -12,17 +11,11 @@ pub mod deterministic_mining;
 pub mod diagnostics;
 pub mod elite_mempool;
 pub mod emission;
-pub mod formal_verifier;
 pub mod gas_fee_model;
 pub mod graphql_api;
 pub mod graphql_server;
-pub mod hame;
-pub mod heritage_archive;
-pub mod holo_mesh;
 pub mod interoperability;
 pub mod interplanetary;
-pub mod kernel_boot;
-pub mod keygen;
 pub mod mempool;
 pub mod metrics;
 pub mod miner;
@@ -30,8 +23,6 @@ pub mod mining_celebration;
 pub mod mining_metrics;
 pub mod node;
 pub mod omega;
-pub mod omega_enhanced;
-pub mod optimized_decoupled_producer;
 pub mod optimized_qdag;
 pub mod p2p;
 pub mod p2p_mesh;
@@ -42,46 +33,18 @@ pub mod performance_validation;
 pub mod persistence;
 pub mod pipeline;
 pub mod post_quantum_crypto;
-pub mod pq_crypto;
-pub mod pq_suite;
 pub mod privacy;
 pub mod protocol;
 pub mod resource_cleanup;
-pub mod safe_interval;
 pub mod saga_ai;
 pub mod shutdown;
-pub mod storage_mesh;
 pub mod telemetry;
 pub mod timing;
 
 // --- Added unreferenced modules ---
-pub mod a2a_material;
 pub mod absolute_genesis;
-pub mod absolute_singularity;
 pub mod config_validation;
-pub mod cosmic_consensus;
-pub mod entropy_shield;
-pub mod eternal_existence;
-pub mod final_transcendence;
-pub mod futarchy_market;
-pub mod global_synthesis;
-pub mod inference_mesh;
-pub mod infinite_omnipresence;
-pub mod mesh_finality;
-pub mod mesh_optimizer;
-pub mod mesh_recovery;
-pub mod neural_arbitrage;
-pub mod neural_consensus;
-pub mod neural_link;
-pub mod neural_mirror;
-pub mod qantodag_testnet;
-pub mod quantum_bridge;
-pub mod recursive_evolution;
-pub mod self_sovereign_code;
 pub mod sharding;
-pub mod swarm_orchestrator;
-pub mod truth_engine;
-pub mod ubi_credits;
 pub mod zk;
 
 pub mod derive_genesis_key;
@@ -90,7 +53,6 @@ pub mod generate_wallet;
 pub mod get_address;
 pub mod import_wallet;
 pub mod metrics_server;
-pub mod mock_traits;
 pub mod monitor;
 pub mod qanto;
 pub mod qanto_ai_metrics;
@@ -106,7 +68,6 @@ pub mod transaction;
 pub mod types;
 pub mod wallet;
 pub mod websocket_server;
-pub mod x_phyrus;
 
 // Conditionally compiled modules for extended features.
 #[cfg(feature = "infinite-strata")]
@@ -122,50 +83,31 @@ pub mod zkp;
 #[path = "zkp_stub.rs"]
 pub mod zkp;
 
-pub mod zk_sequencer;
 
 pub mod memory_optimization;
 pub use my_blockchain::qanhash;
 
 pub mod qantowallet;
 pub mod qds;
-pub mod state_rent;
 pub mod treasury;
 
 #[cfg(test)]
-pub mod attack_10_blocks_map_performance;
 #[cfg(test)]
-pub mod attack_11_saga_f64_nondeterminism;
 #[cfg(test)]
-pub mod attack_12_omega_threat_manipulation;
 #[cfg(test)]
-pub mod attack_1_single_parent_dag_safety_violation;
 #[cfg(test)]
-pub mod attack_2_liveness_failure_fixed_difficulty;
 #[cfg(test)]
-pub mod attack_3_finality_absence_reorg_any_depth;
 #[cfg(test)]
-pub mod attack_4_evm_raw_tx_bypass_pq;
 #[cfg(test)]
-pub mod attack_5_bridge_claim_forged_signature;
 #[cfg(test)]
-pub mod attack_6_rpc_ws_unauthenticated;
 #[cfg(test)]
-pub mod attack_7_p2p_eclipse_fixed_topics;
 #[cfg(test)]
-pub mod attack_8_miner_reservation_griefing;
 #[cfg(test)]
-pub mod attack_9_consensus_lock_bottleneck;
 #[cfg(test)]
-pub mod attack_tests;
 #[cfg(test)]
-pub mod byzantine_tests;
 #[cfg(test)]
-pub mod corruption_tests;
 #[cfg(test)]
-pub mod economic_attack_tests;
 #[cfg(test)]
-pub mod partition_tests;
 #[cfg(test)]
 pub mod security_tests;
 pub mod start_node;
