@@ -12,49 +12,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
-/// Update genesis.json to match the wallet's public key
-fn update_genesis_validator(wallet: &Wallet) -> Result<()> {
-    let genesis_path = std::path::Path::new("config/genesis.json");
-    if !genesis_path.exists() {
-        // No genesis.json to update - that's ok for local testnet
-        return Ok(());
-    }
-    
-    let content = std::fs::read_to_string(genesis_path)?;
-    let mut document: serde_json::Value = serde_json::from_str(&content)?;
-    
-    let (_sk, pk) = wallet.get_keypair()?;
-    let pk_hex = hex::encode(pk.as_bytes());
-    let validator_id = wallet.validator_id();
-    
-    // Update genesisValidator
-    if let Some(obj) = document.as_object_mut() {
-        obj.insert("genesisValidator".to_string(), serde_json::Value::String(validator_id));
-        obj.insert("genesisValidatorPublicKey".to_string(), serde_json::Value::String(pk_hex));
-        
-        // Also update the allocation address to match
-        if let Some(allocations) = obj.get_mut("allocations").and_then(|a| a.as_array_mut()) {
-            for allocation in allocations {
-                if let Some(alloc_obj) = allocation.as_object_mut() {
-                    alloc_obj.insert("address".to_string(), serde_json::Value::String(wallet.address()));
-                    alloc_obj.insert("accountPublicKey".to_string(), serde_json::Value::String(
-                        hex::encode(pk.as_bytes())
-                    ));
-                }
-            }
-        }
-    }
-    
-    let updated = serde_json::to_string_pretty(&document)?;
-    std::fs::write(genesis_path, updated)?;
-    info!("Updated genesis.json to match new wallet");
-    
-    Ok(())
-}
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Qanto Node CLI", long_about = None)]

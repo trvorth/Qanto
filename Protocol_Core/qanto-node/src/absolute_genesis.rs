@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::persistence::{
-    balance_key, decode_utxo, encode_balance, encode_utxo, genesis_id_key, utxo_key, utxos_prefix,
+    balance_key, decode_utxo, encode_balance, encode_utxo, utxo_key, utxos_prefix,
     GENESIS_BLOCK_ID_KEY,
 };
 use crate::qanto_storage::{QantoStorage, WriteBatch};
