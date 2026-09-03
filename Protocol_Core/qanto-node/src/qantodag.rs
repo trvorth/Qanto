@@ -1359,7 +1359,6 @@ pub struct QantoDAG {
     pub dev_fee_rate: u128,
     pub last_fork_depth: Arc<AtomicU64>,
     pub last_fork_lca: Arc<tokio::sync::RwLock<String>>,
-    pub(crate) bypass_reward_check: Arc<AtomicBool>,
 }
 
 /// Helper struct to track mining state
@@ -1526,7 +1525,6 @@ impl QantoDAG {
             dev_fee_rate: 0,
             last_fork_depth: Arc::new(AtomicU64::new(0)),
             last_fork_lca: Arc::new(tokio::sync::RwLock::new(String::new())),
-            bypass_reward_check: Arc::new(AtomicBool::new(false)),
         };
 
         info!(
@@ -1861,12 +1859,6 @@ impl QantoDAG {
         arc_dag.populate_and_index_history()?;
 
         Ok(arc_dag)
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn set_bypass_reward_check(&self, bypass: bool) {
-        self.bypass_reward_check.store(bypass, Ordering::Relaxed);
     }
 
     pub async fn get_block_reward(&self, block_id: &str) -> Option<u128> {
@@ -3647,9 +3639,6 @@ impl QantoDAG {
         );
 
         // Verify coinbase signature against validator's public key from block header
-        let skip_coinbase_sig = self.bypass_reward_check.load(Ordering::Relaxed)
-            && coinbase_tx.signature.signer_public_key.is_empty();
-
         let validator_pubkey = QantoPQPublicKey::from_bytes(&block.signature.signer_public_key)
             .map_err(|_e| {
                 QantoDAGError::InvalidBlock(
@@ -3666,16 +3655,15 @@ impl QantoDAG {
             ))
         })?;
 
-        if !skip_coinbase_sig {
-            coinbase_tx
-                .verify_signature(&validator_pubkey, &self.consensus_params, 0)
-                .map_err(|e| {
-                    QantoDAGError::InvalidBlock(format!(
-                        "Coinbase signature verification failed: {:?}",
-                        e
-                    ))
-                })?;
-        }
+        coinbase_tx
+            .verify_signature(&validator_pubkey, &self.consensus_params, 0)
+            .map_err(|e| {
+                QantoDAGError::InvalidBlock(format!(
+                    "Coinbase signature verification failed: {:?}",
+                    e
+                ))
+            })?;
+
 
         // Detailed coinbase transaction analysis
         debug!(
@@ -3690,61 +3678,59 @@ impl QantoDAG {
                 .collect::<Vec<_>>()
         );
 
-        if !self.bypass_reward_check.load(Ordering::Relaxed) {
-            if block.reward != expected_reward_total {
-                error!(
-                    "Block {} declared reward mismatch: expected transferred fees only = {}, declared block.reward = {}",
-                    block.id, expected_reward_total, block.reward
-                );
-                return Err(QantoDAGError::RewardMismatch(
-                    expected_reward_total,
-                    block.reward,
-                ));
+        if block.reward != expected_reward_total {
+            error!(
+                "Block {} declared reward mismatch: expected transferred fees only = {}, declared block.reward = {}",
+                block.id, expected_reward_total, block.reward
+            );
+            return Err(QantoDAGError::RewardMismatch(
+                expected_reward_total,
+                block.reward,
+            ));
+        }
+
+        // Validate outputs distribution according to consensus dev fee rate rules
+        let expected_dev_fee = 0u128;
+        let expected_validator_amount = expected_reward_total.saturating_sub(expected_dev_fee);
+
+        if expected_dev_fee > 0 {
+            if coinbase_tx.outputs.len() != 2 {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase transaction must have exactly 2 outputs when dev fee > 0, got {}",
+                    coinbase_tx.outputs.len()
+                )));
             }
-
-            // Validate outputs distribution according to consensus dev fee rate rules
-            let expected_dev_fee = 0u128;
-            let expected_validator_amount = expected_reward_total.saturating_sub(expected_dev_fee);
-
-            if expected_dev_fee > 0 {
-                if coinbase_tx.outputs.len() != 2 {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase transaction must have exactly 2 outputs when dev fee > 0, got {}",
-                        coinbase_tx.outputs.len()
-                    )));
-                }
-                let has_validator_output = coinbase_tx.outputs.iter().any(|o| {
-                    o.address == expected_reward_address && o.amount == expected_validator_amount
-                });
-                let has_dev_output = coinbase_tx
-                    .outputs
-                    .iter()
-                    .any(|o| o.address == DEV_ADDRESS && o.amount == expected_dev_fee);
-                if !has_validator_output || !has_dev_output {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). Outputs: {:?}",
-                        expected_reward_address, expected_validator_amount, DEV_ADDRESS, expected_dev_fee, coinbase_tx.outputs
-                    )));
-                }
-            } else {
-                if coinbase_tx.outputs.len() != 1 {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase transaction must have exactly 1 output when dev fee is 0, got {}",
-                        coinbase_tx.outputs.len()
-                    )));
-                }
-                let output = &coinbase_tx.outputs[0];
-                if output.address != expected_reward_address
-                    || output.amount != expected_reward_total
-                {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase output incorrect. Expected reward address: {} ({}), got {} ({})",
-                        expected_reward_address,
-                        expected_reward_total,
-                        output.address,
-                        output.amount
-                    )));
-                }
+            let has_validator_output = coinbase_tx.outputs.iter().any(|o| {
+                o.address == expected_reward_address && o.amount == expected_validator_amount
+            });
+            let has_dev_output = coinbase_tx
+                .outputs
+                .iter()
+                .any(|o| o.address == DEV_ADDRESS && o.amount == expected_dev_fee);
+            if !has_validator_output || !has_dev_output {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). Outputs: {:?}",
+                    expected_reward_address, expected_validator_amount, DEV_ADDRESS, expected_dev_fee, coinbase_tx.outputs
+                )));
+            }
+        } else {
+            if coinbase_tx.outputs.len() != 1 {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase transaction must have exactly 1 output when dev fee is 0, got {}",
+                    coinbase_tx.outputs.len()
+                )));
+            }
+            let output = &coinbase_tx.outputs[0];
+            if output.address != expected_reward_address
+                || output.amount != expected_reward_total
+            {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase output incorrect. Expected reward address: {} ({}), got {} ({})",
+                    expected_reward_address,
+                    expected_reward_total,
+                    output.address,
+                    output.amount
+                )));
             }
         }
 
@@ -4197,10 +4183,10 @@ impl QantoDAG {
         );
 
         // Verify coinbase signature against validator's public key.
-        // FIX: Coinbase signature MUST always be verified. The previous bypass_reward_check
-        // was a permanent chain split risk: if flipped to true AND coinbase had empty
-        // signer_public_key, no signature verification occurred → arbitrary coinbase accepted.
-        // The bypass_reward_check field is now test-only (#[cfg(test)]).
+        // Coinbase signature MUST always be verified unconditionally. The previous
+        // bypass_reward_check was a permanent chain split risk: if flipped to true AND
+        // coinbase had empty signer_public_key, no signature verification occurred
+        // and arbitrary coinbase was accepted. The field has been removed entirely.
         if coinbase_tx.signature.signer_public_key.is_empty() {
             return Err(QantoDAGError::InvalidBlock(
                 "Coinbase transaction must have a non-empty signer public key".to_string(),
@@ -4223,72 +4209,68 @@ impl QantoDAG {
             ))
         })?;
 
-        {
-            coinbase_tx
-                .verify_signature(&validator_pubkey, &self.consensus_params, 0)
-                .map_err(|e| {
-                    QantoDAGError::InvalidBlock(format!(
-                        "Coinbase signature verification failed: {:?}",
-                        e
-                    ))
-                })?;
-        }
+        coinbase_tx
+            .verify_signature(&validator_pubkey, &self.consensus_params, 0)
+            .map_err(|e| {
+                QantoDAGError::InvalidBlock(format!(
+                    "Coinbase signature verification failed: {:?}",
+                    e
+                ))
+            })?;
 
         // Validate coinbase outputs
-        if !self.bypass_reward_check.load(Ordering::Relaxed) {
-            if block.reward != expected_reward_total {
-                error!(
-                    "V2 Block {} declared reward mismatch: expected transferred fees only = {}, declared block.reward = {}",
-                    block.id, expected_reward_total, block.reward
-                );
-                return Err(QantoDAGError::RewardMismatch(
-                    expected_reward_total,
-                    block.reward,
-                ));
+        if block.reward != expected_reward_total {
+            error!(
+                "V2 Block {} declared reward mismatch: expected transferred fees only = {}, declared block.reward = {}",
+                block.id, expected_reward_total, block.reward
+            );
+            return Err(QantoDAGError::RewardMismatch(
+                expected_reward_total,
+                block.reward,
+            ));
+        }
+
+        let expected_dev_fee = 0u128;
+        let expected_validator_amount = expected_reward_total.saturating_sub(expected_dev_fee);
+
+        if expected_dev_fee > 0 {
+            if coinbase_tx.outputs.len() != 2 {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase transaction must have exactly 2 outputs when dev fee > 0, got {}",
+                    coinbase_tx.outputs.len()
+                )));
             }
-
-            let expected_dev_fee = 0u128;
-            let expected_validator_amount = expected_reward_total.saturating_sub(expected_dev_fee);
-
-            if expected_dev_fee > 0 {
-                if coinbase_tx.outputs.len() != 2 {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase transaction must have exactly 2 outputs when dev fee > 0, got {}",
-                        coinbase_tx.outputs.len()
-                    )));
-                }
-                let has_validator_output = coinbase_tx.outputs.iter().any(|o| {
-                    o.address == expected_reward_address && o.amount == expected_validator_amount
-                });
-                let has_dev_output = coinbase_tx
-                    .outputs
-                    .iter()
-                    .any(|o| o.address == DEV_ADDRESS && o.amount == expected_dev_fee);
-                if !has_validator_output || !has_dev_output {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). Outputs: {:?}",
-                        expected_reward_address, expected_validator_amount, DEV_ADDRESS, expected_dev_fee, coinbase_tx.outputs
-                    )));
-                }
-            } else {
-                if coinbase_tx.outputs.len() != 1 {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase transaction must have exactly 1 output when dev fee is 0, got {}",
-                        coinbase_tx.outputs.len()
-                    )));
-                }
-                let output = &coinbase_tx.outputs[0];
-                if output.address != expected_reward_address
-                    || output.amount != expected_reward_total
-                {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Coinbase output incorrect. Expected reward address: {} ({}), got {} ({})",
-                        expected_reward_address,
-                        expected_reward_total,
-                        output.address,
-                        output.amount
-                    )));
-                }
+            let has_validator_output = coinbase_tx.outputs.iter().any(|o| {
+                o.address == expected_reward_address && o.amount == expected_validator_amount
+            });
+            let has_dev_output = coinbase_tx
+                .outputs
+                .iter()
+                .any(|o| o.address == DEV_ADDRESS && o.amount == expected_dev_fee);
+            if !has_validator_output || !has_dev_output {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). Outputs: {:?}",
+                    expected_reward_address, expected_validator_amount, DEV_ADDRESS, expected_dev_fee, coinbase_tx.outputs
+                )));
+            }
+        } else {
+            if coinbase_tx.outputs.len() != 1 {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase transaction must have exactly 1 output when dev fee is 0, got {}",
+                    coinbase_tx.outputs.len()
+                )));
+            }
+            let output = &coinbase_tx.outputs[0];
+            if output.address != expected_reward_address
+                || output.amount != expected_reward_total
+            {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase output incorrect. Expected reward address: {} ({}), got {} ({})",
+                    expected_reward_address,
+                    expected_reward_total,
+                    output.address,
+                    output.amount
+                )));
             }
         }
 
@@ -6863,7 +6845,6 @@ impl Clone for QantoDAG {
             dev_fee_rate: self.dev_fee_rate,
             last_fork_depth: self.last_fork_depth.clone(),
             last_fork_lca: self.last_fork_lca.clone(),
-            bypass_reward_check: self.bypass_reward_check.clone(),
         }
     }
 }
@@ -7010,7 +6991,6 @@ impl QantoDAGOptimizations for QantoDAG {
             logging_config: LoggingConfig::default(),
             last_fork_depth: Arc::new(AtomicU64::new(0)),
             last_fork_lca: Arc::new(tokio::sync::RwLock::new(String::new())),
-            bypass_reward_check: Arc::new(AtomicBool::new(false)),
         }
     }
 }

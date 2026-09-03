@@ -212,7 +212,6 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         logging_config: LoggingConfig::default(),
         last_fork_depth: StdArc::new(AtomicU64::new(0)),
         last_fork_lca: StdArc::new(tokio::sync::RwLock::new(String::new())),
-        bypass_reward_check: StdArc::new(std::sync::atomic::AtomicBool::new(false)),
     }
 }
 
