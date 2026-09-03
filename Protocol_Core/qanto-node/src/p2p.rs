@@ -1160,6 +1160,13 @@ impl P2PServer {
                         .iter()
                         .any(|queued| queued.id == block.id)
                     {
+                        if self.pending_block_broadcasts.len() >= MAX_PENDING_BLOCK_BROADCASTS {
+                            warn!(
+                                "Pending block broadcast queue full ({}), dropping oldest",
+                                MAX_PENDING_BLOCK_BROADCASTS
+                            );
+                            self.pending_block_broadcasts.pop_front();
+                        }
                         warn!(
                             "Queueing block {} for deferred broadcast because the block topic has no mesh peers yet",
                             block.id
