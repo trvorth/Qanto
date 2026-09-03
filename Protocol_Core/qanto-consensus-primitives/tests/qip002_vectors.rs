@@ -8,10 +8,7 @@ use qanto_consensus_primitives::{
         is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
         DOMAIN_REGISTRY,
     },
-    hash::{
-        encode_hash_frame_v2, hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2,
-        TxIdV2,
-    },
+    hash::{encode_hash_frame_v2, hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2, TxIdV2},
     identity_v2::{account_id_v2, identities_equal_constant_time, validator_id_v2},
     pow::{qanhash_v2, verify_qanhash_v2, work_meets_difficulty_v2, work_target_v2, PowError},
     record::{
@@ -21,8 +18,8 @@ use qanto_consensus_primitives::{
     state_root_v2::state_root_v2,
     transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2, TransactionSigningV2},
     v2_records::{
-        account_id_record, domain_registry_canonical_record,
-        transaction_body_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
+        account_id_record, domain_registry_canonical_record, transaction_body_v2, tx_merkle_leaf,
+        tx_merkle_node, tx_merkle_root,
     },
 };
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
@@ -926,9 +923,7 @@ fn transaction_id_parity_body_envelope_replay() {
     );
 
     // Verify envelope extracts same TxIdV2 - must use same chain_id/schema as from_parts
-    let tx_id_2 = envelope
-        .verify(sender, 0, SchemaVersion::Legacy)
-        .unwrap();
+    let tx_id_2 = envelope.verify(sender, 0, SchemaVersion::Legacy).unwrap();
     assert_eq!(
         tx_id_1, tx_id_2,
         "Body and envelope must yield identical TxIdV2"

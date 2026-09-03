@@ -16,7 +16,6 @@ use tracing::{error, info};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
-
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Qanto Node CLI", long_about = None)]
 struct Cli {
@@ -274,12 +273,12 @@ pub async fn run() -> Result<()> {
                 );
                 node_config.genesis_validator = new_wallet.validator_id();
                 node_config.save(&config)?;
-                
+
                 // Create/update genesis.json to match the new wallet
                 let (_sk, pk) = new_wallet.get_keypair()?;
                 let pk_hex = hex::encode(pk.as_bytes());
                 let account_address = new_wallet.address();
-                
+
                 let genesis = serde_json::json!({
                     "protocolVersion": 2u32,
                     "networkId": "qanto-local-testnet",
@@ -305,18 +304,22 @@ pub async fn run() -> Result<()> {
                         }
                     ]
                 });
-                
-                std::fs::write("config/genesis.json", serde_json::to_string_pretty(&genesis)?)?;
-                info!("Created config/genesis.json matching new wallet");
-                
-                // Compute and save manifest hash
-                let (manifest_hash, _state_root) = crate::absolute_genesis::compute_genesis_commitments(
-                    &serde_json::from_value(genesis).unwrap()
+
+                std::fs::write(
+                    "config/genesis.json",
+                    serde_json::to_string_pretty(&genesis)?,
                 )?;
+                info!("Created config/genesis.json matching new wallet");
+
+                // Compute and save manifest hash
+                let (manifest_hash, _state_root) =
+                    crate::absolute_genesis::compute_genesis_commitments(
+                        &serde_json::from_value(genesis).unwrap(),
+                    )?;
                 node_config.genesis_manifest_hash = Some(manifest_hash.clone());
                 node_config.save(&config)?;
                 info!("Updated genesis_manifest_hash in config");
-                
+
                 new_wallet
             } else {
                 Wallet::from_file(&wallet_path, &password)?

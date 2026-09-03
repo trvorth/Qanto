@@ -84,8 +84,10 @@ impl MiningMetrics {
         let total_successes = self.successful_attempts.load(Ordering::Relaxed);
         let total_time = self.total_mining_time.load(Ordering::Relaxed);
         if total_successes > 0 {
-            self.average_mining_time
-                .store(total_time.checked_div(total_successes).unwrap_or(0), Ordering::Relaxed);
+            self.average_mining_time.store(
+                total_time.checked_div(total_successes).unwrap_or(0),
+                Ordering::Relaxed,
+            );
         }
 
         *self.last_success_time.write().await = Some(Instant::now());

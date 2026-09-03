@@ -7,8 +7,7 @@ use base64::Engine;
 use hkdf::Hkdf;
 use qanto_consensus_primitives::consensus_parameters::SchemaVersion;
 use qanto_core::protocol_identity::{
-    account_address_v2, validate_account_address_v2, validator_id_v2,
-    IDENTITY_VERSION_V2,
+    account_address_v2, validate_account_address_v2, validator_id_v2, IDENTITY_VERSION_V2,
 };
 use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey};
 use rand::rngs::{OsRng, StdRng};

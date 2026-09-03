@@ -9,7 +9,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 // src/config.rs
 
@@ -559,7 +559,7 @@ impl Config {
             memory_soft_limit: Some(SOFT_MEMORY_LIMIT), // 8MB soft limit
             memory_hard_limit: Some(HARD_MEMORY_LIMIT), // 10MB hard limit
             dev_fee_rate: Some(0),   // V2 allocations replace configurable coinbase dev fees
-            omega_disabled: true,    // testnet/free-tier default: ΩMEGA gate disabled for usable transfers
+            omega_disabled: true, // testnet/free-tier default: ΩMEGA gate disabled for usable transfers
 
             // --- File & Database Paths ---
             data_dir: "./data".to_string(),

@@ -108,7 +108,8 @@ impl Treasury {
             *total = total.saturating_add(amount);
         }
         // Best-effort gauge (wraps, non-authoritative).
-        self.balance.fetch_add((amount & u64::MAX as u128) as u64, Ordering::Relaxed);
+        self.balance
+            .fetch_add((amount & u64::MAX as u128) as u64, Ordering::Relaxed);
     }
 
     /// Get current treasury balance (authoritative, u128)
@@ -164,7 +165,13 @@ impl Treasury {
     }
 
     /// Vote on a proposal
-    pub fn vote(&self, proposal_id: &str, voter_stake: u128, approve: bool, block_height: u64) -> Result<(), String> {
+    pub fn vote(
+        &self,
+        proposal_id: &str,
+        voter_stake: u128,
+        approve: bool,
+        block_height: u64,
+    ) -> Result<(), String> {
         if let Ok(mut proposals) = self.proposals.write() {
             if let Some(proposal) = proposals.get_mut(proposal_id) {
                 if proposal.status != ProposalStatus::Pending {
@@ -189,7 +196,11 @@ impl Treasury {
     }
 
     /// Finalize a proposal (check quorum and approval threshold)
-    pub fn finalize_proposal(&self, proposal_id: &str, block_height: u64) -> Result<ProposalStatus, String> {
+    pub fn finalize_proposal(
+        &self,
+        proposal_id: &str,
+        block_height: u64,
+    ) -> Result<ProposalStatus, String> {
         if let Ok(mut proposals) = self.proposals.write() {
             if let Some(proposal) = proposals.get_mut(proposal_id) {
                 if proposal.status != ProposalStatus::Pending {
@@ -239,7 +250,8 @@ impl Treasury {
                     return Err("Insufficient treasury balance".to_string());
                 }
 
-                self.balance.fetch_sub(proposal.amount as u64, Ordering::Relaxed);
+                self.balance
+                    .fetch_sub(proposal.amount as u64, Ordering::Relaxed);
                 proposal.status = ProposalStatus::Executed;
                 Ok(proposal.amount)
             } else {
@@ -281,12 +293,8 @@ mod tests {
     fn test_submit_proposal() {
         let treasury = Treasury::new();
         treasury.deposit(100_000);
-        let id = treasury.submit_proposal(
-            "proposer1".to_string(),
-            "recipient1".to_string(),
-            10_000,
-            0,
-        );
+        let id =
+            treasury.submit_proposal("proposer1".to_string(), "recipient1".to_string(), 10_000, 0);
         assert!(id.is_ok());
         assert!(treasury.get_proposal(&id.unwrap()).is_some());
     }
@@ -297,12 +305,9 @@ mod tests {
         treasury.deposit(100_000);
         treasury.total_stake.store(1000, Ordering::Relaxed);
 
-        let id = treasury.submit_proposal(
-            "proposer1".to_string(),
-            "recipient1".to_string(),
-            10_000,
-            0,
-        ).unwrap();
+        let id = treasury
+            .submit_proposal("proposer1".to_string(), "recipient1".to_string(), 10_000, 0)
+            .unwrap();
 
         // Vote in favor with majority stake
         assert!(treasury.vote(&id, 600, true, 100).is_ok());
@@ -319,21 +324,23 @@ mod tests {
         treasury.deposit(100_000);
         treasury.total_stake.store(1000, Ordering::Relaxed);
 
-        let id = treasury.submit_proposal(
-            "proposer1".to_string(),
-            "recipient1".to_string(),
-            10_000,
-            0,
-        ).unwrap();
+        let id = treasury
+            .submit_proposal("proposer1".to_string(), "recipient1".to_string(), 10_000, 0)
+            .unwrap();
 
         treasury.vote(&id, 600, true, 100).unwrap();
-        treasury.finalize_proposal(&id, PROPOSAL_VOTING_BLOCKS + 1).unwrap();
+        treasury
+            .finalize_proposal(&id, PROPOSAL_VOTING_BLOCKS + 1)
+            .unwrap();
 
         // Try to execute before timelock
-        assert!(treasury.execute_proposal(&id, PROPOSAL_VOTING_BLOCKS + 2).is_err());
+        assert!(treasury
+            .execute_proposal(&id, PROPOSAL_VOTING_BLOCKS + 2)
+            .is_err());
 
         // Execute after timelock
-        let amount = treasury.execute_proposal(&id, PROPOSAL_VOTING_BLOCKS + PROPOSAL_TIMELOCK_BLOCKS + 1);
+        let amount =
+            treasury.execute_proposal(&id, PROPOSAL_VOTING_BLOCKS + PROPOSAL_TIMELOCK_BLOCKS + 1);
         assert!(amount.is_ok());
         assert_eq!(amount.unwrap(), 10_000);
         assert_eq!(treasury.balance(), 90_000);
@@ -345,18 +352,24 @@ mod tests {
         treasury.deposit(1000);
         treasury.total_stake.store(1000, Ordering::Relaxed);
 
-        let id = treasury.submit_proposal(
-            "proposer1".to_string(),
-            "recipient1".to_string(),
-            100_000, // More than balance
-            0,
-        ).unwrap();
+        let id = treasury
+            .submit_proposal(
+                "proposer1".to_string(),
+                "recipient1".to_string(),
+                100_000, // More than balance
+                0,
+            )
+            .unwrap();
 
         treasury.vote(&id, 600, true, 100).unwrap();
-        treasury.finalize_proposal(&id, PROPOSAL_VOTING_BLOCKS + 1).unwrap();
+        treasury
+            .finalize_proposal(&id, PROPOSAL_VOTING_BLOCKS + 1)
+            .unwrap();
 
         // Should fail due to insufficient balance
-        assert!(treasury.execute_proposal(&id, PROPOSAL_VOTING_BLOCKS + PROPOSAL_TIMELOCK_BLOCKS + 1).is_err());
+        assert!(treasury
+            .execute_proposal(&id, PROPOSAL_VOTING_BLOCKS + PROPOSAL_TIMELOCK_BLOCKS + 1)
+            .is_err());
     }
 
     #[test]

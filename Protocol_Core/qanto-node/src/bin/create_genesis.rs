@@ -7,7 +7,7 @@ fn main() {
     let pk_hex = hex::encode(pk.as_bytes());
     let validator_id = wallet.validator_id();
     let account_address = wallet.address();
-    
+
     let genesis = serde_json::json!({
         "protocolVersion": 2,
         "networkId": "qanto-local-testnet",
@@ -33,7 +33,11 @@ fn main() {
             }
         ]
     });
-    
-    std::fs::write("config/genesis.json", serde_json::to_string_pretty(&genesis).unwrap()).unwrap();
+
+    std::fs::write(
+        "config/genesis.json",
+        serde_json::to_string_pretty(&genesis).unwrap(),
+    )
+    .unwrap();
     println!("Created config/genesis.json");
 }

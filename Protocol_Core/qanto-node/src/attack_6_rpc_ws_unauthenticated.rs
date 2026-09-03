@@ -24,7 +24,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
 use crate::qantodag::{QantoBlock, QantoDAG};
@@ -79,7 +79,6 @@ fn create_transfer_tx(
 /// ATTACK DEMONSTRATION: Unauthenticated RPC endpoints vulnerable to abuse
 #[cfg(test)]
 mod tests {
-    
 
     #[tokio::test]
     async fn attack_6_faucet_drain_no_auth() {

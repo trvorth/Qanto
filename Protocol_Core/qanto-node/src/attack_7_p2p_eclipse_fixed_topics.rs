@@ -20,7 +20,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use crate::qantodag::{QantoBlock, QantoDAG};
 use std::sync::Arc;
@@ -46,7 +46,6 @@ fn wrap_and_init_dag(dag: QantoDAG) -> Arc<QantoDAG> {
 /// ATTACK DEMONSTRATION: Eclipse attack on fixed gossipsub topics
 #[cfg(test)]
 mod tests {
-    
 
     #[tokio::test]
     async fn attack_7_fixed_gossipsub_topics() {

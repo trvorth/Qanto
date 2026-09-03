@@ -1,7 +1,7 @@
 //! V2 identity derivation and constant-time comparison.
 
-use crate::hash::{hash_v2, AccountIdV2, DomainV2, ValidatorIdV2};
 use crate::consensus_parameters::SchemaVersion;
+use crate::hash::{hash_v2, AccountIdV2, DomainV2, ValidatorIdV2};
 use crate::v2_records::{account_id_record, validator_id_record};
 
 /// ML-DSA-65 public key length in bytes (actual Dilithium3 size).

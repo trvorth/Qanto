@@ -2,7 +2,9 @@ use secrecy::Secret;
 
 fn main() {
     use qanto::wallet::Wallet;
-    let path = std::env::args().nth(1).unwrap_or_else(|| "wallet.key".to_string());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "wallet.key".to_string());
     let wallet = match Wallet::from_file(&path, &Secret::new(String::new())) {
         Ok(w) => w,
         Err(e) => {

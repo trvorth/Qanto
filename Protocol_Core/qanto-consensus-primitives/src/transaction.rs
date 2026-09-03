@@ -1,7 +1,4 @@
-use crate::record::{
-    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, WireType,
-};
-
+use crate::record::{CanonicalRecord, DecodedRecord, FieldSpec, RecordError, WireType};
 
 /// Error returned when a transaction fails consensus validation.
 #[derive(Clone, Debug, Eq, PartialEq)]

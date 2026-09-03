@@ -1,6 +1,6 @@
 use qanto_consensus_primitives::consensus_parameters::{
-        is_v2_active, ConsensusParametersV2, ACTIVATION_HEIGHT,
-    };
+    is_v2_active, ConsensusParametersV2, ACTIVATION_HEIGHT,
+};
 
 #[test]
 fn v2_activation_guard_is_zero_in_private_profile() {

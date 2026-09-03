@@ -18,7 +18,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use crate::QANTO_SCALE;
 

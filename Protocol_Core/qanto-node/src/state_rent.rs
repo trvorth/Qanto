@@ -105,7 +105,8 @@ impl StateRentManager {
 
         if let Ok(mut entries) = self.entries.write() {
             entries.insert(key, entry);
-            self.total_bonded_bytes.fetch_add(size_bytes as u64, Ordering::Relaxed);
+            self.total_bonded_bytes
+                .fetch_add(size_bytes as u64, Ordering::Relaxed);
             Ok(())
         } else {
             Err("Failed to acquire write lock".to_string())
@@ -209,7 +210,9 @@ mod tests {
     fn test_register_and_pay_rent() {
         let manager = StateRentManager::new();
         let bond = StateRentManager::calculate_required_bond(100);
-        assert!(manager.register_storage("slot1".to_string(), 100, bond, 0).is_ok());
+        assert!(manager
+            .register_storage("slot1".to_string(), 100, bond, 0)
+            .is_ok());
         assert!(manager.is_valid("slot1"));
         assert!(manager.pay_rent("slot1", 1000).is_ok());
     }
@@ -217,14 +220,18 @@ mod tests {
     #[test]
     fn test_insufficient_bond_rejected() {
         let manager = StateRentManager::new();
-        assert!(manager.register_storage("slot1".to_string(), 1000, 1, 0).is_err());
+        assert!(manager
+            .register_storage("slot1".to_string(), 1000, 1, 0)
+            .is_err());
     }
 
     #[test]
     fn test_epoch_deducts_rent() {
         let manager = StateRentManager::new();
         let bond = StateRentManager::calculate_required_bond(100);
-        manager.register_storage("slot1".to_string(), 100, bond, 0).unwrap();
+        manager
+            .register_storage("slot1".to_string(), 100, bond, 0)
+            .unwrap();
 
         // Process epochs until rent exceeds bond
         for _ in 0..100 {
@@ -239,7 +246,9 @@ mod tests {
     fn test_prune_marked_slots() {
         let manager = StateRentManager::new();
         let bond = StateRentManager::calculate_required_bond(100);
-        manager.register_storage("slot1".to_string(), 100, bond, 0).unwrap();
+        manager
+            .register_storage("slot1".to_string(), 100, bond, 0)
+            .unwrap();
 
         // Process enough epochs to exhaust bond and trigger pruning
         for _ in 0..200 {

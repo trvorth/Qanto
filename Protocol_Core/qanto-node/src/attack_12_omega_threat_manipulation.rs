@@ -25,7 +25,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use crate::qantodag::{QantoBlock, QantoDAG};
 use std::sync::atomic::{AtomicU8, Ordering};

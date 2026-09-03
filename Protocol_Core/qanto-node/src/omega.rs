@@ -468,22 +468,18 @@ impl OmegaState {
         // Add a severe penalty for operating from a low-entropy state.
         let low_entropy_penalty = if self.current_entropy < LOW_ENTROPY_THRESHOLD {
             // LOW_ENTROPY_PENALTY * (LOW_ENTROPY_THRESHOLD - current_entropy) / SCALE
-            LOW_ENTROPY_PENALTY
-                .saturating_mul(LOW_ENTROPY_THRESHOLD - self.current_entropy)
-                / SCALE
+            LOW_ENTROPY_PENALTY.saturating_mul(LOW_ENTROPY_THRESHOLD - self.current_entropy) / SCALE
         } else {
             0
         };
 
         // stability_metric = current_entropy * 0.2 + next_entropy * 0.8
         //                  - temporal_penalty - low_entropy_penalty
-        let stability_metric = self
-            .current_entropy
-            .saturating_mul(WEIGHT_CURRENT)
+        let stability_metric = self.current_entropy.saturating_mul(WEIGHT_CURRENT)
             / SCALE
-            .saturating_add(next_entropy.saturating_mul(WEIGHT_NEXT) / SCALE)
-            .saturating_sub(temporal_penalty)
-            .saturating_sub(low_entropy_penalty);
+                .saturating_add(next_entropy.saturating_mul(WEIGHT_NEXT) / SCALE)
+                .saturating_sub(temporal_penalty)
+                .saturating_sub(low_entropy_penalty);
 
         debug!(
             "Ω-Reflect: Metric = {} (Current Entropy: {}, Next Entropy: {}, Temporal Penalty: {}, Low Entropy Penalty: {})",

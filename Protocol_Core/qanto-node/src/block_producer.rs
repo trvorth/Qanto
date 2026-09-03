@@ -9,7 +9,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use ahash::AHashMap as HashMap;
 use std::sync::atomic::Ordering;
@@ -560,7 +560,7 @@ mod tests {
         MAX_TRANSACTIONS_PER_BLOCK,
     };
     use crate::saga::PalletSaga;
-    
+
     use crate::transaction::{Input, Output};
     use crate::types::{HomomorphicEncrypted, UTXO};
     use crate::wallet::Wallet;

@@ -26,7 +26,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 #[cfg(feature = "infinite-strata")]
 use crate::infinite_strata_node::InfiniteStrataNode;
@@ -4183,8 +4183,14 @@ impl PalletSaga {
         m.insert("council_fatigue_decay".to_string(), (0.1, 0.99));
         m.insert("council_fatigue_per_action".to_string(), (0.01, 1.0));
         m.insert("temporal_grace_period_secs".to_string(), (1.0, 3600.0));
-        m.insert("scs_karma_normalization_divisor".to_string(), (1.0, 1_000_000.0));
-        m.insert("scs_stake_normalization_divisor".to_string(), (1.0, 1_000_000.0));
+        m.insert(
+            "scs_karma_normalization_divisor".to_string(),
+            (1.0, 1_000_000.0),
+        );
+        m.insert(
+            "scs_stake_normalization_divisor".to_string(),
+            (1.0, 1_000_000.0),
+        );
         m
     }
 
@@ -4219,7 +4225,8 @@ impl PalletSaga {
                                 proposal.status = ProposalStatus::Rejected;
                             }
                             Some((min, max)) => {
-                                if !new_value.is_finite() || *new_value < *min || *new_value > *max {
+                                if !new_value.is_finite() || *new_value < *min || *new_value > *max
+                                {
                                     warn!(
                                         rule = %rule_name,
                                         new_value = new_value,

@@ -2,7 +2,9 @@
 
 use crate::hash::{hash_v2, BlockIdV2, DomainV2, HashV2, TxIdV2, WorkHashV2};
 use crate::record::CanonicalRecord;
-use crate::v2_records::{block_core_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root, pow_work_record};
+use crate::v2_records::{
+    block_core_v2, pow_work_record, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
+};
 
 /// V2 BlockCore with canonical encoding.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -13,9 +13,9 @@ use qanto_core::qanto_native_crypto::QANTO_PQ_PUBLIC_KEY_LENGTH;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use tracing::info;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use tracing::info;
 
 const DEFAULT_GENESIS_PATH: &str = "config/genesis.json";
 const GENESIS_TX_ID_PREFIX: &str = "genesis_allocation_tx";
@@ -856,10 +856,7 @@ pub fn persist_genesis_state(
         state.allocation_state_root.as_bytes().to_vec(),
     );
     // FIX: Write GENESIS_BLOCK_ID_KEY so has_genesis_block() returns true after persist.
-    batch.put(
-        GENESIS_BLOCK_ID_KEY.to_vec(),
-        b"1".to_vec(),
-    );
+    batch.put(GENESIS_BLOCK_ID_KEY.to_vec(), b"1".to_vec());
 
     db.write_batch(batch)
         .map_err(|e| GenesisLoaderError::Persistence(e.to_string()))?;
@@ -947,7 +944,7 @@ pub fn load_persisted_utxos(
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     use std::sync::Mutex;
     use tempfile::tempdir;
 

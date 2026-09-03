@@ -9,7 +9,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 // src/transaction.rs
 
@@ -236,7 +236,6 @@ pub enum TransactionKind {
     BridgeClaim,
     AirdropClaim,
 }
-
 
 fn metadata_is_empty(m: &HashMap<String, String>) -> bool {
     m.is_empty()
@@ -1246,9 +1245,10 @@ impl Transaction {
                     ));
                 }
 
-                total_input_value = total_input_value.checked_add(utxo.amount).ok_or_else(|| {
-                    TransactionError::InvalidStructure("Input value overflow".to_string())
-                })?;
+                total_input_value =
+                    total_input_value.checked_add(utxo.amount).ok_or_else(|| {
+                        TransactionError::InvalidStructure("Input value overflow".to_string())
+                    })?;
             }
 
             let total_output_value: u128 = self.outputs.iter().map(|o| o.amount).sum();
@@ -1313,9 +1313,10 @@ impl Transaction {
                     error_msg.push_str(" does not belong to sender");
                     return Err(TransactionError::InvalidStructure(error_msg));
                 }
-                total_input_value = total_input_value.checked_add(utxo.amount).ok_or_else(|| {
-                    TransactionError::InvalidStructure("Input value overflow".to_string())
-                })?;
+                total_input_value =
+                    total_input_value.checked_add(utxo.amount).ok_or_else(|| {
+                        TransactionError::InvalidStructure("Input value overflow".to_string())
+                    })?;
             }
             let total_output_value: u128 = self.outputs.iter().map(|o| o.amount).sum();
 
@@ -1416,9 +1417,10 @@ impl Transaction {
                     error_msg.push_str(" does not belong to sender");
                     return Err(TransactionError::InvalidStructure(error_msg));
                 }
-                total_input_value = total_input_value.checked_add(utxo.amount).ok_or_else(|| {
-                    TransactionError::InvalidStructure("Input value overflow".to_string())
-                })?;
+                total_input_value =
+                    total_input_value.checked_add(utxo.amount).ok_or_else(|| {
+                        TransactionError::InvalidStructure("Input value overflow".to_string())
+                    })?;
             }
             let total_output_value: u128 = tx.outputs.iter().map(|o| o.amount).sum();
 
@@ -1682,7 +1684,10 @@ impl Transaction {
         if self.gas_used == 0 {
             0
         } else {
-            self.fee.checked_mul(crate::Q_SCALE).and_then(|f| f.checked_div(self.gas_used)).unwrap_or(0)
+            self.fee
+                .checked_mul(crate::Q_SCALE)
+                .and_then(|f| f.checked_div(self.gas_used))
+                .unwrap_or(0)
         }
     }
 }

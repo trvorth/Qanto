@@ -1984,7 +1984,7 @@ fn convert_proto_credential(
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     use libp2p::gossipsub::IdentTopic;
     use libp2p::{gossipsub, identity, PeerId};
     use prost::Message;

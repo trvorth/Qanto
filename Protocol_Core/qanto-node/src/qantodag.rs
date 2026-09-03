@@ -5,10 +5,7 @@
 //! committed by a new genesis; local SAGA telemetry cannot change issuance.
 
 use crate::config::LoggingConfig;
-use crate::difficulty_retarget::{
-    get_required_difficulty, DifficultyState,
-    GENESIS_DIFFICULTY,
-};
+use crate::difficulty_retarget::{get_required_difficulty, DifficultyState, GENESIS_DIFFICULTY};
 use crate::emission::Emission;
 use crate::mempool::Mempool;
 use crate::metrics::QantoMetrics;
@@ -1668,20 +1665,35 @@ impl QantoDAG {
                                                 // Clean up stale tips from DB
                                                 let mut cleanup_batch = WriteBatch::new();
                                                 for k in &keys {
-                                                    let id = String::from_utf8(k[prefix.len()..].to_vec())
-                                                        .map_err(|_| QantoDAGError::Governance("UTF8 error".to_string()))?;
+                                                    let id = String::from_utf8(
+                                                        k[prefix.len()..].to_vec(),
+                                                    )
+                                                    .map_err(|_| {
+                                                        QantoDAGError::Governance(
+                                                            "UTF8 error".to_string(),
+                                                        )
+                                                    })?;
                                                     if id != latest_id {
                                                         cleanup_batch.delete(k.clone());
                                                     }
                                                 }
                                                 dag.db.write_batch(cleanup_batch)?;
-                                                info!("Cleaned up {} stale tips, keeping {}", loaded_count - 1, latest_id);
+                                                info!(
+                                                    "Cleaned up {} stale tips, keeping {}",
+                                                    loaded_count - 1,
+                                                    latest_id
+                                                );
                                             }
                                         } else if loaded_count == 1 {
                                             // Single tip - normal case
                                             for k in &keys {
-                                                let id = String::from_utf8(k[prefix.len()..].to_vec())
-                                                    .map_err(|_| QantoDAGError::Governance("UTF8 error".to_string()))?;
+                                                let id =
+                                                    String::from_utf8(k[prefix.len()..].to_vec())
+                                                        .map_err(|_| {
+                                                        QantoDAGError::Governance(
+                                                            "UTF8 error".to_string(),
+                                                        )
+                                                    })?;
                                                 dag.tips
                                                     .entry(chain_id_val)
                                                     .or_insert_with(HashSet::new)
@@ -2445,12 +2457,14 @@ impl QantoDAG {
             let rules = self.saga.economy.epoch_rules.read().await;
             rules
                 .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| (r.value as u128).saturating_mul(crate::QANTO_SCALE))
+                .map_or(crate::QANTO_SCALE * 100, |r| {
+                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
+                })
         };
         if subsidy > base_subsidy_for_check {
-            return Err(QantoDAGError::InvalidBlock(
-                format!("Block subsidy {subsidy} exceeds maximum allowed {base_subsidy_for_check}")
-            ));
+            return Err(QantoDAGError::InvalidBlock(format!(
+                "Block subsidy {subsidy} exceeds maximum allowed {base_subsidy_for_check}"
+            )));
         }
         let total_debits = balance_movements
             .values()
@@ -2474,7 +2488,9 @@ impl QantoDAG {
             let rules = self.saga.economy.epoch_rules.read().await;
             rules
                 .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| (r.value as u128).saturating_mul(crate::QANTO_SCALE))
+                .map_or(crate::QANTO_SCALE * 100, |r| {
+                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
+                })
         };
         let max_surplus = total_fees.saturating_add(base_subsidy);
         let credit_surplus = total_credits.saturating_sub(total_debits);
@@ -3218,7 +3234,9 @@ impl QantoDAG {
             let rules = self.saga.economy.epoch_rules.read().await;
             rules
                 .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| (r.value as u128).saturating_mul(crate::QANTO_SCALE))
+                .map_or(crate::QANTO_SCALE * 100, |r| {
+                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
+                })
         };
         let reward = total_fees.saturating_add(base_subsidy);
 
@@ -3617,7 +3635,9 @@ impl QantoDAG {
             let rules = self.saga.economy.epoch_rules.read().await;
             rules
                 .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| (r.value as u128).saturating_mul(crate::QANTO_SCALE))
+                .map_or(crate::QANTO_SCALE * 100, |r| {
+                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
+                })
         };
         let expected_reward_total = total_fees.saturating_add(base_subsidy);
 
@@ -3901,9 +3921,7 @@ impl QantoDAG {
             consensus_parameters::SchemaVersion,
             hash::{hash_v2, BlockIdV2, DomainV2, HashV2},
             pow::{qanhash_v2, verify_qanhash_v2},
-            v2_records::{
-                block_core_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
-            },
+            v2_records::{block_core_v2, tx_merkle_leaf, tx_merkle_node, tx_merkle_root},
         };
 
         // Build block core record for V2 PoW computation
@@ -6712,9 +6730,9 @@ impl QantoDAG {
                     .as_ref()
                     .map(|current| block.id < current.id)
                     .unwrap_or(true)
-                {
-                    genesis_block = Some(block.clone());
-                }
+            {
+                genesis_block = Some(block.clone());
+            }
             for parent_id in &block.parents {
                 children
                     .entry(parent_id.clone())
@@ -6886,7 +6904,6 @@ impl QantoDAGOptimizations for QantoDAG {
 
         use crate::optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator};
         use crossbeam::channel::bounded;
-        
 
         // Create QantoStorage for testing with a unique temp directory to avoid RocksDB lock conflicts
         let unique_suffix = SystemTime::now()

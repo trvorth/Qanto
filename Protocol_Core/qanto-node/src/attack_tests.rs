@@ -32,7 +32,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 // The attack modules are declared as `pub mod` in lib.rs (under #[cfg(test)]),
 // so no explicit `use` is needed here.

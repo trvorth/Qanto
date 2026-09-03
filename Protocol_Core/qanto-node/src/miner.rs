@@ -16,7 +16,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use crate::config::LoggingConfig;
 use crate::deterministic_mining::get_nonce_with_deterministic_fallback;
@@ -455,10 +455,8 @@ impl Miner {
         self.log_mining_start(block_template);
 
         // Deterministic target calculation from u64 fixed-point difficulty
-        let target_hash_bytes =
-            Self::calculate_target_from_difficulty(block_template.difficulty);
-        let (header_hash, target) =
-            self.prepare_mining_data(block_template, &target_hash_bytes)?;
+        let target_hash_bytes = Self::calculate_target_from_difficulty(block_template.difficulty);
+        let (header_hash, target) = self.prepare_mining_data(block_template, &target_hash_bytes)?;
         let block_index = block_template.height; // Use block height for epoch calculation, removed unnecessary cast
 
         let dag = my_blockchain::qanhash::get_qdag_sync(block_index);
@@ -531,10 +529,8 @@ impl Miner {
         self.log_mining_start(block_template);
 
         // V2 target calculation using canonical V2 hashing
-        let target_hash_bytes =
-            Self::calculate_target_from_difficulty(block_template.difficulty);
-        let (header_hash, target) =
-            self.prepare_mining_data(block_template, &target_hash_bytes)?;
+        let target_hash_bytes = Self::calculate_target_from_difficulty(block_template.difficulty);
+        let (header_hash, target) = self.prepare_mining_data(block_template, &target_hash_bytes)?;
         let block_index = block_template.height;
 
         let dag = my_blockchain::qanhash::get_qdag_sync(block_index);

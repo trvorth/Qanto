@@ -299,7 +299,9 @@ impl GasFeeModel {
             .checked_add(complexity_fee)
             .and_then(|v| v.checked_add(storage_fee))
             .and_then(|v| v.checked_add(gas_fee))
-            .ok_or(GasFeeError::Overflow("base_components overflow".to_string()))?;
+            .ok_or(GasFeeError::Overflow(
+                "base_components overflow".to_string(),
+            ))?;
         let adjusted_fee = base_components
             .checked_mul(congestion_mult_fixed)
             .and_then(|v| v.checked_div(crate::QANTO_SCALE))
@@ -315,11 +317,18 @@ impl GasFeeModel {
         //    SECURITY FIX (F-004): Subsidy reduces fee by 90% but never below MIN_FEE_FLOOR.
         //    This prevents spam from being economically free while keeping legitimate transfers cheap.
         let current_tps = self.congestion_metrics.get_current_tps();
-        let subsidy_limit = (TARGET_TPS as u128) * SAGA_SUBSIDY_THRESHOLD_FIXED / crate::QANTO_SCALE;
-        if complexity == TransactionComplexity::SimpleTransfer && (current_tps as u128) <= subsidy_limit {
+        let subsidy_limit =
+            (TARGET_TPS as u128) * SAGA_SUBSIDY_THRESHOLD_FIXED / crate::QANTO_SCALE;
+        if complexity == TransactionComplexity::SimpleTransfer
+            && (current_tps as u128) <= subsidy_limit
+        {
             let subsidized = total_fee / 10; // 90% subsidy
             let min_floor = crate::transaction::MIN_FEE_FLOOR;
-            let new_fee = if subsidized < min_floor { min_floor } else { subsidized };
+            let new_fee = if subsidized < min_floor {
+                min_floor
+            } else {
+                subsidized
+            };
             debug!(
                 tx_id = %transaction.id,
                 original_fee = total_fee,
@@ -428,7 +437,8 @@ impl GasFeeModel {
         let current_tps = self.congestion_metrics.get_current_tps();
 
         // Normal fee threshold: TARGET_TPS * 0.7 = TARGET_TPS * 700_000_000 / 1e9
-        let threshold_normal = (TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / crate::QANTO_SCALE;
+        let threshold_normal =
+            (TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / crate::QANTO_SCALE;
 
         if (current_tps as u128) <= threshold_normal {
             CONGESTION_MULT_FLOOR // 1.0 in fixed-point
@@ -779,12 +789,7 @@ mod tests {
         };
 
         let result = gas_model
-            .calculate_transaction_fee(
-                &transaction,
-                50000u128,
-                0,
-                StorageDuration::Temporary,
-            )
+            .calculate_transaction_fee(&transaction, 50000u128, 0, StorageDuration::Temporary)
             .await;
 
         assert!(result.is_ok());

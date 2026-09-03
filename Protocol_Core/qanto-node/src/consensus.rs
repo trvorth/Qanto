@@ -32,9 +32,7 @@
 //! - **Interoperability**: Develops interoperability mechanisms to connect Qanto with other
 //!   blockchains and ecosystems.
 
-use crate::difficulty_retarget::{
-    get_required_difficulty, DifficultyState,
-};
+use crate::difficulty_retarget::{get_required_difficulty, DifficultyState};
 use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
 use crate::saga::{PalletSaga, SagaError};
 use crate::transaction::TransactionError;

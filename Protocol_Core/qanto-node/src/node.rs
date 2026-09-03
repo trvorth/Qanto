@@ -31,7 +31,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use crate::absolute_genesis::{
     load_persisted_utxos, load_validated_genesis, persist_genesis_state,
@@ -2433,7 +2433,8 @@ async fn transfer(
             })
         }
     };
-    let chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let chain_id =
+        crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
     let fee = req.fee.max(crate::transaction::MIN_FEE_FLOOR);
 
     // Select an unspendable UTXO owned by this wallet with enough value to cover
@@ -2551,7 +2552,10 @@ async fn transfer(
         });
     }
 
-    info!("Transfer {} submitted from {} to {}", tx.id, sender_address, req.to);
+    info!(
+        "Transfer {} submitted from {} to {}",
+        tx.id, sender_address, req.to
+    );
     Ok(Json(serde_json::json!({
         "tx_id": tx.id,
         "sender": sender_address,

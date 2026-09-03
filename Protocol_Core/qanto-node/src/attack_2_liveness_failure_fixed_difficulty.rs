@@ -22,7 +22,7 @@
     clippy::collapsible_match,
     clippy::type_complexity,
     clippy::mutex_atomic,
-    clippy::redundant_clone,
+    clippy::redundant_clone
 )]
 use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
 use crate::qantodag::{QantoBlock, QantoDAG};
@@ -374,7 +374,11 @@ mod tests {
 
         // Verify adaptive difficulty returns u128 with slow-start ramp
         // Genesis block (height 0) uses full genesis difficulty
-        assert_eq!(diff_at_1, crate::difficulty_retarget::GENESIS_DIFFICULTY / crate::difficulty_retarget::SLOW_START_DIVISOR);
+        assert_eq!(
+            diff_at_1,
+            crate::difficulty_retarget::GENESIS_DIFFICULTY
+                / crate::difficulty_retarget::SLOW_START_DIVISOR
+        );
         // Height 100 is past the slow-start interval, uses state difficulty
         assert_eq!(diff_at_100, crate::difficulty_retarget::GENESIS_DIFFICULTY);
         assert_eq!(
