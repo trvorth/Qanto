@@ -7312,6 +7312,7 @@ dependencies = [
  "hex",
  "hickory-proto",
  "hickory-resolver",
+ "hmac",
  "hyper 1.11.0",
  "k256",
  "lazy_static",

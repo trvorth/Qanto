@@ -218,13 +218,20 @@ impl NetworkMessage {
     }
 
     fn compute_hmac(data: &[u8], secret: &str) -> Result<Vec<u8>, P2PError> {
-        // Custom HMAC implementation using qanto_hash
-        let secret_bytes = secret.as_bytes();
-        let mut combined_data = Vec::new();
-        combined_data.extend_from_slice(secret_bytes);
-        combined_data.extend_from_slice(data);
-        let hash = qanto_hash(&combined_data);
-        Ok(hash.as_bytes().to_vec())
+        // F-1 (crypto audit): real HMAC over SHA3-256, with domain separation
+        // (`qanto.p2p.hmac.v1` as the info string so this HMAC cannot be
+        // confused with other hash uses). Replaces the previous `H(K || M)`
+        // construction which was called "HMAC" but was not standard HMAC
+        // and lacked domain separation.
+        use hmac::{Hmac, Mac};
+        use sha3::Sha3_256;
+        type HmacSha3 = Hmac<Sha3_256>;
+        let mut mac = HmacSha3::new_from_slice(secret.as_bytes()).map_err(|error| {
+            P2PError::HmacKeyLength
+        })?;
+        mac.update(b"qanto.p2p.hmac.v1");
+        mac.update(data);
+        Ok(mac.finalize().into_bytes().to_vec())
     }
 }
 
@@ -1316,7 +1323,11 @@ impl P2PServer {
                     return;
                 }
             };
-        if envelope.hmac != expected_hmac {
+        // F-2 (crypto audit): use ConstantTimeEq instead of `!=` to avoid
+        // a network-measurable timing side-channel. An attacker could
+        // otherwise binary-search a valid HMAC byte-by-byte.
+        use subtle::ConstantTimeEq;
+        if envelope.hmac.ct_eq(&expected_hmac).unwrap_u8() != 1 {
             warn!(
                 "Invalid HMAC from peer {} on topic {}",
                 source,

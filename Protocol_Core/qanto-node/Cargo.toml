@@ -23,6 +23,7 @@ libp2p = { version = "0.56.0", default-features = false, features = ["tokio", "t
 k256 = { version = "0.13.4", features = ["ecdsa"] }
 sha3 = "0.10.8"
 rlp = "0.5.2"
+hmac = "0.12.1"
 
 
 # --- SAGA Analytics (AI dependencies removed for production hardening) ---
