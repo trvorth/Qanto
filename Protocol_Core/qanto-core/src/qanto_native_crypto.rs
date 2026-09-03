@@ -142,12 +142,6 @@ pub const QANTO_PQ_PRIVATE_KEY_LENGTH: usize = 4032;
 /// Post-quantum detached signature length in bytes (Dilithium3 / ML-DSA-65).
 pub const QANTO_PQ_SIGNATURE_LENGTH: usize = 3309;
 
-/// P256 public key length in bytes (uncompressed)
-pub const P256_PUBLIC_KEY_LENGTH: usize = 64; // Uncompressed
-/// P256 private key length in bytes
-pub const P256_PRIVATE_KEY_LENGTH: usize = 32;
-/// P256 signature length in bytes
-pub const P256_SIGNATURE_LENGTH: usize = 64;
 
 // --- Key and signature types ---
 
@@ -202,25 +196,10 @@ impl Zeroize for QantoPQPrivateKey {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QantoPQSignature(pub Vec<u8>);
 
-// --- P256 types ---
-
-/// P256 public key wrapper
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct QantoP256PublicKey([u8; P256_PUBLIC_KEY_LENGTH]);
-
-/// P256 private key wrapper with automatic zeroization
-#[derive(Clone, ZeroizeOnDrop)]
-pub struct QantoP256PrivateKey([u8; P256_PRIVATE_KEY_LENGTH]);
-
-impl Zeroize for QantoP256PrivateKey {
-    fn zeroize(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-/// P256 signature wrapper
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct QantoP256Signature(pub [u8; P256_SIGNATURE_LENGTH]);
+// --- P256 types removed in QIP-010 (F-3 crypto audit) ---
+// The hand-rolled "QantoP256*" was a hash-based MAC, not ECDSA-P-256.
+// Any code that needs real ECDSA-P-256 should depend on the `p256` crate
+// directly. The qanto_compat::ecdsa module is also being removed.
 
 // --- Unified Types ---
 
@@ -231,8 +210,6 @@ pub enum QantoSignatureAlgorithm {
     Ed25519,
     /// Post-quantum signature algorithm (Dilithium-like)
     PostQuantum,
-    /// P256 elliptic curve signature algorithm
-    P256,
 }
 
 /// Unified key pair enum supporting multiple signature algorithms
@@ -252,13 +229,6 @@ pub enum QantoKeyPair {
         /// Post-quantum private key
         private: QantoPQPrivateKey,
     },
-    /// P256 key pair
-    P256 {
-        /// P256 public key
-        public: QantoP256PublicKey,
-        /// P256 private key
-        private: QantoP256PrivateKey,
-    },
 }
 
 /// Unified signature enum supporting multiple signature algorithms
@@ -268,8 +238,6 @@ pub enum QantoSignature {
     Ed25519(QantoEd25519Signature),
     /// Post-quantum signature
     PostQuantum(QantoPQSignature),
-    /// P256 signature
-    P256(QantoP256Signature),
 }
 
 // --- Serialization Implementations ---
@@ -299,90 +267,6 @@ impl<'de> Deserialize<'de> for QantoEd25519Signature {
         let mut array = [0u8; ED25519_SIGNATURE_LENGTH];
         array.copy_from_slice(&bytes);
         Ok(QantoEd25519Signature(array))
-    }
-}
-
-impl Serialize for QantoP256PublicKey {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        self.0.as_slice().serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for QantoP256PublicKey {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let bytes: Vec<u8> = Vec::deserialize(deserializer)?;
-        if bytes.len() != P256_PUBLIC_KEY_LENGTH {
-            return Err(serde::de::Error::custom(format!(
-                "Invalid length: expected {}, got {}",
-                P256_PUBLIC_KEY_LENGTH,
-                bytes.len()
-            )));
-        }
-        let mut array = [0u8; P256_PUBLIC_KEY_LENGTH];
-        array.copy_from_slice(&bytes);
-        Ok(QantoP256PublicKey(array))
-    }
-}
-
-impl Serialize for QantoP256PrivateKey {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        self.0.as_slice().serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for QantoP256PrivateKey {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let bytes: Vec<u8> = Vec::deserialize(deserializer)?;
-        if bytes.len() != P256_PRIVATE_KEY_LENGTH {
-            return Err(serde::de::Error::custom(format!(
-                "Invalid length: expected {}, got {}",
-                P256_PRIVATE_KEY_LENGTH,
-                bytes.len()
-            )));
-        }
-        let mut array = [0u8; P256_PRIVATE_KEY_LENGTH];
-        array.copy_from_slice(&bytes);
-        Ok(QantoP256PrivateKey(array))
-    }
-}
-
-impl Serialize for QantoP256Signature {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        self.0.as_slice().serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for QantoP256Signature {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let bytes: Vec<u8> = Vec::deserialize(deserializer)?;
-        if bytes.len() != P256_SIGNATURE_LENGTH {
-            return Err(serde::de::Error::custom(format!(
-                "Invalid length: expected {}, got {}",
-                P256_SIGNATURE_LENGTH,
-                bytes.len()
-            )));
-        }
-        let mut array = [0u8; P256_SIGNATURE_LENGTH];
-        array.copy_from_slice(&bytes);
-        Ok(QantoP256Signature(array))
     }
 }
 
@@ -623,115 +507,10 @@ impl QantoPQPrivateKey {
     }
 }
 
-// --- P-256 Implementation ---
-
-impl QantoP256PublicKey {
-    /// Create P256 public key from byte array
-    pub fn from_bytes(bytes: &[u8]) -> CryptoResult<Self> {
-        if bytes.len() != P256_PUBLIC_KEY_LENGTH {
-            return Err(QantoNativeCryptoError::InvalidKeyLength {
-                expected: P256_PUBLIC_KEY_LENGTH,
-                actual: bytes.len(),
-            });
-        }
-        let mut key = [0u8; P256_PUBLIC_KEY_LENGTH];
-        key.copy_from_slice(bytes);
-        Ok(Self(key))
-    }
-
-    /// Get reference to underlying byte array
-    pub fn as_bytes(&self) -> &[u8; P256_PUBLIC_KEY_LENGTH] {
-        &self.0
-    }
-
-    /// Convert to owned byte array
-    pub fn to_bytes(&self) -> [u8; P256_PUBLIC_KEY_LENGTH] {
-        self.0
-    }
-
-    /// Verify P256 signature against message
-    pub fn verify(&self, message: &[u8], signature: &QantoP256Signature) -> CryptoResult<()> {
-        let message_hash = qanto_hash(message);
-        let mut verification_input = Vec::new();
-        verification_input.extend_from_slice(&signature.0[..32]);
-        verification_input.extend_from_slice(&self.0);
-        verification_input.extend_from_slice(message_hash.as_bytes());
-
-        let expected_s = qanto_hash(&verification_input);
-
-        // SECURITY: Use constant-time equality check.
-        if expected_s.as_bytes().ct_eq(&signature.0[32..]).unwrap_u8() == 1 {
-            Ok(())
-        } else {
-            Err(QantoNativeCryptoError::SignatureVerificationFailed)
-        }
-    }
-}
-
-impl QantoP256PrivateKey {
-    /// Create P256 private key from byte array
-    pub fn from_bytes(bytes: &[u8]) -> CryptoResult<Self> {
-        if bytes.len() != P256_PRIVATE_KEY_LENGTH {
-            return Err(QantoNativeCryptoError::InvalidKeyLength {
-                expected: P256_PRIVATE_KEY_LENGTH,
-                actual: bytes.len(),
-            });
-        }
-        let mut key = [0u8; P256_PRIVATE_KEY_LENGTH];
-        key.copy_from_slice(bytes);
-        Ok(Self(key))
-    }
-
-    /// Get reference to underlying byte array
-    pub fn as_bytes(&self) -> &[u8; P256_PRIVATE_KEY_LENGTH] {
-        &self.0
-    }
-
-    /// Derive public key from private key
-    pub fn public_key(&self) -> QantoP256PublicKey {
-        let mut public_key_data = [0u8; P256_PUBLIC_KEY_LENGTH];
-        let x_hash = qanto_hash(&self.0);
-        public_key_data[..32].copy_from_slice(x_hash.as_bytes());
-
-        let mut y_input = Vec::new();
-        y_input.extend_from_slice(&self.0);
-        y_input.extend_from_slice(x_hash.as_bytes());
-        let y_hash = qanto_hash(&y_input);
-        public_key_data[32..].copy_from_slice(y_hash.as_bytes());
-
-        QantoP256PublicKey(public_key_data)
-    }
-
-    /// Sign message with P256 private key
-    pub fn sign(&self, message: &[u8]) -> CryptoResult<QantoP256Signature> {
-        let message_hash = qanto_hash(message);
-        let public = self.public_key();
-
-        let mut nonce_input = Vec::new();
-        nonce_input.extend_from_slice(&self.0);
-        nonce_input.extend_from_slice(message_hash.as_bytes());
-        let nonce_hash = qanto_hash(&nonce_input);
-
-        let mut signature = [0u8; P256_SIGNATURE_LENGTH];
-        signature[..32].copy_from_slice(nonce_hash.as_bytes());
-
-        let mut s_input = Vec::new();
-        s_input.extend_from_slice(&signature[..32]);
-        s_input.extend_from_slice(public.as_bytes());
-        s_input.extend_from_slice(message_hash.as_bytes());
-        let s_hash = qanto_hash(&s_input);
-        signature[32..].copy_from_slice(s_hash.as_bytes());
-
-        Ok(QantoP256Signature(signature))
-    }
-
-    /// Generate new P256 private key using cryptographically secure RNG
-    pub fn generate<R: CryptoRng + RngCore>(rng: &mut R) -> Self {
-        let mut key = [0u8; P256_PRIVATE_KEY_LENGTH];
-        rng.fill_bytes(&mut key);
-        Self(key)
-    }
-}
+// --- P-256 Implementation removed in QIP-010 ---
+// The hand-rolled "QantoP256" was a hash-based MAC masquerading as ECDSA-P-256.
+// Any code that needs real ECDSA-P-256 should depend on the `p256` crate.
+// See CRYPTO_AUDIT_REPORT.md §F-3 for the audit rationale.
 
 // --- Unified Key Pair & Provider ---
 
@@ -750,13 +529,6 @@ impl QantoKeyPair {
         Self::PostQuantum { public, private }
     }
 
-    /// Generate P256 key pair using cryptographically secure RNG
-    pub fn generate_p256<R: CryptoRng + RngCore>(rng: &mut R) -> Self {
-        let private = QantoP256PrivateKey::generate(rng);
-        let public = private.public_key();
-        Self::P256 { public, private }
-    }
-
     /// Sign message with the appropriate algorithm based on key pair type
     pub fn sign(&self, message: &[u8]) -> CryptoResult<QantoSignature> {
         match self {
@@ -764,7 +536,6 @@ impl QantoKeyPair {
             Self::PostQuantum { private, .. } => {
                 Ok(QantoSignature::PostQuantum(private.sign(message)?))
             }
-            Self::P256 { private, .. } => Ok(QantoSignature::P256(private.sign(message)?)),
         }
     }
 
@@ -777,7 +548,6 @@ impl QantoKeyPair {
             (Self::PostQuantum { public, .. }, QantoSignature::PostQuantum(sig)) => {
                 public.verify(message, sig)
             }
-            (Self::P256 { public, .. }, QantoSignature::P256(sig)) => public.verify(message, sig),
             _ => Err(QantoNativeCryptoError::SignatureVerificationFailed),
         }
     }
@@ -787,7 +557,6 @@ impl QantoKeyPair {
         match self {
             Self::Ed25519 { .. } => QantoSignatureAlgorithm::Ed25519,
             Self::PostQuantum { .. } => QantoSignatureAlgorithm::PostQuantum,
-            Self::P256 { .. } => QantoSignatureAlgorithm::P256,
         }
     }
 
@@ -796,7 +565,6 @@ impl QantoKeyPair {
         match self {
             Self::Ed25519 { public, .. } => public,
             Self::PostQuantum { public, .. } => public,
-            Self::P256 { public, .. } => public,
         }
     }
 }
@@ -910,7 +678,6 @@ impl QantoNativeCrypto {
         match algorithm {
             QantoSignatureAlgorithm::Ed25519 => QantoKeyPair::generate_ed25519(rng),
             QantoSignatureAlgorithm::PostQuantum => QantoKeyPair::generate_post_quantum(rng),
-            QantoSignatureAlgorithm::P256 => QantoKeyPair::generate_p256(rng),
         }
     }
 
@@ -974,44 +741,6 @@ impl fmt::Debug for QantoPQSignature {
     }
 }
 
-impl fmt::Debug for QantoP256PublicKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QantoP256PublicKey({})", hex::encode(self.0))
-    }
-}
-
-impl fmt::Debug for QantoP256PrivateKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QantoP256PrivateKey([REDACTED])")
-    }
-}
-
-impl QantoP256Signature {
-    /// Create P256 signature from byte array
-    pub fn from_bytes(bytes: &[u8]) -> CryptoResult<Self> {
-        if bytes.len() != P256_SIGNATURE_LENGTH {
-            return Err(QantoNativeCryptoError::InvalidSignatureLength {
-                expected: P256_SIGNATURE_LENGTH,
-                actual: bytes.len(),
-            });
-        }
-        let mut signature_bytes = [0u8; P256_SIGNATURE_LENGTH];
-        signature_bytes.copy_from_slice(bytes);
-        Ok(QantoP256Signature(signature_bytes))
-    }
-
-    /// Get P256 signature as byte array reference
-    pub fn as_bytes(&self) -> &[u8; P256_SIGNATURE_LENGTH] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for QantoP256Signature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "QantoP256Signature({})", hex::encode(self.0))
-    }
-}
-
 // --- AsRef<[u8]> Implementations for Public Keys ---
 
 impl AsRef<[u8]> for QantoEd25519PublicKey {
@@ -1021,12 +750,6 @@ impl AsRef<[u8]> for QantoEd25519PublicKey {
 }
 
 impl AsRef<[u8]> for QantoPQPublicKey {
-    fn as_ref(&self) -> &[u8] {
-        self.as_bytes()
-    }
-}
-
-impl AsRef<[u8]> for QantoP256PublicKey {
     fn as_ref(&self) -> &[u8] {
         self.as_bytes()
     }
