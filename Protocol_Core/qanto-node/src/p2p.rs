@@ -543,6 +543,10 @@ pub struct P2PServer {
     pending_block_broadcasts: VecDeque<QantoBlock>,
 }
 
+/// Maximum number of blocks queued for deferred broadcast.
+/// Prevents unbounded memory growth when the P2P mesh is empty.
+const MAX_PENDING_BLOCK_BROADCASTS: usize = 64;
+
 #[derive(Clone)]
 struct GossipRateLimiters {
     block: Arc<KeyedPeerRateLimiter>,
