@@ -118,7 +118,7 @@ message FeeBreakdown {
   string storage_fee = 3;
   string gas_fee = 4;
   string priority_fee = 5;
-  double congestion_multiplier = 6;
+  string congestion_multiplier = 6;
   string total_fee = 7;
   uint64 gas_used = 8;
   string gas_price = 9;

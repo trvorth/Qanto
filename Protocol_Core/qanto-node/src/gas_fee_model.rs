@@ -106,9 +106,9 @@ pub struct FeeBreakdown {
     pub storage_fee: u128,
     pub gas_fee: u128,
     pub priority_fee: u128,
-    /// Congestion multiplier (f64 for backward compatibility with downstream code).
-    /// Computed deterministically from fixed-point arithmetic.
-    pub congestion_multiplier: f64,
+    /// Congestion multiplier in fixed-point (scaled by QANTO_SCALE = 1e9).
+    /// 1.0 = QANTO_SCALE. Deterministically computed from integer arithmetic.
+    pub congestion_multiplier: u128,
     pub total_fee: u128,
     pub gas_used: u128,
     pub gas_price: u128,
@@ -344,7 +344,7 @@ impl GasFeeModel {
             storage_fee,
             gas_fee,
             priority_fee,
-            congestion_multiplier,
+            congestion_multiplier: congestion_mult_fixed,
             total_fee,
             gas_used,
             gas_price,

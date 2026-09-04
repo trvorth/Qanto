@@ -270,7 +270,7 @@ pub(crate) fn convert_internal_tx_to_proto(
         storage_fee: format_monetary_value(fb.storage_fee),
         gas_fee: format_monetary_value(fb.gas_fee),
         priority_fee: format_monetary_value(fb.priority_fee),
-        congestion_multiplier: fb.congestion_multiplier,
+        congestion_multiplier: fb.congestion_multiplier.to_string(),
         total_fee: format_monetary_value(fb.total_fee),
         gas_used: fb.gas_used as u64,
         gas_price: format_monetary_value(fb.gas_price),
@@ -365,7 +365,10 @@ pub(crate) fn convert_proto_tx(
                     "transaction.fee_breakdown.priority_fee",
                     &fb.priority_fee,
                 )?,
-                congestion_multiplier: fb.congestion_multiplier,
+            congestion_multiplier: parse_monetary_value(
+                    "transaction.fee_breakdown.congestion_multiplier",
+                    &(fb.congestion_multiplier.to_string()),
+                )?,
                 total_fee: parse_monetary_value(
                     "transaction.fee_breakdown.total_fee",
                     &fb.total_fee,
@@ -1968,7 +1971,7 @@ fn format_monetary_value(value: u128) -> String {
 fn parse_monetary_value(field: &str, value: &str) -> Result<u128, String> {
     value
         .parse::<u128>()
-        .map_err(|err| format!("Invalid monetary value for {field}: '{value}' ({err})"))
+        .map_err(|error| format!("Invalid unsigned integer for {field}: '{value}' ({error})"))
 }
 
 fn parse_consensus_u128(field: &str, value: &str) -> Result<u128, String> {

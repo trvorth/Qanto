@@ -656,8 +656,7 @@ async fn handle_client_message(
         } => {
             let mut clients = state.clients.write().await;
             if let Some(client) = clients.get_mut(client_id) {
-                let total_subs =
-                    client.subscriptions.len() + client.balance_subscriptions.len();
+                let total_subs = client.subscriptions.len() + client.balance_subscriptions.len();
                 if total_subs >= MAX_WS_SUBSCRIPTIONS_PER_CLIENT {
                     warn!(
                         "Client {} reached subscription limit ({} >= {})",
@@ -677,8 +676,7 @@ async fn handle_client_message(
         WebSocketMessage::SubscribeBalance { address } => {
             let mut clients = state.clients.write().await;
             if let Some(client) = clients.get_mut(client_id) {
-                let total_subs =
-                    client.subscriptions.len() + client.balance_subscriptions.len();
+                let total_subs = client.subscriptions.len() + client.balance_subscriptions.len();
                 if total_subs >= MAX_WS_SUBSCRIPTIONS_PER_CLIENT {
                     warn!(
                         "Client {} reached subscription limit ({} >= {})",

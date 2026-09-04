@@ -940,7 +940,7 @@ async fn send_transaction_grpc(
             storage_fee: fb.storage_fee.to_string(),
             gas_fee: fb.gas_fee.to_string(),
             priority_fee: fb.priority_fee.to_string(),
-            congestion_multiplier: fb.congestion_multiplier,
+            congestion_multiplier: fb.congestion_multiplier.to_string(),
             total_fee: fb.total_fee.to_string(),
             gas_used: fb.gas_used as u64,
             gas_price: fb.gas_price.to_string(),
