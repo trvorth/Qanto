@@ -397,10 +397,19 @@ pub async fn graphql_handler(
 
 /// Create GraphQL router
 pub fn create_graphql_router(schema: QantoSchema) -> Router {
+    use axum::http::Method;
+    use tower_http::cors::{Any, CorsLayer};
+
+    let cors = CorsLayer::new()
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers(Any)
+        .allow_origin(Any);
+
     Router::new()
         .route("/graphql", post(graphql_handler))
         .route("/graphql/playground", get(graphql_playground))
         .route_service("/graphql/ws", GraphQLSubscription::new(schema.clone()))
+        .layer(cors)
         .with_state(schema)
 }
 

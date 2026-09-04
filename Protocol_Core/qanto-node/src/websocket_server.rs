@@ -750,8 +750,17 @@ async fn send_message(
 
 /// Create WebSocket router
 pub fn create_websocket_router(state: WebSocketServerState) -> Router {
+    use axum::http::Method;
+    use tower_http::cors::{Any, CorsLayer};
+
+    let cors = CorsLayer::new()
+        .allow_methods([Method::GET, Method::OPTIONS])
+        .allow_headers(Any)
+        .allow_origin(Any);
+
     Router::new()
         .route("/ws", get(websocket_handler))
+        .layer(cors)
         .with_state(state)
 }
 
