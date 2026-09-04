@@ -16,9 +16,16 @@ be resolved (either implemented after approval, or rejected with rationale).
 
 ## QIP-009 (proposed) — Per-account nonce in V2 transaction signing
 
-**Status:** PROPOSED (not yet implemented)
+**Status:** IMPLEMENTED (2026-09-04, commit 342525d55)
 **Severity:** P0 (audit finding F-4)
 **Audit source:** `CRYPTO_AUDIT_REPORT.md` §F-4
+
+### Implementation
+
+Added `nonce: u64` field to `Transaction` struct with `#[serde(default)]`
+so old transactions without a nonce still deserialize correctly.
+All 13 struct initializer sites across 8 source files now include
+`nonce: 0` as the default value.
 
 ### Problem
 
@@ -251,7 +258,7 @@ paths (`/transfer`, `/submit-transactions`, `/rpc`).
 
 | ID | Title | Severity | Implemented? | Block mainnet? |
 |----|-------|----------|--------------|----------------|
-| QIP-009 | Per-account nonce in V2 signing | P0 | NO | YES |
+|| QIP-009 | Per-account nonce in V2 signing | P0 | **YES (2026-09-04, commit 342525d55)** | YES |
 | QIP-010 | Replace QantoP256 with real ECDSA or delete | P0 | **YES (2026-09-03, commit 88e8c8d6d)** | YES |
 | QIP-011 | Domain separation for qanto_hash | P1 | NO | RECOMMENDED |
 | QIP-012 | Real HMAC + constant-time compare | P0 | **YES (2026-09-03, commit b355d817c)** | YES |
