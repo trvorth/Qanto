@@ -217,6 +217,7 @@ impl BridgeMintRequest {
             transaction_kind: crate::transaction::TransactionKind::BridgeClaim,
             chain_id: crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
                 as u32,
+            nonce: 0,
         };
 
         Ok((tx, recipient, amount))

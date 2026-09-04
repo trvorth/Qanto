@@ -4161,6 +4161,7 @@ async fn jsonrpc_handler(
                         chain_id: crate::transaction::GLOBAL_CHAIN_ID
                             .load(std::sync::atomic::Ordering::Relaxed)
                             as u32,
+                        nonce: 0,
                     };
 
                     if let Err(e) = state

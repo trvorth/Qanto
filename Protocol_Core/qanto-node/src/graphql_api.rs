@@ -494,6 +494,7 @@ impl MutationRoot {
             transaction_kind: crate::transaction::TransactionKind::Transfer,
             chain_id: crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
                 as u32,
+            nonce: 0,
         };
 
         // F-5 (RPC audit): verify the transaction before adding to mempool.

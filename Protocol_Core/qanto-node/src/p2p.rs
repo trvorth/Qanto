@@ -417,6 +417,7 @@ pub(crate) fn convert_proto_tx(
         fee_breakdown,
         transaction_kind,
         chain_id: ptx.chain_id,
+        nonce: 0,
     })
 }
 

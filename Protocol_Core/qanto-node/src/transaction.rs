@@ -264,6 +264,8 @@ pub struct Transaction {
     pub transaction_kind: TransactionKind,
     #[serde(default)]
     pub chain_id: u32,
+    #[serde(default)]
+    pub nonce: u64,
 }
 
 /// Calculates the transaction fee based on the new tiered structure.
@@ -541,6 +543,7 @@ impl Transaction {
             fee_breakdown: None,
             transaction_kind: TransactionKind::Transfer,
             chain_id: 1234,
+            nonce: 0,
         }
     }
 
@@ -619,6 +622,7 @@ impl Transaction {
             fee_breakdown: None,
             transaction_kind: TransactionKind::Transfer,
             chain_id: 1234,
+            nonce: 0,
         })
     }
 
@@ -815,6 +819,7 @@ impl Transaction {
             fee_breakdown: None, // Will be calculated by gas fee model
             transaction_kind: TransactionKind::Transfer,
             chain_id: config.chain_id,
+            nonce: 0,
         };
         let mut timestamps_guard = config.tx_timestamps.write().await;
         timestamps_guard.insert(tx.id.clone(), timestamp);
@@ -944,6 +949,7 @@ impl Transaction {
             fee_breakdown: None,
             transaction_kind: TransactionKind::Transfer,
             chain_id: config.chain_id,
+            nonce: 0,
         };
 
         Ok(tx)
@@ -1036,6 +1042,7 @@ impl Transaction {
             fee_breakdown: None,
             transaction_kind: TransactionKind::Coinbase,
             chain_id,
+            nonce: 0,
         };
         Ok(tx)
     }
@@ -1756,6 +1763,7 @@ mod fee_floor_tests {
             transaction_kind: TransactionKind::Transfer,
             chain_id: 1234,
             fee_breakdown: None,
+            nonce: 0,
         }
     }
 
@@ -1914,6 +1922,7 @@ mod tests {
             transaction_kind: TransactionKind::Transfer,
             chain_id: 1234,
             fee_breakdown: None,
+            nonce: 0,
         }
     }
 

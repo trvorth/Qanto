@@ -36,6 +36,7 @@ impl TransactionPool {
                 fee_breakdown: None,
                 transaction_kind: qanto::transaction::TransactionKind::Transfer,
                 chain_id: 1234,
+                nonce: 0,
             };
             tx.metadata
                 .insert("is_legacy".to_string(), "false".to_string());

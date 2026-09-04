@@ -613,6 +613,7 @@ async fn send_transaction_p2p(
             transaction_kind: crate::transaction::TransactionKind::Transfer,
             chain_id: crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
                 as u32,
+            nonce: 0,
         };
 
         let payload = bincode::serialize(&tx)?;
@@ -892,6 +893,7 @@ async fn send_transaction_grpc(
         transaction_kind: crate::transaction::TransactionKind::Transfer,
         chain_id: crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
             as u32,
+        nonce: 0,
     };
 
     // Convert to typed protobuf Transaction

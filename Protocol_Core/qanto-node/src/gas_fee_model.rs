@@ -730,6 +730,7 @@ mod tests {
             fee_breakdown: None,
             transaction_kind: crate::transaction::TransactionKind::Transfer,
             chain_id: 1234,
+            nonce: 0,
         }
     }
 
@@ -786,6 +787,7 @@ mod tests {
             fee_breakdown: None,
             transaction_kind: crate::transaction::TransactionKind::Transfer,
             chain_id: 1234,
+            nonce: 0,
         };
 
         let result = gas_model

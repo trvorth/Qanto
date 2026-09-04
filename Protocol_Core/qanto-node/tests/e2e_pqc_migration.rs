@@ -69,6 +69,7 @@ async fn test_adversarial_migration_epoch_and_governor() {
         fee_breakdown: None,
         transaction_kind: qanto::transaction::TransactionKind::Transfer,
         chain_id: 1234,
+        nonce: 0,
     };
     mock_tx
         .metadata

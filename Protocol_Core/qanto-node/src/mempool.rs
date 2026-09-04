@@ -2267,6 +2267,7 @@ mod mempool_tests {
             transaction_kind: TransactionKind::Transfer,
             chain_id: 1234,
             fee_breakdown: None,
+            nonce: 0,
         }
     }
 
