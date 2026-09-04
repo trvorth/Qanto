@@ -382,13 +382,37 @@ Eliminate remaining f64 usage from consensus-visible fee model and RPC boundary.
 
 ---
 
+## Phase 16 — CONTINUOUS REMEDIATION 4: ATTACK SURFACE HARDENING (2026-09-04)
+
+**Status**: COMPLETE
+
+### Changes
+
+1. **p2p_mesh.rs**: Rate limiter now actually enforced on `RoutingUpdated` events. Peers exceeding 50 TPS (100 burst) get their updates dropped with a warning.
+
+2. **graphql_server.rs**: Added CORS middleware using `tower_http::cors::{Any, CorsLayer}`. Allows GET/POST/OPTIONS with any headers/origin (testnet-appropriate).
+
+3. **websocket_server.rs**: Added CORS middleware using same pattern. Allows GET/OPTIONS.
+
+### Verification
+- `cargo build --workspace`: PASS (0 errors)
+- `cargo test --workspace`: PASS (335 passed, 0 failed)
+- `cargo clippy`: 0 project-code warnings
+
+### Evidence
+- **CONFIRMED**: P2P mesh rate limiter enforced on routing updates.
+- **CONFIRMED**: CORS headers present on GraphQL and WebSocket responses.
+- **COMMITS**: `a5a9ba3fd` (rate limiter), `9b8c1dc0e` (CORS)
+
+---
+
 ## UPDATED SIGN-OFF
 
 **Date**: 2026-09-04
 
 **Toolchain**: nightly-2026-06-28 (rustc 1.98.0-nightly, cargo 1.98.0-nightly)
 
-**Git**: branch `audit/qanto-continuous-remediation`, head `c1dbc0fc0`
+**Git**: branch `audit/qanto-continuous-remediation`, head `9b8c1dc0e`
 
 **Build**: PASS (0 errors)
 **Tests**: PASS (335 passed, 0 failed, 1 ignored)
@@ -406,7 +430,6 @@ Eliminate remaining f64 usage from consensus-visible fee model and RPC boundary.
 | F-009 | OMEGA global state | OPEN — liveness DoS via entropy decay |
 | — | QIP-009 nonce validation | OPEN — field exists, not validated against account state |
 | — | P-256 custom scheme | OPEN — dead code, not consensus-visible |
-| — | P2P rate limiter | OPEN — decorative, not enforced |
 
 ### Verdict
 
