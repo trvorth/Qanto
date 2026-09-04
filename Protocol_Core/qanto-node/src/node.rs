@@ -66,12 +66,12 @@ use crate::wallet::Wallet;
 use crate::websocket_server::{create_websocket_router, WebSocketServerState};
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use axum::http::{
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE},
+    header::{ACCEPT, CONTENT_TYPE},
     Method,
 };
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, Query, State, State as MiddlewareState},
+    extract::{ConnectInfo, Path as AxumPath, Query, State, State as MiddlewareState},
     http::{Request as HttpRequest, StatusCode},
     middleware::{self, Next},
     response::IntoResponse,
@@ -79,7 +79,7 @@ use axum::{
     Json, Router,
 };
 use governor::clock::QuantaClock;
-use governor::state::{InMemoryState, NotKeyed};
+use governor::state::keyed::DefaultKeyedStateStore;
 use governor::{Quota, RateLimiter};
 use libp2p::{identity, PeerId};
 use nonzero_ext::nonzero;
@@ -258,8 +258,9 @@ pub struct Node {
     pub mempool_public: bool,
 }
 
-/// A type alias for the API rate limiter.
-type DirectApiRateLimiter = RateLimiter<NotKeyed, InMemoryState, QuantaClock>;
+/// A type alias for the per-IP API rate limiter (QIP-013).
+/// Keyed by `SocketAddr` so a single attacker cannot starve all clients.
+type DirectApiRateLimiter = RateLimiter<SocketAddr, DefaultKeyedStateStore<SocketAddr>, QuantaClock>;
 
 #[derive(Clone)]
 struct PendingP2PBlock {
@@ -1617,8 +1618,9 @@ impl Node {
             // API Server Task - handles binding failures gracefully
             api_result = async {
                 // Set up a rate limiter for the API to prevent abuse.
+                // QIP-013: Per-IP rate limiter (keyed by SocketAddr).
                 let rate_limiter: Arc<DirectApiRateLimiter> =
-                    Arc::new(RateLimiter::direct(Quota::per_second(nonzero!(50u32))));
+                    Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32))));
 
                 // Define the API routes using Axum router.
                 let api_routes = Router::new()
@@ -1704,7 +1706,13 @@ impl Node {
                 }
 
                 // Start the Axum server.
-                if let Err(e) = axum::serve(listener, app.into_make_service()).await {
+                // QIP-013: into_make_service_with_connect_info provides the
+                // SocketAddr to the rate_limit_layer middleware so per-IP
+                // limiting is enforced (QIP-013).
+                if let Err(e) =
+                    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                        .await
+                {
                     error!("API server failed: {e}");
                     return Err(NodeError::ServerExecution(format!(
                         "API server failed: {e}"
@@ -2022,14 +2030,15 @@ impl Node {
     }
 }
 
-/// Axum middleware to enforce API rate limiting.
+/// Axum middleware to enforce per-IP API rate limiting (QIP-013).
 async fn rate_limit_layer(
     MiddlewareState(limiter): MiddlewareState<Arc<DirectApiRateLimiter>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     req: HttpRequest<Body>,
     next: Next,
 ) -> Result<axum::response::Response, StatusCode> {
-    if limiter.check().is_err() {
-        warn!("API rate limit exceeded for: {:?}", req.uri());
+    if limiter.check_key(&addr).is_err() {
+        warn!("API rate limit exceeded for: {addr} on {}", req.uri());
         Err(StatusCode::TOO_MANY_REQUESTS)
     } else {
         Ok(next.run(req).await)

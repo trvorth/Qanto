@@ -3437,7 +3437,7 @@ impl QantoDAG {
         let serialized_size_u64 = bincode::serialized_size(block).map_err(|error| {
             QantoDAGError::InvalidBlock(format!("Block size encoding failed: {error}"))
         })?;
-        let serialized_size = usize::try_from(serialized_size_u64).map_err(|_| {
+        let _serialized_size = usize::try_from(serialized_size_u64).map_err(|_| {
             QantoDAGError::InvalidBlock("Block size does not fit this platform".to_string())
         })?;
 
@@ -3887,7 +3887,7 @@ impl QantoDAG {
         let serialized_size_u64 = bincode::serialized_size(block).map_err(|error| {
             QantoDAGError::InvalidBlock(format!("Block size encoding failed: {error}"))
         })?;
-        let serialized_size = usize::try_from(serialized_size_u64).map_err(|_| {
+        let _serialized_size = usize::try_from(serialized_size_u64).map_err(|_| {
             QantoDAGError::InvalidBlock("Block size does not fit this platform".to_string())
         })?;
 
