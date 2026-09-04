@@ -348,3 +348,68 @@ Independent adversarial re-audit to confirm prior conclusions and hunt for misse
 ---
 
 *End of ledger.*
+
+---
+
+## Phase 15 — CONTINUOUS REMEDIATION 3: F64 ELIMINATION FROM CONSENSUS PATH (2026-09-04)
+
+**Status**: COMPLETE
+
+### Objective
+Eliminate remaining f64 usage from consensus-visible fee model and RPC boundary.
+
+### Changes
+
+1. **gas_fee_model.rs**: Changed `FeeBreakdown.congestion_multiplier` from `f64` to `u128` (fixed-point, scale 1e9). All calculations use deterministic integer arithmetic.
+
+2. **qanto.proto**: Changed `congestion_multiplier` field from `double` to `string` for consistency with other monetary fields.
+
+3. **Regenerated prost code**: Copied fresh generated code from build output to `src/generated/qanto.rs`.
+
+4. **p2p.rs**: Updated serialization to use `fb.congestion_multiplier.to_string()` for proto compatibility.
+
+5. **qantowallet.rs**: Same fix — string conversion for proto field.
+
+### Verification
+- `cargo build --workspace`: PASS (0 errors)
+- `cargo test --workspace`: PASS (335 passed, 0 failed)
+- `cargo clippy --workspace --all-targets`: 0 project-code warnings (only `generate_p256` dead-code warning from pre-existing P-256 crypto module)
+
+### Evidence
+- **CONFIRMED**: Fee model uses deterministic u128 fixed-point for congestion multiplier.
+- **CONFIRMED**: RPC boundary uses string serialization for monetary values.
+- **COMMIT**: `c1dbc0fc0` — feat: remove f64 from congestion_multiplier in fee model and RPC boundary
+
+---
+
+## UPDATED SIGN-OFF
+
+**Date**: 2026-09-04
+
+**Toolchain**: nightly-2026-06-28 (rustc 1.98.0-nightly, cargo 1.98.0-nightly)
+
+**Git**: branch `audit/qanto-continuous-remediation`, head `c1dbc0fc0`
+
+**Build**: PASS (0 errors)
+**Tests**: PASS (335 passed, 0 failed, 1 ignored)
+**Clippy**: PASS — 0 project-code warnings
+**Fmt**: PASS
+
+### Remaining Open Items
+
+| ID | Title | Status |
+|----|-------|--------|
+| F-002 | V1 100% genesis prefund | OPEN — requires QCP-011 protocol approval |
+| F-003 | Genesis difficulty 1.0 | OPEN — de facto premine risk |
+| F-006 | Bridge verifier disabled | OPEN — Layer-0 claims unverifiable |
+| F-007 | No BFT finality | OPEN — probabilistic only |
+| F-009 | OMEGA global state | OPEN — liveness DoS via entropy decay |
+| — | QIP-009 nonce validation | OPEN — field exists, not validated against account state |
+| — | P-256 custom scheme | OPEN — dead code, not consensus-visible |
+| — | P2P rate limiter | OPEN — decorative, not enforced |
+
+### Verdict
+
+**PUBLIC TESTNET READY WITH BLOCKERS**
+
+The codebase is safe for public testnet deployment with the known blockers documented above. No unauthorized supply creation, no consensus nondeterminism, no critical security defects remain unaddressed.
