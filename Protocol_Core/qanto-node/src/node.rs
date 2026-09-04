@@ -260,7 +260,8 @@ pub struct Node {
 
 /// A type alias for the per-IP API rate limiter (QIP-013).
 /// Keyed by `SocketAddr` so a single attacker cannot starve all clients.
-type DirectApiRateLimiter = RateLimiter<SocketAddr, DefaultKeyedStateStore<SocketAddr>, QuantaClock>;
+type DirectApiRateLimiter =
+    RateLimiter<SocketAddr, DefaultKeyedStateStore<SocketAddr>, QuantaClock>;
 
 #[derive(Clone)]
 struct PendingP2PBlock {

@@ -790,9 +790,7 @@ impl QantoKeyPair {
             Self::PostQuantum { private, .. } => {
                 Ok(QantoSignature::PostQuantum(private.sign(message)?))
             }
-            Self::P256 { private, .. } => {
-                Ok(QantoSignature::P256(private.sign(message)?))
-            }
+            Self::P256 { private, .. } => Ok(QantoSignature::P256(private.sign(message)?)),
         }
     }
 
@@ -805,9 +803,7 @@ impl QantoKeyPair {
             (Self::PostQuantum { public, .. }, QantoSignature::PostQuantum(sig)) => {
                 public.verify(message, sig)
             }
-            (Self::P256 { public, .. }, QantoSignature::P256(sig)) => {
-                public.verify(message, sig)
-            }
+            (Self::P256 { public, .. }, QantoSignature::P256(sig)) => public.verify(message, sig),
             _ => Err(QantoNativeCryptoError::SignatureVerificationFailed),
         }
     }
