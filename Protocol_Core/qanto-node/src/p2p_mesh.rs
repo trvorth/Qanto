@@ -30,6 +30,12 @@ struct MeshBehaviour {
     kademlia: KadBehaviour<MemoryStore>,
 }
 
+/// Maximum messages per second allowed from a single peer.
+const MESH_RATE_LIMIT_PER_SECOND: u32 = 50;
+
+/// Maximum burst of messages allowed before rate limiter engages.
+const MESH_RATE_LIMIT_BURST: u32 = 100;
+
 pub async fn initialize_p2p_mesh() -> Result<(), Box<dyn Error>> {
     let local_key = identity::Keypair::generate_ed25519();
     let local_peer_id = PeerId::from(local_key.public());
@@ -62,12 +68,12 @@ pub async fn initialize_p2p_mesh() -> Result<(), Box<dyn Error>> {
     }
 
     tokio::spawn(async move {
-        // High-performance keyed rate limiter (50 TPS per peer) using the governor crate.
-        // This provides the most optimized TokenBucket implementation without reinventing the wheel.
-        let rate_limiter = Arc::new(RateLimiter::keyed(Quota::per_second(
-            NonZeroU32::new(50).unwrap(),
-        )));
-        let _ = rate_limiter.check_key(&local_peer_id); // Type inference hint
+        // High-performance keyed rate limiter (50 TPS per peer, 100 burst).
+        let rate_limiter = Arc::new(RateLimiter::keyed(
+            Quota::per_second(
+                NonZeroU32::new(MESH_RATE_LIMIT_PER_SECOND).unwrap(),
+            ).allow_burst(NonZeroU32::new(MESH_RATE_LIMIT_BURST).unwrap()),
+        ));
         loop {
             match swarm.select_next_some().await {
                 SwarmEvent::NewListenAddr { address, .. } => {
@@ -81,13 +87,19 @@ pub async fn initialize_p2p_mesh() -> Result<(), Box<dyn Error>> {
                             }
                         }
                         KadEvent::RoutingUpdated { peer, .. } => {
+                            // Enforce rate limit per peer on routing updates.
+                            if rate_limiter.check_key(&peer).is_err() {
+                                eprintln!(
+                                    "🌐 P2P Mesh: rate limit exceeded by peer {}, dropping update",
+                                    peer
+                                );
+                                continue;
+                            }
                             println!("🌐 P2P Mesh routing updated: {}", peer);
                         }
                         _ => {}
                     },
                 },
-                // Rate limiting check can be applied in message handling events:
-                // if rate_limiter.check_key(&peer_id).is_ok() { /* process */ }
                 _ => {}
             }
         }
