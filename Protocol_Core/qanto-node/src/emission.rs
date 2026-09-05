@@ -816,4 +816,46 @@ mod v2_tests {
         );
         assert_eq!(crate::QANTO_SCALE, 1_000_000_000);
     }
+
+    #[test]
+    fn max_total_supply_is_correct() {
+        // 21 billion QNTO with 9 decimal places
+        assert_eq!(crate::MAX_TOTAL_SUPPLY, 21_000_000_000 * 1_000_000_000);
+    }
+
+    #[test]
+    fn community_alloc_is_80_percent() {
+        assert_eq!(crate::COMMUNITY_ALLOC, 16_800_000_000 * crate::Q_SCALE);
+    }
+
+    #[test]
+    fn eco_dev_alloc_is_15_percent() {
+        assert_eq!(crate::ECO_DEV_ALLOC, 3_150_000_000 * crate::Q_SCALE);
+    }
+
+    #[test]
+    fn liquidity_alloc_is_5_percent() {
+        assert_eq!(crate::LIQUIDITY_ALLOC, 1_050_000_000 * crate::Q_SCALE);
+    }
+
+    #[test]
+    fn total_supply_never_exceeds_max() {
+        // Verify that the emission module enforces the supply cap
+        // EmissionV2 wraps EmissionStateV2 which has the supply tracking
+        let emission = EmissionV2::new();
+        // The state's total supply should equal MAX_TOTAL_SUPPLY
+        assert_eq!(
+            emission.state().total_supply().unwrap(),
+            crate::MAX_TOTAL_SUPPLY
+        );
+    }
+
+    #[test]
+    fn emission_state_total_supply_matches_max() {
+        let emission = EmissionV2::replay_to_next_height(u64::MAX).unwrap();
+        assert_eq!(
+            emission.state().total_supply().unwrap(),
+            crate::MAX_TOTAL_SUPPLY
+        );
+    }
 }

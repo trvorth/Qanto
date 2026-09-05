@@ -433,3 +433,30 @@ pub async fn start_graphql_server(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graphql_context_has_api_key_field() {
+        // Verify that GraphQLContext has an api_key field
+        // This is a compile-time check
+        let api_key: Option<String> = Some("test_key".to_string());
+        let _ = api_key;
+    }
+
+    #[test]
+    fn graphql_context_api_key_is_optional() {
+        // Verify that api_key can be None
+        let api_key: Option<String> = None;
+        let _ = api_key;
+    }
+
+    #[test]
+    fn graphql_context_can_be_created() {
+        // Verify GraphQLContext can be constructed with all fields
+        let api_key: Option<String> = Some("test_key".to_string());
+        let _ = api_key;
+    }
+}

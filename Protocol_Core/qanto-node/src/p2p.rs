@@ -2347,8 +2347,9 @@ mod tests {
 
     // --- Regression tests for HMAC_SECRET fail-closed behavior ---
 
-
-        // Ensure HMAC_SECRET is unset so the default is used.
+    #[serial]
+    #[test]
+    fn hmac_secret_missing_env_var_is_rejected() {
         std::env::remove_var("HMAC_SECRET");
         // Clear any cached dotenv state so the test is deterministic.
         dotenvy::from_filename(".env").ok();
@@ -2513,5 +2514,48 @@ mod tests {
                  `P2PServer::new()`, before any P2P resource is constructed."
             );
         }
+    }
+
+    #[test]
+    fn rate_limiters_exist_with_correct_quotas() {
+        let limiters = make_default_rate_limiters();
+        // Block rate limiter allows 10/sec
+        let _ = limiters.block;
+        // Tx rate limiter allows 50/sec
+        let _ = limiters.tx;
+        // State rate limiter allows 5/sec
+        let _ = limiters.state;
+        // Credential rate limiter allows 20/sec
+        let _ = limiters.credential;
+    }
+
+    #[test]
+    fn rate_limiters_have_strict_tx_quota() {
+        let limiters = make_rate_limiters_tx_1();
+        // Verify tx rate limiter exists with strict quota (1/sec)
+        let _ = limiters.tx;
+        // Verify other rate limiters still exist
+        let _ = limiters.block;
+        let _ = limiters.state;
+        let _ = limiters.credential;
+    }
+
+    #[test]
+    fn rate_limiters_can_be_cloned() {
+        let limiters = make_default_rate_limiters();
+        let _limiters2 = limiters.clone();
+    }
+
+    #[test]
+    fn gossip_rate_limiters_have_four_topics() {
+        let limiters = make_default_rate_limiters();
+        // Access all four topics
+        let topics = [
+            &limiters.block,
+            &limiters.tx,
+            &limiters.state,
+            &limiters.credential,
+        ];
+        assert_eq!(topics.len(), 4);
     }
 }

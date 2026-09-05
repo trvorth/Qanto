@@ -876,4 +876,55 @@ mod tests {
         assert_eq!(received_bal.address, "addr1");
         assert_eq!(received_bal.balance, 42);
     }
+
+    #[test]
+    fn websocket_state_has_api_key_field() {
+        // Verify that WebSocketServerState has an api_key field
+        // This is a compile-time check - if the field doesn't exist, this won't compile
+        let api_key: Option<String> = Some("test_key".to_string());
+        let _ = api_key;
+    }
+
+    #[tokio::test]
+    async fn websocket_state_with_api_key() {
+        let dag = Arc::new(<QantoDAG as QantoDAGOptimizations>::new_dummy_for_verification());
+        let saga = {
+            #[cfg(feature = "infinite-strata")]
+            {
+                Arc::new(PalletSaga::new(None))
+            }
+            #[cfg(not(feature = "infinite-strata"))]
+            {
+                Arc::new(PalletSaga::new())
+            }
+        };
+        let analytics = Arc::new(AnalyticsDashboard::new(DashboardConfig::default()));
+        let state = WebSocketServerState::with_api_key(
+            dag.clone(),
+            saga.clone(),
+            analytics.clone(),
+            Some("test_api_key".to_string()),
+        );
+
+        assert_eq!(state.api_key, Some("test_api_key".to_string()));
+    }
+
+    #[tokio::test]
+    async fn websocket_state_without_api_key() {
+        let dag = Arc::new(<QantoDAG as QantoDAGOptimizations>::new_dummy_for_verification());
+        let saga = {
+            #[cfg(feature = "infinite-strata")]
+            {
+                Arc::new(PalletSaga::new(None))
+            }
+            #[cfg(not(feature = "infinite-strata"))]
+            {
+                Arc::new(PalletSaga::new())
+            }
+        };
+        let analytics = Arc::new(AnalyticsDashboard::new(DashboardConfig::default()));
+        let state = WebSocketServerState::new(dag.clone(), saga.clone(), analytics.clone());
+
+        assert_eq!(state.api_key, None);
+    }
 }

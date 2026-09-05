@@ -857,4 +857,64 @@ mod tests {
         assert!(estimates.contains_key("contract_call"));
         assert!(estimates.contains_key("contract_deployment"));
     }
+
+    #[test]
+    fn congestion_multiplier_is_u128() {
+        // Verify that the congestion multiplier field is u128
+        let breakdown = FeeBreakdown {
+            base_fee: 1000,
+            complexity_fee: 0,
+            storage_fee: 0,
+            gas_fee: 21000,
+            priority_fee: 0,
+            congestion_multiplier: 1_000_000_000, // 1.0 in fixed-point
+            total_fee: 22000,
+            gas_used: 21000,
+            gas_price: 100,
+        };
+        let _: u128 = breakdown.congestion_multiplier;
+        assert_eq!(breakdown.congestion_multiplier, 1_000_000_000);
+    }
+
+    #[test]
+    fn congestion_multiplier_floor_is_valid() {
+        let gas_model = GasFeeModel::new();
+        gas_model.congestion_metrics.update_tps(0); // 0% of target
+        let multiplier = gas_model.calculate_congestion_multiplier_fixed();
+        assert!(multiplier >= CONGESTION_MULT_FLOOR);
+        assert!(multiplier <= CONGESTION_MULT_CEILING);
+    }
+
+    #[test]
+    fn congestion_multiplier_ceiling_is_respected() {
+        let gas_model = GasFeeModel::new();
+        // Set extremely high TPS to test ceiling
+        gas_model.congestion_metrics.update_tps(u64::MAX);
+        let multiplier = gas_model.calculate_congestion_multiplier_fixed();
+        assert!(multiplier <= CONGESTION_MULT_CEILING);
+    }
+
+    #[test]
+    fn fee_breakdown_all_fields_are_u128() {
+        // Compile-time check that all fee breakdown fields are u128
+        let breakdown = FeeBreakdown {
+            base_fee: 1000,
+            complexity_fee: 500,
+            storage_fee: 200,
+            gas_fee: 21000,
+            priority_fee: 100,
+            congestion_multiplier: 1_000_000_000,
+            total_fee: 23000,
+            gas_used: 21000,
+            gas_price: 100,
+        };
+        let _: u128 = breakdown.base_fee;
+        let _: u128 = breakdown.complexity_fee;
+        let _: u128 = breakdown.storage_fee;
+        let _: u128 = breakdown.gas_fee;
+        let _: u128 = breakdown.priority_fee;
+        let _: u128 = breakdown.total_fee;
+        let _: u128 = breakdown.gas_used;
+        let _: u128 = breakdown.gas_price;
+    }
 }
