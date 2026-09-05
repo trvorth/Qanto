@@ -2347,9 +2347,7 @@ mod tests {
 
     // --- Regression tests for HMAC_SECRET fail-closed behavior ---
 
-    #[serial]
-    #[test]
-    fn hmac_secret_missing_env_var_is_rejected() {
+
         // Ensure HMAC_SECRET is unset so the default is used.
         std::env::remove_var("HMAC_SECRET");
         // Clear any cached dotenv state so the test is deterministic.

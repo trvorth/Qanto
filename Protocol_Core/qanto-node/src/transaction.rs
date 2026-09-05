@@ -2376,3 +2376,104 @@ mod nonce_tests {
         assert!(!result.is_empty());
     }
 }
+
+#[cfg(test)]
+mod bridge_kind_tests {
+    use super::*;
+
+    #[test]
+    fn bridge_lock_kind_exists() {
+        let tx = Transaction {
+            id: "a".repeat(64),
+            sender: "b".repeat(64),
+            receiver: "c".repeat(64),
+            amount: 100,
+            fee: 1000,
+            gas_limit: 50_000,
+            gas_used: 0,
+            gas_price: 1,
+            priority_fee: 0,
+            inputs: vec![],
+            outputs: vec![],
+            timestamp: 1,
+            metadata: HashMap::new(),
+            signature: Default::default(),
+            transaction_kind: TransactionKind::BridgeLock,
+            chain_id: 1234,
+            fee_breakdown: None,
+            nonce: 0,
+        };
+        assert_eq!(tx.transaction_kind, TransactionKind::BridgeLock);
+    }
+
+    #[test]
+    fn bridge_observe_kind_exists() {
+        let tx = Transaction {
+            id: "a".repeat(64),
+            sender: "b".repeat(64),
+            receiver: "c".repeat(64),
+            amount: 100,
+            fee: 1000,
+            gas_limit: 50_000,
+            gas_used: 0,
+            gas_price: 1,
+            priority_fee: 0,
+            inputs: vec![],
+            outputs: vec![],
+            timestamp: 1,
+            metadata: HashMap::new(),
+            signature: Default::default(),
+            transaction_kind: TransactionKind::BridgeObserve,
+            chain_id: 1234,
+            fee_breakdown: None,
+            nonce: 0,
+        };
+        assert_eq!(tx.transaction_kind, TransactionKind::BridgeObserve);
+    }
+
+    #[test]
+    fn bridge_claim_kind_exists() {
+        let tx = Transaction {
+            id: "a".repeat(64),
+            sender: "b".repeat(64),
+            receiver: "c".repeat(64),
+            amount: 100,
+            fee: 1000,
+            gas_limit: 50_000,
+            gas_used: 0,
+            gas_price: 1,
+            priority_fee: 0,
+            inputs: vec![],
+            outputs: vec![],
+            timestamp: 1,
+            metadata: HashMap::new(),
+            signature: Default::default(),
+            transaction_kind: TransactionKind::BridgeClaim,
+            chain_id: 1234,
+            fee_breakdown: None,
+            nonce: 0,
+        };
+        assert_eq!(tx.transaction_kind, TransactionKind::BridgeClaim);
+    }
+
+    #[test]
+    fn bridge_kinds_are_distinct() {
+        assert_ne!(TransactionKind::BridgeLock, TransactionKind::BridgeObserve);
+        assert_ne!(TransactionKind::BridgeLock, TransactionKind::BridgeClaim);
+        assert_ne!(TransactionKind::BridgeObserve, TransactionKind::BridgeClaim);
+    }
+
+    #[test]
+    fn bridge_kinds_serialize_deserialize() {
+        let kinds = vec![
+            TransactionKind::BridgeLock,
+            TransactionKind::BridgeObserve,
+            TransactionKind::BridgeClaim,
+        ];
+        for kind in kinds {
+            let json = serde_json::to_string(&kind).expect("serialize");
+            let deserialized: TransactionKind = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(deserialized, kind);
+        }
+    }
+}

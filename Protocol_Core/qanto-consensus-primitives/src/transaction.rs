@@ -361,4 +361,77 @@ mod tests {
             Err(TransactionError::InvalidSignature)
         ));
     }
+
+    // --- QIP-009 nonce serialization/deserialization tests ---
+
+    #[test]
+    fn test_nonce_serialization_round_trip() {
+        let mut tx = Transaction::new();
+        tx.version = 1;
+        tx.nonce = 0xDEADBEEFCAFEBABE;
+        tx.gas_price = 20_000_000_000;
+        tx.gas_limit = 100_000;
+        tx.to[0] = 0xab;
+        tx.value = 1_000_000_000_000_000_000;
+        tx.data = vec![];
+        tx.signature = vec![0xab; 65];
+        tx.is_coinbase = false;
+
+        // Serialize via canonical record
+        let record = tx.to_canonical_record(TEST_CHAIN_ID, TEST_SCHEMA).expect("serialize should succeed");
+        let bytes = record.finish();
+
+        // Deserialize
+        let decoded = DecodedRecord::decode(&bytes).expect("decode should succeed");
+        
+        // Extract nonce from field 2 (u64 stored as 8 bytes big-endian)
+        let nonce_field = decoded.fields().iter().find(|f| f.id == 2).expect("nonce field should exist");
+        assert_eq!(nonce_field.value.len(), 8, "u64 nonce should be 8 bytes");
+        let nonce_bytes: [u8; 8] = nonce_field.value.try_into().expect("nonce should be 8 bytes");
+        assert_eq!(u64::from_be_bytes(nonce_bytes), 0xDEADBEEFCAFEBABE);
+    }
+
+    #[test]
+    fn test_nonce_zero_is_serialized() {
+        let mut tx = Transaction::new();
+        tx.version = 1;
+        tx.nonce = 0;
+        tx.gas_price = 20_000_000_000;
+        tx.gas_limit = 100_000;
+        tx.to[0] = 0xab;
+        tx.value = 1_000_000_000_000_000_000;
+        tx.signature = vec![0xab; 65];
+        tx.is_coinbase = false;
+
+        let record = tx.to_canonical_record(TEST_CHAIN_ID, TEST_SCHEMA).expect("serialize should succeed");
+        let bytes = record.finish();
+
+        let decoded = DecodedRecord::decode(&bytes).expect("decode should succeed");
+        let nonce_field = decoded.fields().iter().find(|f| f.id == 2).expect("nonce field should exist");
+        assert_eq!(nonce_field.value.len(), 8);
+        let nonce_bytes: [u8; 8] = nonce_field.value.try_into().expect("nonce should be 8 bytes");
+        assert_eq!(u64::from_be_bytes(nonce_bytes), 0);
+    }
+
+    #[test]
+    fn test_nonce_max_value_serialization() {
+        let mut tx = Transaction::new();
+        tx.version = 1;
+        tx.nonce = u64::MAX;
+        tx.gas_price = 20_000_000_000;
+        tx.gas_limit = 100_000;
+        tx.to[0] = 0xab;
+        tx.value = 1_000_000_000_000_000_000;
+        tx.signature = vec![0xab; 65];
+        tx.is_coinbase = false;
+
+        let record = tx.to_canonical_record(TEST_CHAIN_ID, TEST_SCHEMA).expect("serialize should succeed");
+        let bytes = record.finish();
+
+        let decoded = DecodedRecord::decode(&bytes).expect("decode should succeed");
+        let nonce_field = decoded.fields().iter().find(|f| f.id == 2).expect("nonce field should exist");
+        assert_eq!(nonce_field.value.len(), 8);
+        let nonce_bytes: [u8; 8] = nonce_field.value.try_into().expect("nonce should be 8 bytes");
+        assert_eq!(u64::from_be_bytes(nonce_bytes), u64::MAX);
+    }
 }
