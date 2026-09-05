@@ -88,6 +88,7 @@ pub use my_blockchain::qanhash;
 
 pub mod qantowallet;
 pub mod qds;
+pub mod signature_verification;
 pub mod treasury;
 
 #[cfg(test)]

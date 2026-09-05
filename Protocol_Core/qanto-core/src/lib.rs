@@ -53,6 +53,10 @@ pub use qanto_compat::QantoNativeCrypto;
 pub use qanto_native_crypto::QantoNativeCryptoError as QantoCompatError;
 pub use qanto_native_crypto::{
     QantoNativeCrypto as NativeCrypto, QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature,
+    QantoKEMKeyPair, QantoKEMPublicKey, QantoKEMPrivateKey, QantoKEMCiphertext, QantoKEMSharedSecret,
+    generate_kem_keypair, kem_encapsulate, kem_decapsulate,
+    ML_KEM_768_PUBLIC_KEY_LENGTH, ML_KEM_768_PRIVATE_KEY_LENGTH,
+    ML_KEM_768_CIPHERTEXT_LENGTH, ML_KEM_768_SHARED_SECRET_LENGTH,
 };
 pub use qanto_net::{NetworkMessage, PeerId, QantoBlock, QantoNetError, QantoNetServer};
 pub use qanto_p2p::{NetworkConfig, QantoP2P};
