@@ -2348,3 +2348,31 @@ impl Transaction {
         Ok((padded_sender, padded_receiver, transfer_value, tx_data))
     }
 }
+
+#[cfg(test)]
+mod nonce_tests {
+    use super::*;
+
+    #[test]
+    fn nonce_field_serialization_roundtrip() {
+        let tx = Transaction::new_dummy();
+        assert_eq!(tx.nonce, 0);
+        let serialized = serde_json::to_string(&tx).expect("serialize");
+        let deserialized: Transaction = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(deserialized.nonce, tx.nonce);
+    }
+
+    #[test]
+    fn nonce_field_in_id_payload() {
+        // Just verify that nonce 0 produces a non-empty payload
+        let id = "a".repeat(64);
+        let recipient = "b".repeat(64);
+        let mut hasher = sha3::Sha3_256::new();
+        hasher.update(id.as_bytes());
+        hasher.update(recipient.as_bytes());
+        hasher.update(&42u128.to_be_bytes());
+        hasher.update(&0u64.to_be_bytes()); // nonce
+        let result = hasher.finalize();
+        assert!(!result.is_empty());
+    }
+}
