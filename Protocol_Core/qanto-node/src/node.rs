@@ -1599,6 +1599,7 @@ impl Node {
             }),
             block_sender,
             transaction_sender,
+            api_key: None,
         };
 
         // --- Main Event Loop with Concurrent Task Management ---

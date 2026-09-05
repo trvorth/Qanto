@@ -207,6 +207,8 @@ pub struct GraphQLContext {
     pub node: Arc<Node>,
     pub block_sender: broadcast::Sender<QantoBlock>,
     pub transaction_sender: broadcast::Sender<Transaction>,
+    /// Optional API key for authentication. If None, auth is disabled.
+    pub api_key: Option<String>,
 }
 
 use crate::graphql_api::{MutationRoot, QueryRoot};
