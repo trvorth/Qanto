@@ -44,10 +44,12 @@ pub const MIN_DIFFICULTY: u128 = QANTO_SCALE;
 pub const MAX_DIFFICULTY: u128 = QANTO_SCALE * 1_000_000;
 
 /// Genesis difficulty calibrated for public testnet development.
-/// At 1e9 hashes/sec, produces ~1 block/second.
+/// At 1e12 hashes/sec, produces ~1 block/second on modern hardware.
 /// For production mainnet, recalibrate to match expected launch hashrate
 /// (e.g., 6e15 for 100 MH/s targeting 60s block time).
-pub const GENESIS_DIFFICULTY: u128 = QANTO_SCALE; // 1e9 — practical for testnet dev
+/// This value is high enough to prevent trivial CPU mining (de facto premine)
+/// while remaining practical for testnet development.
+pub const GENESIS_DIFFICULTY: u128 = QANTO_SCALE * 1000; // 1e12 — testnet, anti-premine
 
 /// Slow-start interval: first N blocks use reduced difficulty for fair launch
 pub const SLOW_START_INTERVAL: u64 = 100;
