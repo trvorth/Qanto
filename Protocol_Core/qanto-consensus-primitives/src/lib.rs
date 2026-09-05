@@ -50,3 +50,6 @@ pub use identity_v2::{account_id_v2, identities_equal_constant_time, validator_i
 pub use state_root_v2::state_root_v2;
 #[cfg(test)]
 pub use transaction_v2::sign_transaction_body_v2;
+
+#[cfg(test)]
+mod proptest;

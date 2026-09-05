@@ -45,7 +45,7 @@ Qanto is an experimental Layer-0 codebase. The current canonical block path chec
 - **Post-Quantum direction** — ML-DSA signing is implemented, but sender/validator identity binding, PQ transport, migration, and independent side-channel review remain launch gates.
 - **DAG research** — Multi-parent storage and deterministic tie-breaking exist; branch-scoped state, reorganization, and finality are incomplete.
 - **Adaptive-control research** — SAGA contains heuristic and neural components; active consensus use is not safe.
-- **Sealed allocation constants** — The 21B constants and 9-decimal scale are compile-time checked; live issuance/cap enforcement is not yet correct.
+- **Sealed allocation constants** — The 21B constants and 9-decimal scale are compile-time checked; live issuance/cap enforcement is not correct.
 
 **Author**: trvorth (trvorth@qanto.org)
 

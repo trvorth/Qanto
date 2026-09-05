@@ -177,6 +177,10 @@ primitive-types = "0.12"
 name = "mining_bench"
 path = "benches/mining_bench.rs"
 
+[[bench]]
+name = "signature_bench"
+path = "benches/signature_bench.rs"
+
 [features]
 analyzer = [] # Dummy feature for rust-analyzer compatibility
 real-zk-verifier = []
