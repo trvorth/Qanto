@@ -16,10 +16,13 @@ use std::time::Duration;
 use qanto::post_quantum_crypto::{generate_pq_keypair, pq_verify};
 use qanto::signature_verification::verify_signatures_batch;
 use qanto::transaction::Transaction;
-use qanto::types::QuantumResistantSignature;
 use qanto_core::qanto_native_crypto::{
-    QantoKEMKeyPair, QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature,
+    QantoKEMKeyPair, QantoPQPublicKey, QantoPQSignature,
 };
+
+// Use OsRng for seeding to avoid from_entropy (which requires getrandom feature on rand_core)
+use rand::rngs::OsRng;
+use rand::SeedableRng;
 
 // ─────────────────────────────────────────────────────────────────────
 // ML-DSA-65 Signature Verification Benchmarks
@@ -28,8 +31,7 @@ use qanto_core::qanto_native_crypto::{
 /// Generate a signed message for benchmarking signature verification.
 /// Returns (public_key, message, signature).
 fn generate_signed_message(seed_byte: u8) -> (QantoPQPublicKey, Vec<u8>, QantoPQSignature) {
-    let (pk, sk) =
-        generate_pq_keypair(Some([seed_byte; 32])).expect("keypair generation failed");
+    let (pk, sk) = generate_pq_keypair(Some([seed_byte; 32])).expect("keypair generation failed");
     let message = format!("benchmark message for seed {}", seed_byte).into_bytes();
     let sig = sk.sign(&message).expect("signing failed");
     (pk, message, sig)
@@ -124,8 +126,8 @@ fn generate_signed_transactions(count: usize) -> Vec<Transaction> {
         let seed = (i % 256) as u8;
         let (_pk, sk) = generate_pq_keypair(Some([seed.wrapping_add(1); 32]))
             .expect("keypair generation failed");
-        let tx =
-            Transaction::new_dummy_signed(&sk, &sk.public_key()).expect("signed tx creation failed");
+        let tx = Transaction::new_dummy_signed(&sk, &sk.public_key())
+            .expect("signed tx creation failed");
         txs.push(tx);
     }
     txs
@@ -197,9 +199,8 @@ fn bench_mlkem768_keygen(c: &mut Criterion) {
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("generate_keypair", |b| {
-        use rand::SeedableRng;
         b.iter(|| {
-            let mut rng = rand::rngs::StdRng::from_entropy();
+            let mut rng = rand::rngs::StdRng::from_rng(OsRng).expect("rng seeding");
             let keypair = QantoKEMKeyPair::generate(&mut rng);
             black_box(keypair);
         });
@@ -215,13 +216,12 @@ fn bench_mlkem768_encapsulate(c: &mut Criterion) {
     group.sample_size(200);
     group.throughput(Throughput::Elements(1));
 
-    use rand::SeedableRng;
-    let mut rng = rand::rngs::StdRng::from_entropy();
+    let mut rng = rand::rngs::StdRng::from_rng(OsRng).expect("rng seeding");
     let keypair = QantoKEMKeyPair::generate(&mut rng);
 
     group.bench_function("encapsulate", |b| {
         b.iter(|| {
-            let mut rng = rand::rngs::StdRng::from_entropy();
+            let mut rng = rand::rngs::StdRng::from_rng(OsRng).expect("rng seeding");
             let (ct, ss) = keypair.encapsulate(&mut rng).expect("encapsulation failed");
             black_box((ct, ss));
         });
@@ -237,8 +237,7 @@ fn bench_mlkem768_decapsulate(c: &mut Criterion) {
     group.sample_size(200);
     group.throughput(Throughput::Elements(1));
 
-    use rand::SeedableRng;
-    let mut rng = rand::rngs::StdRng::from_entropy();
+    let mut rng = rand::rngs::StdRng::from_rng(OsRng).expect("rng seeding");
     let keypair = QantoKEMKeyPair::generate(&mut rng);
     let (ct, _expected_ss) = keypair.encapsulate(&mut rng).expect("encapsulation failed");
 
@@ -260,9 +259,9 @@ fn bench_mlkem768_full_cycle(c: &mut Criterion) {
 
     group.bench_function("keygen_encaps_decaps", |b| {
         b.iter(|| {
-            let mut rng = rand::rngs::StdRng::from_entropy();
+            let mut rng = rand::rngs::StdRng::from_rng(OsRng).expect("rng seeding");
             let keypair = QantoKEMKeyPair::generate(&mut rng);
-            let mut rng2 = rand::rngs::StdRng::from_entropy();
+            let mut rng2 = rand::rngs::StdRng::from_rng(OsRng).expect("rng seeding");
             let (ct, _ss1) = keypair.encapsulate(&mut rng2).expect("encaps");
             let ss2 = keypair.decapsulate(&ct).expect("decaps");
             black_box(ss2);
@@ -283,17 +282,12 @@ fn bench_transaction_validation(c: &mut Criterion) {
     group.sample_size(200);
 
     // Generate a single valid transaction
-    let (_pk, sk) = generate_pq_keypair(Some([55u8; 32])).expect("keypair");
-    let tx =
-        Transaction::new_dummy_signed(&sk, &sk.public_key()).expect("signed tx creation failed");
-    let _public_key = sk.public_key();
+    let tx = generate_signed_transactions(1).pop().expect("tx creation failed");
 
     group.bench_function("verify_single_tx_signature", |b| {
         b.iter(|| {
-            let message = Transaction::serialize_for_signing(&tx.signing_payload_for_transaction())
-                .expect("serialize");
-            let result = QuantumResistantSignature::verify(&tx.signature, &message);
-            black_box(result);
+            let results = verify_signatures_batch(&[tx.clone()]);
+            black_box(results);
         });
     });
 
@@ -339,8 +333,25 @@ fn bench_mixed_batch_verification(c: &mut Criterion) {
     group.bench_function("mixed_valid_invalid_100", |b| {
         b.iter(|| {
             let results = verify_signatures_batch(&txs);
-            let valid_count = results.iter().filter(|&&r| r).count();
+            let valid_count = results.iter().filter(|&r| *r).count();
             black_box(valid_count);
+        });
+    });
+
+    group.finish();
+}
+
+/// Benchmark: Transaction batch processing with pre-generated data
+fn bench_tx_creation_and_validation(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tx_creation_validation");
+    group.measurement_time(Duration::from_secs(20));
+    group.sample_size(20);
+
+    group.bench_function("create_and_validate_100", |b| {
+        b.iter(|| {
+            let txs = generate_signed_transactions(100);
+            let results = verify_signatures_batch(&txs);
+            black_box(results);
         });
     });
 
@@ -365,5 +376,6 @@ criterion_group!(
     bench_transaction_validation,
     bench_transaction_validation_throughput,
     bench_mixed_batch_verification,
+    bench_tx_creation_and_validation,
 );
 criterion_main!(signature_benches);
