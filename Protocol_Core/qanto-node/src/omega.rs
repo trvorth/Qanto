@@ -106,9 +106,88 @@ const ENTROPY_LUT: [u128; 33] = [
 // Global Threat Level: Atomically accessible indicator of network-wide perceived threat.
 static GLOBAL_THREAT_LEVEL: AtomicU64 = AtomicU64::new(0);
 
-// The core state of the ΩMEGA protocol for a single node instance.
-pub static OMEGA_STATE: Lazy<Arc<Mutex<OmegaState>>> =
-    Lazy::new(|| Arc::new(Mutex::new(OmegaState::new())));
+/// Instance-based handle for ΩMEGA state.
+/// Wraps `Arc<Mutex<OmegaState>>` so state can be passed around rather than
+/// relying on a global static. This eliminates the liveness DoS vector where
+/// a single global lock could be held indefinitely by a panicked task.
+pub struct OmegaHandle {
+    state: Arc<Mutex<OmegaState>>,
+}
+
+impl OmegaHandle {
+    /// Creates a new `OmegaHandle` with fresh state.
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(OmegaState::new())),
+        }
+    }
+
+    /// Creates a new `OmegaHandle` from an existing `Arc<Mutex<OmegaState>>`.
+    pub fn from_arc(state: Arc<Mutex<OmegaState>>) -> Self {
+        Self { state }
+    }
+
+    /// Reflects on an action, returning true if accepted, false if rejected.
+    /// This is the instance-based equivalent of the global `reflect_on_action`.
+    pub async fn reflect(&self, action_hash: H256) -> bool {
+        // Environment-controlled bypass for local testing or controlled deployments.
+        if std::env::var("QANTO_OMEGA_DISABLE")
+            .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "True"))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+
+        let state = self.state.clone();
+        let result = match tokio::time::timeout(REFLECTION_TIMEOUT, state.lock()).await {
+            Ok(mut locked_state) => locked_state.reflect(action_hash),
+            Err(_) => {
+                warn!("ΩMEGA lock timed out during reflection. Defaulting to unstable (reject).");
+                false
+            }
+        };
+        result
+    }
+
+    /// Returns the current global threat level.
+    /// The threat level is tracked atomically at the global level (not per-handle)
+    /// because it represents a network-wide signal.
+    pub async fn get_threat_level(&self) -> ThreatLevel {
+        GLOBAL_THREAT_LEVEL.load(Ordering::Relaxed).into()
+    }
+
+    /// Returns a clone of the inner `Arc<Mutex<OmegaState>>` for advanced use.
+    pub fn inner(&self) -> Arc<Mutex<OmegaState>> {
+        self.state.clone()
+    }
+}
+
+impl Default for OmegaHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for OmegaHandle {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+        }
+    }
+}
+
+// Thread-local fallback for backward compatibility with existing call sites
+// that don't have access to an `OmegaHandle` instance. This preserves the
+// existing API surface while enabling instance-based usage where desired.
+thread_local! {
+    static OMEGA_HANDLE: Lazy<OmegaHandle> = Lazy::new(OmegaHandle::new);
+}
+
+/// Access the thread-local OmegaHandle.
+/// Used by legacy call sites that haven't been migrated to instance-based access.
+pub fn omega_handle() -> OmegaHandle {
+    OMEGA_HANDLE.with(|h| (*h).clone())
+}
 
 /// Represents the node's core "digital identity" and recent history.
 pub struct OmegaState {
@@ -153,8 +232,10 @@ pub mod identity {
 }
 
 /// Initialize Omega state for testing with high entropy and nominal threat level.
+/// Uses the thread-local handle for backward compatibility.
 pub async fn initialize_for_testing() {
-    let state = OMEGA_STATE.clone();
+    let handle = omega_handle();
+    let state = handle.inner();
     let mut locked_state = state.lock().await;
     *locked_state = OmegaState::new_for_testing();
     GLOBAL_THREAT_LEVEL.store(ThreatLevel::Nominal as u64, Ordering::Relaxed);
@@ -214,8 +295,10 @@ pub mod simulation {
         let mut rng = rand::thread_rng();
 
         // Reset OMEGA state for clean simulation
+        let handle = omega_handle();
+        let state = handle.inner();
         {
-            let mut omega_state = OMEGA_STATE.lock().await;
+            let mut omega_state = state.lock().await;
             *omega_state = OmegaState::new();
         }
 
@@ -316,7 +399,9 @@ pub mod simulation {
     }
 
     async fn check_entropy_violation() -> bool {
-        let omega_state = OMEGA_STATE.lock().await;
+        let handle = omega_handle();
+        let state = handle.inner();
+        let omega_state = state.lock().await;
         omega_state.current_entropy < LOW_ENTROPY_THRESHOLD
     }
 
@@ -597,25 +682,9 @@ fn integer_log2(x: u128) -> u128 {
 }
 
 /// Public function to reflect on a transaction or other critical action.
+/// Uses the thread-local handle for backward compatibility.
 pub async fn reflect_on_action(action_hash: H256) -> bool {
-    // Environment-controlled bypass for local testing or controlled deployments.
-    // Set `QANTO_OMEGA_DISABLE=true` (or "1") to always approve actions.
-    if std::env::var("QANTO_OMEGA_DISABLE")
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "True"))
-        .unwrap_or(false)
-    {
-        return true;
-    }
-
-    let state = OMEGA_STATE.clone();
-    let result = match tokio::time::timeout(REFLECTION_TIMEOUT, state.lock()).await {
-        Ok(mut locked_state) => locked_state.reflect(action_hash),
-        Err(_) => {
-            warn!("ΩMEGA lock timed out during reflection. Defaulting to unstable (reject).");
-            false
-        }
-    };
-    result
+    omega_handle().reflect(action_hash).await
 }
 
 /// Testing variant of reflect_on_action that always approves for integration tests
