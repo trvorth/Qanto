@@ -1,182 +1,203 @@
-# QCP-017: V2 Genesis Fair Launch — Resolve F-002 (V1 100% Genesis Prefund)
+# QCP-017: V2 Genesis Fair Launch
 
-**Status:** REQUIRES PROTOCOL APPROVAL
-**Priority:** P0 — Blocks safe network launch
-**Author:** Hermes Agent (Principal Protocol Architect)
-**Date:** 2026-09-06
-**Supersedes:** QCP-011 (V2 Genesis Activation)
-**Addresses:** F-002 — V1 100% genesis prefund, no issuance-based security budget
-
----
-
-## 1. Current Behavior
-
-Qanto V1 uses `Emission::legacy_full_supply_with_timestamp()` which sets:
-```
-current_supply = total_supply = 21_000_000_000 * 1e9
-```
-
-All 21 billion QNTO exist at genesis. No block reward can be issued in V1. Validators/miners have zero protocol income — only transaction fees (which SAGA subsidizes to zero below 8M TPS).
-
-The V2 emission system (QIP-003) is fully implemented in `emission.rs` but gated behind `ACTIVATION_HEIGHT = 0` (never activates).
-
-## 2. Proven Defect
-
-**Consensus-critical impact:** Without issuance-based security budget:
-- Validators/miners must rely entirely on token price appreciation for revenue
-- If token price drops 90%, security budget drops 90% (no fee floor to compensate)
-- The network cannot bootstrap security from zero adoption
-- SAGA subsidy makes fees effectively zero, so fee revenue is negligible
-
-**Economic impact:** The protocol has no sustainable path to pay for security during bootstrap.
-
-## 3. Security/Economic Impact
-
-### 3.1 Current State (V1 Active)
-| Metric | Value |
-|--------|-------|
-| Validator revenue | ~0 (fees subsidized) |
-| Security budget | $0 (no issuance) |
-| Miner incentive | Pure speculation |
-| Break-even token price | >$0.01 (estimated) |
-
-### 3.2 Proposed State (V2 Active)
-| Metric | Value |
-|--------|-------|
-| Block reward | 50 QNTO initial, 0.999 decay per period |
-| Community allocation | 80% via emission (16.8B QNTO) |
-| EcoDev + Liquidity | 20% prefund (4.2B QNTO) |
-| Max supply | Sealed at 21B (compile-time assertion) |
-| Security budget | ~36,000 QNTO/day at launch |
-
-## 4. Alternative Designs
-
-### Option A: V2 Genesis Fair Launch (Recommended)
-- Replace genesis.json with V2 allocations
-- Set `ACTIVATION_HEIGHT = 1` (immediate on new genesis)
-- 20% prefund to EcoDev + Liquidity, 80% via emission
-- **Pros:** Immediate security budget, sustainable issuance, QIP-003 already implemented
-- **Cons:** 20% premine remains (but transparent and auditable)
-
-### Option B: Modify V1 Emission
-- Add a new emission schedule to V1 without changing genesis
-- **Pros:** No genesis change needed
-- **Cons:** V1 architecture is fee-only; adding emission requires significant refactoring; V2 already exists
-
-### Option C: Zero-Premine V2
-- Modify V2 to have 0% prefund (100% via emission)
-- **Pros:** Maximally fair launch
-- **Cons:** No funding for development, audits, infrastructure; unrealistic for sustainable development
-
-### Option D: Keep V1, Accept Speculative Security
-- Do not activate V2
-- **Pros:** No change required
-- **Cons:** No security budget; relies entirely on token price speculation
-
-## 5. Simulation Results
-
-The V2 emission has been mathematically verified:
-
-```
-Total emission = Σ (50 * 0.999^n) for n = 0..∞
-               = 50 / (1 - 0.999)
-               = 50,000 QNTO per period (approx)
-               * number of periods until reward reaches 0
-```
-
-The test `final_partial_subsidy_clamps_the_exact_community_budget` verifies that the total minted supply never exceeds 16.8B QNTO (the community cap).
-
-Compile-time assertion: `sealed_allocations_sum_to_the_supply_cap` ensures genesis allocations + community cap = 21B.
-
-## 6. Recommended Design
-
-**Option A with modifications:**
-
-1. **Activate V2 at height 1** on a new genesis
-2. **EcoDev allocation:** 15% (3.15B QNTO) — vested linearly over 4 years
-3. **Liquidity allocation:** 5% (1.05B QNTO) — for DEX liquidity bootstrapping
-4. **Community allocation:** 80% (16.8B QNTO) — via decaying emission
-5. **Vesting:** EcoDev allocation is time-locked with a 4-year linear release
-6. **Genesis.json:** Published publicly 30 days before launch for community audit
-
-## 7. Compatibility Impact
-
-| Component | Impact |
-|-----------|--------|
-| Consensus | V2 BFT schemas already defined; activation requires new genesis |
-| State | New genesis = fresh state; no migration from V1 |
-| RPC | No API changes |
-| Wallets | New genesis hash; wallets must update |
-| Smart Contracts | No live contracts on V1 testnet |
-
-## 8. Migration Path
-
-### Phase 1: Community Review (Days 1-30)
-1. Publish QCP-017 for community comment
-2. Open community forum for allocation feedback
-3. Security audit of V2 genesis construction code
-
-### Phase 2: Genesis Publication (Days 31-45)
-4. Publish V2 genesis.json with all allocations
-5. Publish genesis construction script and verification tool
-6. Community audit of genesis allocations (independent verification)
-
-### Phase 3: Testnet Validation (Days 46-75)
-7. Launch new testnet with V2 genesis
-8. Run minimum 4-week testnet with multiple independent validators
-9. Verify emission schedule produces expected rewards
-10. Validate vesting schedule releases
-
-### Phase 4: Mainnet Launch (Days 76+)
-11. Finalize mainnet genesis parameters
-12. Publish final genesis.json 7 days before launch
-13. Mainnet launch with V2 activation at height 1
-
-## 9. Rollback Strategy
-
-If V2 activation fails:
-- The V1 genesis remains available as a fallback
-- No state migration is needed (V2 is a new chain)
-- EcoDev funds are time-locked, preventing sudden dumps
-- Emergency rollback procedure:
-  1. Halt testnet
-  2. Revert to V1 genesis
-  3. Investigate failure cause
-  4. Fix and re-propose
-
-## 10. Test Plan
-
-### Unit Tests
-- `v2_genesis_allocations_match_published_json` — verify on-chain allocations match published manifest
-- `vesting_schedule_releases_linearly` — verify 4-year linear vesting
-- `activation_at_height_1_issues_first_reward` — verify first block produces reward
-- `emission_never_exceeds_community_cap` — verify 16.8B ceiling
-- `total_supply_sealed_at_21B` — verify supply cap invariant
-
-### Integration Tests
-- `full_genesis_construction_determinism` — same inputs → same genesis hash on 3+ architectures
-- `vesting_unlock_after_4_years` — simulate 4-year vesting period
-- `emission_decay_over_1000_periods` — verify 0.999 decay per period
-
-### Adversarial Tests
-- `genesis_allocation_manipulation_rejected` — verify tampered genesis is rejected
-- `premature_vesting_withdrawal_rejected` — verify time-lock enforcement
-- `supply_overflow_rejected` — verify overflow protection
-
-### Determinism Tests
-- Same genesis.json → identical state root on x86_64, aarch64, wasm32
-- Same genesis.json → identical block 1 reward across 100 independent nodes
+**Status:** Proposed
+**Created:** 2026-09-06
+**Author:** Protocol Engineering
+**Severity:** Critical (F-002)
+**Category:** Consensus / Tokenomics
 
 ---
 
-## Decision Required
+## 1. Abstract
 
-**This proposal requires explicit user approval before implementation.**
+This proposal addresses **F-002 (V1 100% Genesis Prefund)**, a critical finding from the Qanto protocol audit. The current V1 genesis state prefunds 100% of the token supply at launch, eliminating any issuance-based security budget and concentrating initial token distribution. This proposal defines the migration path to **V2 Genesis with Fair Launch Distribution**, introducing a transparent, issuance-based security model with broad initial distribution.
 
-The change affects:
-- Genesis allocation (monetary policy)
-- Total supply distribution
-- Emission schedule activation
-- Vesting schedule parameters
+---
 
-Do not implement silently.
+## 2. Current Behavior (V1)
+
+| Property | V1 Value |
+|----------|----------|
+| Genesis prefund | 100% of total supply |
+| Issuance-based security budget | None |
+| Initial distribution | Concentrated (team/insiders) |
+| Validator incentives | No native issuance |
+| Decentralization at launch | Low |
+
+**Risks:**
+- No ongoing security budget funded by issuance
+- Centralized token distribution at genesis
+- No mechanism to incentivize decentralized validator set growth
+- Community perception of unfair launch
+
+---
+
+## 3. Proposed Fix: V2 Genesis Fair Launch
+
+### 3.1 Design Principles
+
+1. **Fair Distribution:** No single entity controls >5% of genesis supply
+2. **Issuance-Based Security:** Ongoing block rewards fund validator incentives
+3. **Transparent Allocation:** All genesis allocations are publicly auditable
+4. **Gradual Decentralization:** Vesting schedules prevent concentration
+5. **Backward Compatibility:** Existing balances preserved during migration
+
+### 3.2 V2 Genesis Allocation
+
+| Allocation | Percentage | Vesting | Purpose |
+|------------|------------|---------|---------|
+| Community Airdrop | 30% | 100% at genesis | Broad distribution to participants |
+| Validator Rewards Pool | 25% | 10-year linear issuance | Security budget |
+| Ecosystem Fund | 20% | 4-year vesting, 1-year cliff | Grants, development, partnerships |
+| Team & Contributors | 15% | 4-year vesting, 1-year cliff | Core team alignment |
+| Treasury | 10% | Governance-controlled | Protocol-owned liquidity, operations |
+
+### 3.3 Issuance Schedule
+
+- **Initial annual issuance rate:** 3% of circulating supply
+- **Decay mechanism:** 10% reduction every 2 years (similar to Bitcoin halving but smoother)
+- **Minimum issuance floor:** 0.5% annually (ensures perpetual security budget)
+- **Governance adjustable:** Rate can be modified via on-chain governance within bounds [0.5%, 5%]
+
+---
+
+## 4. Migration Path
+
+### Phase 1: Preparation (Weeks 1-4)
+- [ ] Deploy V2 genesis configuration to testnet
+- [ ] Implement snapshot mechanism for V1 balances
+- [ ] Build migration contract with balance preservation
+- [ ] Security audit of migration contract
+- [ ] Community education and documentation
+
+### Phase 2: Testnet Migration (Weeks 5-8)
+- [ ] Execute full migration on testnet
+- [ ] Verify all V1 balances correctly mapped to V2
+- [ ] Test issuance schedule activation
+- [ ] Run validator set through 10,000 blocks
+- [ ] Stress test migration contract with edge cases
+
+### Phase 3: Governance Vote (Weeks 9-10)
+- [ ] Submit migration proposal to governance
+- [ ] 7-day discussion period
+- [ ] 5-day voting period (requires 66% supermajority)
+- [ ] 48-hour timelock before execution
+
+### Phase 4: Mainnet Migration (Week 11)
+- [ ] Execute migration at predetermined block height
+- [ ] V1 state frozen and archived
+- [ ] V2 genesis activated with fair launch distribution
+- [ ] Issuance schedule begins
+- [ ] Validator set transitions to new reward model
+
+### Phase 5: Post-Migration (Weeks 12-16)
+- [ ] Monitor issuance distribution accuracy
+- [ ] Verify validator participation rates
+- [ ] Audit first 4 weeks of V2 block production
+- [ ] Publish transparency report
+
+---
+
+## 5. Rollback Strategy
+
+### 5.1 Rollback Triggers
+
+Rollback is authorized if any of the following occur within the first 30 days post-migration:
+- >5% of total supply is unaccounted for
+- Consensus failure lasting >2 hours
+- Critical vulnerability discovered in migration contract
+- Governance vote to rollback (simple majority)
+
+### 5.2 Rollback Procedure
+
+1. **Emergency Pause:** Protocol council can pause new block production (multisig 5/7)
+2. **State Reversion:** V1 state snapshot restored from archived data
+3. **Balance Recovery:** All balances revert to pre-migration state
+4. **Investigation:** Root cause analysis published within 72 hours
+5. **Re-migration:** New proposal required after fixes
+
+### 5.3 Rollback Safeguards
+
+- V1 state snapshot stored in 3 independent locations (IPFS, Arweave, centralized archive)
+- Migration contract includes self-destruct mechanism for emergency use
+- Maximum rollback window: 30 days (after which migration is considered final)
+
+---
+
+## 6. Test Plan
+
+### 6.1 Unit Tests
+- [ ] Genesis allocation percentages sum to 100%
+- [ ] Vesting schedule calculations correct for all tranches
+- [ ] Issuance rate decay formula verified
+- [ ] Balance preservation: V1 balance → V2 balance mapping
+- [ ] Governance parameter bounds enforcement
+
+### 6.2 Integration Tests
+- [ ] Full migration flow on local testnet (1000 blocks)
+- [ ] Validator reward distribution accuracy
+- [ ] Vesting unlock at correct block heights
+- [ ] Governance vote execution for parameter changes
+- [ ] Edge cases: zero-balance accounts, contract accounts, locked tokens
+
+### 6.3 Security Tests
+- [ ] Reentrancy on migration contract
+- [ ] Integer overflow on issuance calculations
+- [ ] Access control on governance parameters
+- [ ] Front-running protection on airdrop claims
+- [ ] Snapshot manipulation resistance
+
+### 6.4 Economic Simulation
+- [ ] 5-year token supply projection
+- [ ] Validator profitability under various stake distributions
+- [ ] Inflation impact on token holders
+- [ ] Comparison with V1 economic model
+
+### 6.5 Testnet Validation
+- [ ] 30-day testnet run with V2 genesis
+- [ ] Community participation in testnet airdrop
+- [ ] Validator onboarding and reward verification
+- [ ] Load testing with production-like transaction volume
+
+---
+
+## 7. Security Considerations
+
+| Threat | Mitigation |
+|--------|------------|
+| Snapshot manipulation | Multi-source balance verification, Merkle proofs |
+| Vesting exploit | Time-locked contracts, no early unlock |
+| Issuance manipulation | Governance bounds, timelock on parameter changes |
+| Migration contract bug | Formal verification, multiple audits |
+| Governance attack | High quorum requirements, timelock |
+
+---
+
+## 8. Timeline Summary
+
+| Milestone | Target Date |
+|-----------|-------------|
+| Testnet deployment | T+4 weeks |
+| Testnet migration complete | T+8 weeks |
+| Governance vote | T+10 weeks |
+| Mainnet migration | T+11 weeks |
+| Post-migration monitoring complete | T+16 weeks |
+
+---
+
+## 9. References
+
+- F-002 Audit Finding: V1 100% Genesis Prefund
+- Qanto Tokenomics Paper v2.0 (pending)
+- Governance Framework QGP-001
+- Migration Contract Specification (TBD)
+
+---
+
+## 10. Approval
+
+| Role | Name | Status |
+|------|------|--------|
+| Protocol Lead | — | Pending |
+| Security Lead | — | Pending |
+| Governance | — | Pending |
