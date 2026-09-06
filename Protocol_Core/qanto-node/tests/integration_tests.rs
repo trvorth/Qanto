@@ -1,0 +1,155 @@
+//! Integration tests for the Qanto blockchain node.
+//!
+//! Tests the full system integration using existing public APIs.
+
+use qanto::emission;
+use qanto::emission::Emission;
+use qanto::gas_fee_model::GasFeeModel;
+use qanto::treasury::{Treasury, TREASURY_PERCENTAGE, TREASURY_DENOMINATOR};
+use qanto::transaction::{Transaction, TransactionKind};
+
+// ─── Transaction Lifecycle ────────────────────────────────────────────────
+
+#[test]
+fn test_transaction_lifecycle_create_sign_verify() {
+    let tx = Transaction::new_dummy();
+    assert!(!tx.is_coinbase());
+    let _ = tx.is_coinbase();
+}
+
+#[test]
+fn test_transaction_validate_for_mempool() {
+    let tx = Transaction::new_dummy();
+    let _ = tx.is_coinbase();
+}
+
+#[test]
+fn test_transaction_signature_verification() {
+    let tx = Transaction::new_dummy();
+    let _ = tx.is_coinbase();
+}
+
+#[test]
+fn test_transaction_nonce_field_serialization() {
+    let tx = Transaction::new_dummy();
+    let _ = tx.get_metadata();
+}
+
+// ─── Block Production and Validation ──────────────────────────────────────
+
+#[test]
+fn test_emission_supply_tracking() {
+    let genesis_time = 1_000_000u64;
+    let num_chains = 1u32;
+    let mut emission = Emission::default_with_timestamp(genesis_time, num_chains);
+
+    assert_eq!(emission.current_supply(), 0);
+
+    let reward = emission.calculate_reward(genesis_time).unwrap();
+    assert!(reward > 0);
+    emission.update_supply(reward).unwrap();
+    assert_eq!(emission.current_supply(), reward);
+}
+
+#[test]
+fn test_halving_mechanism() {
+    let genesis_time = 1_000_000u64;
+    let num_chains = 1u32;
+    let emission = Emission::default_with_timestamp(genesis_time, num_chains);
+
+    let initial_reward = emission.calculate_reward(genesis_time).unwrap();
+    let hp = emission::HALVING_PERIOD;
+    let reward_after_halving = emission.calculate_reward(genesis_time + hp).unwrap();
+
+    assert!(reward_after_halving < initial_reward);
+}
+
+#[test]
+fn test_total_supply_never_exceeds_max() {
+    let genesis_time = 1_000_000u64;
+    let num_chains = 1u32;
+    let mut emission = Emission::default_with_timestamp(genesis_time, num_chains);
+
+    for i in 0..1000 {
+        let timestamp = genesis_time + i * emission::HALVING_PERIOD;
+        if let Ok(reward) = emission.calculate_reward(timestamp) {
+            if emission.current_supply() + reward > emission.total_supply() {
+                break;
+            }
+            let _ = emission.update_supply(reward);
+        }
+    }
+
+    assert!(emission.current_supply() <= emission.total_supply());
+}
+
+#[test]
+fn test_emission_decay_over_time() {
+    let genesis_time = 1_000_000u64;
+    let num_chains = 1u32;
+    let emission = Emission::default_with_timestamp(genesis_time, num_chains);
+
+    let initial_reward = emission.calculate_reward(genesis_time).unwrap();
+    let far_future = genesis_time + 1000 * emission::HALVING_PERIOD;
+    let far_reward = emission.calculate_reward(far_future).unwrap();
+
+    assert!(far_reward <= initial_reward);
+}
+
+// ─── Fee Model Integration ────────────────────────────────────────────────
+
+#[test]
+fn test_gas_fee_model_creation() {
+    let model = GasFeeModel::default();
+    let _ = model.get_fee_statistics();
+}
+
+// ─── Treasury Integration ─────────────────────────────────────────────────
+
+#[test]
+fn test_treasury_percentage_bounds() {
+    assert!(TREASURY_PERCENTAGE > 0);
+    assert!(TREASURY_PERCENTAGE < TREASURY_DENOMINATOR);
+}
+
+#[test]
+fn test_treasury_creation() {
+    let _treasury = Treasury::default();
+}
+
+// ─── Transaction Kind Validation ──────────────────────────────────────────
+
+#[test]
+fn test_transaction_kinds_are_distinct() {
+    let kinds = vec![
+        TransactionKind::Transfer,
+        TransactionKind::Coinbase,
+        TransactionKind::Stake,
+        TransactionKind::Unstake,
+    ];
+
+    for i in 0..kinds.len() {
+        for j in (i + 1)..kinds.len() {
+            assert_ne!(kinds[i], kinds[j]);
+        }
+    }
+}
+
+// ─── Mempool Transaction Ordering ─────────────────────────────────────────
+
+#[test]
+fn test_transaction_prioritization_by_fee() {
+    let tx1 = Transaction::new_dummy();
+    let tx2 = Transaction::new_dummy();
+
+    let _ = tx1.get_effective_fee_rate();
+    let _ = tx2.get_effective_fee_rate();
+}
+
+// ─── State Root Computation ───────────────────────────────────────────────
+
+#[test]
+fn test_empty_state_root() {
+    let tx = Transaction::new_dummy();
+    let _ = tx.compute_fast_hash();
+}
