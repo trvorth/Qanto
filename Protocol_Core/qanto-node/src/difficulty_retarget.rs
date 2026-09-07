@@ -91,13 +91,12 @@ pub fn get_required_difficulty(state: &DifficultyState, height: u64) -> u128 {
     if height == 0 {
         return GENESIS_DIFFICULTY;
     }
-    let effective_difficulty = if height < SLOW_START_INTERVAL {
+    if height < SLOW_START_INTERVAL {
         // Slow-start: easier difficulty for fair launch
         GENESIS_DIFFICULTY / SLOW_START_DIVISOR
     } else {
         state.current_difficulty
-    };
-    effective_difficulty
+    }
 }
 
 /// Record a block's solve time and update EMA.
@@ -139,11 +138,9 @@ fn retarget(state: &mut DifficultyState, height: u64) {
     let raw_factor_den = observed_avg_ms.max(1); // Prevent divide-by-zero
 
     // Clamp to ±25%
-    let mut factor_bps = if raw_factor_den > 0 {
-        (raw_factor_num * 100) / raw_factor_den
-    } else {
-        10000 // No adjustment if denominator is zero
-    };
+    let mut factor_bps = (raw_factor_num * 100)
+        .checked_div(raw_factor_den)
+        .unwrap_or(10000);
     factor_bps = factor_bps.clamp(MIN_CHANGE_FACTOR * 100, MAX_CHANGE_FACTOR * 100); // 7500..12500
 
     // Apply: new_difficulty = old_difficulty * factor_bps / 10000

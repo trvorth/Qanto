@@ -23,9 +23,15 @@ fn test_bridge_kinds_are_distinct() {
     let claim = TransactionKind::BridgeClaim;
 
     // All bridge kinds must be distinct
-    assert_ne!(lock, observe, "BridgeLock and BridgeObserve must be distinct");
+    assert_ne!(
+        lock, observe,
+        "BridgeLock and BridgeObserve must be distinct"
+    );
     assert_ne!(lock, claim, "BridgeLock and BridgeClaim must be distinct");
-    assert_ne!(observe, claim, "BridgeObserve and BridgeClaim must be distinct");
+    assert_ne!(
+        observe, claim,
+        "BridgeObserve and BridgeClaim must be distinct"
+    );
 
     // Bridge kinds must not equal Transfer
     assert_ne!(lock, TransactionKind::Transfer);
@@ -148,7 +154,10 @@ fn test_bridge_claim_composite_key() {
 
     // Different source chain → different key
     let key2 = format!("{}:{}", "Polygon", eth_tx_hash);
-    assert_ne!(key1, key2, "different source chain must produce different key");
+    assert_ne!(
+        key1, key2,
+        "different source chain must produce different key"
+    );
 
     // Different tx hash → different key
     let key3 = format!("{}:{}", source_chain, "0xcafebabe");
@@ -214,7 +223,10 @@ fn test_finality_proof_validation() {
 
     // Valid proof: matches expected hash
     let valid_proof = block_hash;
-    assert_eq!(valid_proof, block_hash, "valid proof must match expected hash");
+    assert_eq!(
+        valid_proof, block_hash,
+        "valid proof must match expected hash"
+    );
 
     // Invalid proof: wrong hash
     let invalid_proof = "0x0000000000000000";
@@ -225,7 +237,10 @@ fn test_finality_proof_validation() {
 
     // Empty proof is rejected
     let empty_proof = "";
-    assert!(!empty_proof.is_empty() == false, "empty proof must be detected");
+    assert!(
+        !empty_proof.is_empty() == false,
+        "empty proof must be detected"
+    );
 }
 
 /// Test: Height progression enforcement.

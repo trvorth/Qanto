@@ -78,12 +78,7 @@ impl SignatureCache {
 
     /// Returns the cached verification result for a signature.
     /// Returns None if not present.
-    pub fn get(
-        &self,
-        signature: &[u8],
-        public_key: &[u8],
-        message: &[u8],
-    ) -> Option<bool> {
+    pub fn get(&self, signature: &[u8], public_key: &[u8], message: &[u8]) -> Option<bool> {
         let key = Self::make_key(signature, public_key, message);
         let mut guard = self.inner.lock().ok()?;
         let result = guard.map.get(&key).map(|entry| entry.result);
@@ -99,13 +94,7 @@ impl SignatureCache {
 
     /// Inserts a verification result into the cache.
     /// Evicts the least recently used entry if at capacity.
-    pub fn put(
-        &self,
-        signature: &[u8],
-        public_key: &[u8],
-        message: &[u8],
-        result: bool,
-    ) {
+    pub fn put(&self, signature: &[u8], public_key: &[u8], message: &[u8], result: bool) {
         let Ok(mut guard) = self.inner.lock() else {
             return;
         };
@@ -154,6 +143,11 @@ impl SignatureCache {
     /// Returns the current number of entries in the cache.
     pub fn len(&self) -> usize {
         self.inner.lock().map(|g| g.map.len()).unwrap_or(0)
+    }
+
+    /// Returns `true` if the cache contains no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     fn make_key(signature: &[u8], public_key: &[u8], message: &[u8]) -> SignatureKey {
@@ -215,10 +209,11 @@ pub fn verify_signatures_batch(txs: &[Transaction]) -> Vec<bool> {
     txs.par_iter()
         .map(|tx| {
             // Compute the canonical message bytes for this transaction.
-            let message = match Transaction::serialize_for_signing(&tx.signing_payload_for_transaction()) {
-                Ok(bytes) => bytes,
-                Err(_) => return false,
-            };
+            let message =
+                match Transaction::serialize_for_signing(&tx.signing_payload_for_transaction()) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return false,
+                };
 
             // Check cache first.
             if let Some(result) = cache.get(

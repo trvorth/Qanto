@@ -8,17 +8,18 @@
 //! 4. Zero-adoption survival (bootstrap incentives work when fees are near zero)
 //! 5. Fee market dynamics (congestion multiplier affects fees correctly)
 
-use qanto::emission::{Emission, INITIAL_REWARD, TOTAL_SUPPLY, HALVING_PERIOD, HALVING_FACTOR_FIXED, SCALE};
-use qanto::treasury::{Treasury, TREASURY_PERCENTAGE, TREASURY_DENOMINATOR};
-use qanto::gas_fee_model::{
-    GasFeeModel, FeeBreakdown, TransactionComplexity, StorageDuration,
-    BASE_FEE_QANTO, TARGET_TPS, CONGESTION_MULT_FLOOR, CONGESTION_MULT_CEILING,
-    OVERLOAD_BASE_FIXED, UTILIZATION_THRESHOLD_FIXED, UTILIZATION_RAMP_FIXED,
-    CONGESTION_ADJUSTMENT_FACTOR_FIXED,
+use qanto::emission::{
+    Emission, HALVING_FACTOR_FIXED, HALVING_PERIOD, INITIAL_REWARD, SCALE, TOTAL_SUPPLY,
 };
-use qanto::transaction::{Transaction, Input, Output, TransactionKind};
+use qanto::gas_fee_model::{
+    FeeBreakdown, GasFeeModel, StorageDuration, TransactionComplexity, BASE_FEE_QANTO,
+    CONGESTION_ADJUSTMENT_FACTOR_FIXED, CONGESTION_MULT_CEILING, CONGESTION_MULT_FLOOR,
+    OVERLOAD_BASE_FIXED, TARGET_TPS, UTILIZATION_RAMP_FIXED, UTILIZATION_THRESHOLD_FIXED,
+};
+use qanto::transaction::{Input, Output, Transaction, TransactionKind};
+use qanto::treasury::{Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE};
 use qanto::types::{HomomorphicEncrypted, QuantumResistantSignature};
-use qanto::{QANTO_SCALE, MAX_TOTAL_SUPPLY, COMMUNITY_ALLOC, ECO_DEV_ALLOC, LIQUIDITY_ALLOC};
+use qanto::{COMMUNITY_ALLOC, ECO_DEV_ALLOC, LIQUIDITY_ALLOC, MAX_TOTAL_SUPPLY, QANTO_SCALE};
 
 use ahash::AHashMap as HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,7 +98,9 @@ fn calculate_validator_revenue(
     total_fees: u128,
     operational_costs: u128,
 ) -> u128 {
-    block_reward.saturating_add(total_fees).saturating_sub(operational_costs)
+    block_reward
+        .saturating_add(total_fees)
+        .saturating_sub(operational_costs)
 }
 
 /// Calculate profitability ratio (revenue / costs)
@@ -131,7 +134,7 @@ mod validator_revenue_tests {
     fn test_validator_revenue_basic_calculation() {
         // Test basic revenue calculation: issuance + fees - costs
         let block_reward = 50_000_000_000u128; // 50 QAN
-        let total_fees = 5_000_000_000u128;    // 5 QAN in fees
+        let total_fees = 5_000_000_000u128; // 5 QAN in fees
         let operational_costs = 10_000_000_000u128; // 10 QAN operational costs
 
         let revenue = calculate_validator_revenue(block_reward, total_fees, operational_costs);
@@ -183,13 +186,16 @@ mod validator_revenue_tests {
         assert_eq!(initial_reward, 50_000_000_000u128);
 
         // After one halving period
-        let reward_after_halving = emission.calculate_reward(genesis_time + HALVING_PERIOD).unwrap();
+        let reward_after_halving = emission
+            .calculate_reward(genesis_time + HALVING_PERIOD)
+            .unwrap();
         assert!(reward_after_halving < initial_reward);
 
         // Revenue should still be positive with fees
         let total_fees = 10_000_000_000u128;
         let operational_costs = 5_000_000_000u128;
-        let revenue = calculate_validator_revenue(reward_after_halving, total_fees, operational_costs);
+        let revenue =
+            calculate_validator_revenue(reward_after_halving, total_fees, operational_costs);
         assert!(revenue > 0);
     }
 
@@ -220,7 +226,9 @@ mod validator_revenue_tests {
         let dev_fee_rate = 25_000_000u128; // 2.5% in basis points (1e9 scale)
         let scale = 1_000_000_000u128;
 
-        let dev_fee = total_reward.saturating_mul(dev_fee_rate).saturating_div(scale);
+        let dev_fee = total_reward
+            .saturating_mul(dev_fee_rate)
+            .saturating_div(scale);
         let validator_amount = total_reward.saturating_sub(dev_fee);
 
         assert_eq!(dev_fee, 1_250_000_000u128); // 2.5% of 50 QAN
@@ -442,7 +450,8 @@ mod treasury_sustainability_tests {
         let reward_after_5_halvings = emission
             .calculate_reward(genesis_time + 5 * HALVING_PERIOD)
             .unwrap();
-        let treasury_share_after_5_halvings = Treasury::calculate_treasury_share(reward_after_5_halvings);
+        let treasury_share_after_5_halvings =
+            Treasury::calculate_treasury_share(reward_after_5_halvings);
 
         // Treasury share should decrease with halving
         assert!(treasury_share_after_5_halvings < initial_treasury_share);
@@ -462,7 +471,11 @@ mod treasury_sustainability_tests {
         for amount in test_amounts {
             let share = Treasury::calculate_treasury_share(amount);
             let expected = amount.saturating_mul(10) / 100;
-            assert_eq!(share, expected, "Treasury share calculation failed for {}", amount);
+            assert_eq!(
+                share, expected,
+                "Treasury share calculation failed for {}",
+                amount
+            );
         }
     }
 
@@ -786,7 +799,8 @@ mod fee_market_dynamics_tests {
     #[test]
     fn test_congestion_multiplier_ramp_calculation() {
         // Test the ramp calculation between threshold and target
-        let threshold_tps = ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE) as u64;
+        let threshold_tps =
+            ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE) as u64;
 
         // At threshold, multiplier should be floor
         let multiplier_at_threshold = CONGESTION_MULT_FLOOR;
@@ -794,8 +808,10 @@ mod fee_market_dynamics_tests {
 
         // At midpoint between threshold and target
         let midpoint_tps = threshold_tps + (TARGET_TPS - threshold_tps) / 2;
-        let ramp_range = (TARGET_TPS as u128) - ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE);
-        let utilization = ((midpoint_tps as u128) - ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE))
+        let ramp_range = (TARGET_TPS as u128)
+            - ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE);
+        let utilization = ((midpoint_tps as u128)
+            - ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE))
             .checked_mul(QANTO_SCALE)
             .and_then(|v| v.checked_div(ramp_range))
             .unwrap_or(0);
@@ -813,7 +829,8 @@ mod fee_market_dynamics_tests {
     #[test]
     fn test_fee_market_utilization_threshold() {
         // Test that utilization threshold is correctly calculated
-        let threshold_tps = ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE) as u64;
+        let threshold_tps =
+            ((TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE) as u64;
 
         // Threshold should be 70% of target
         assert_eq!(threshold_tps, (TARGET_TPS as f64 * 0.7) as u64);
@@ -825,16 +842,8 @@ mod fee_market_dynamics_tests {
         let mut prev_multiplier = CONGESTION_MULT_FLOOR;
 
         let tps_values = vec![
-            0u64,
-            1_000_000,
-            3_000_000,
-            5_000_000,
-            7_000_000,
-            9_000_000,
-            10_000_000,
-            12_000_000,
-            15_000_000,
-            20_000_000,
+            0u64, 1_000_000, 3_000_000, 5_000_000, 7_000_000, 9_000_000, 10_000_000, 12_000_000,
+            15_000_000, 20_000_000,
         ];
 
         for tps in tps_values {
@@ -853,8 +862,7 @@ mod fee_market_dynamics_tests {
     /// Helper function to calculate congestion multiplier for a given TPS
     /// Replicates the logic from GasFeeModel::calculate_congestion_multiplier_fixed
     fn calculate_congestion_multiplier_for_tps(current_tps: u64) -> u128 {
-        let threshold_normal =
-            (TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE;
+        let threshold_normal = (TARGET_TPS as u128) * UTILIZATION_THRESHOLD_FIXED / QANTO_SCALE;
 
         if (current_tps as u128) <= threshold_normal {
             CONGESTION_MULT_FLOOR
@@ -922,7 +930,10 @@ mod economic_integration_tests {
     fn test_supply_cap_integrity() {
         // Test that total supply never exceeds cap
         assert_eq!(MAX_TOTAL_SUPPLY, 21_000_000_000 * QANTO_SCALE);
-        assert_eq!(COMMUNITY_ALLOC + ECO_DEV_ALLOC + LIQUIDITY_ALLOC, MAX_TOTAL_SUPPLY);
+        assert_eq!(
+            COMMUNITY_ALLOC + ECO_DEV_ALLOC + LIQUIDITY_ALLOC,
+            MAX_TOTAL_SUPPLY
+        );
     }
 
     #[test]

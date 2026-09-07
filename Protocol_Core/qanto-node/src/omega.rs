@@ -857,15 +857,33 @@ mod determinism_tests {
 
     #[test]
     fn threat_level_from_u64() {
-        assert_eq!(crate::omega::ThreatLevel::from(0u64), crate::omega::ThreatLevel::Nominal);
-        assert_eq!(crate::omega::ThreatLevel::from(1u64), crate::omega::ThreatLevel::Guarded);
-        assert_eq!(crate::omega::ThreatLevel::from(2u64), crate::omega::ThreatLevel::Elevated);
-        assert_eq!(crate::omega::ThreatLevel::from(99u64), crate::omega::ThreatLevel::Nominal);
+        assert_eq!(
+            crate::omega::ThreatLevel::from(0u64),
+            crate::omega::ThreatLevel::Nominal
+        );
+        assert_eq!(
+            crate::omega::ThreatLevel::from(1u64),
+            crate::omega::ThreatLevel::Guarded
+        );
+        assert_eq!(
+            crate::omega::ThreatLevel::from(2u64),
+            crate::omega::ThreatLevel::Elevated
+        );
+        assert_eq!(
+            crate::omega::ThreatLevel::from(99u64),
+            crate::omega::ThreatLevel::Nominal
+        );
     }
 
     #[test]
     fn threat_level_equality() {
-        assert_eq!(crate::omega::ThreatLevel::Nominal, crate::omega::ThreatLevel::Nominal);
-        assert_ne!(crate::omega::ThreatLevel::Nominal, crate::omega::ThreatLevel::Guarded);
+        assert_eq!(
+            crate::omega::ThreatLevel::Nominal,
+            crate::omega::ThreatLevel::Nominal
+        );
+        assert_ne!(
+            crate::omega::ThreatLevel::Nominal,
+            crate::omega::ThreatLevel::Guarded
+        );
     }
 }

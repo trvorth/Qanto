@@ -70,9 +70,8 @@ pub async fn initialize_p2p_mesh() -> Result<(), Box<dyn Error>> {
     tokio::spawn(async move {
         // High-performance keyed rate limiter (50 TPS per peer, 100 burst).
         let rate_limiter = Arc::new(RateLimiter::keyed(
-            Quota::per_second(
-                NonZeroU32::new(MESH_RATE_LIMIT_PER_SECOND).unwrap(),
-            ).allow_burst(NonZeroU32::new(MESH_RATE_LIMIT_BURST).unwrap()),
+            Quota::per_second(NonZeroU32::new(MESH_RATE_LIMIT_PER_SECOND).unwrap())
+                .allow_burst(NonZeroU32::new(MESH_RATE_LIMIT_BURST).unwrap()),
         ));
         loop {
             match swarm.select_next_some().await {

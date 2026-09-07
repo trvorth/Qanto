@@ -879,7 +879,7 @@ impl QantoP256PrivateKey {
 impl QantoKEMKeyPair {
     /// Generate a new ML-KEM-768 key pair using cryptographically secure RNG
     pub fn generate<R: CryptoRng + RngCore>(rng: &mut R) -> Self {
-        use ml_kem::{KemCore, MlKem768, EncodedSizeUser};
+        use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
         let (dk, ek) = MlKem768::generate(rng);
         Self {
             public_key: QantoKEMPublicKey(ek.as_bytes().to_vec()),
@@ -895,7 +895,10 @@ impl QantoKEMKeyPair {
     ) -> CryptoResult<(QantoKEMCiphertext, QantoKEMSharedSecret)> {
         use ml_kem::kem::Encapsulate;
         use ml_kem::EncodedSizeUser;
-        let ek_bytes = ml_kem::Encoded::<ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>>::try_from(self.public_key.as_bytes())
+        let ek_bytes =
+            ml_kem::Encoded::<ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>>::try_from(
+                self.public_key.as_bytes(),
+            )
             .map_err(|_| QantoNativeCryptoError::InvalidInputLength)?;
         let ek = ml_kem::kem::EncapsulationKey::<ml_kem::MlKem768Params>::from_bytes(&ek_bytes);
         let (ct, ss) = ek
@@ -915,7 +918,10 @@ impl QantoKEMKeyPair {
     ) -> CryptoResult<QantoKEMSharedSecret> {
         use ml_kem::kem::Decapsulate;
         use ml_kem::EncodedSizeUser;
-        let dk_bytes = ml_kem::Encoded::<ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>>::try_from(self.private_key.as_bytes())
+        let dk_bytes =
+            ml_kem::Encoded::<ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>>::try_from(
+                self.private_key.as_bytes(),
+            )
             .map_err(|_| QantoNativeCryptoError::InvalidInputLength)?;
         let dk = ml_kem::kem::DecapsulationKey::<ml_kem::MlKem768Params>::from_bytes(&dk_bytes);
         let ct = ml_kem::Ciphertext::<ml_kem::MlKem768>::try_from(ciphertext.as_bytes())
@@ -940,7 +946,10 @@ pub fn kem_encapsulate<R: CryptoRng + RngCore>(
 ) -> CryptoResult<(QantoKEMCiphertext, QantoKEMSharedSecret)> {
     use ml_kem::kem::Encapsulate;
     use ml_kem::EncodedSizeUser;
-    let ek_bytes = ml_kem::Encoded::<ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>>::try_from(public_key.as_bytes())
+    let ek_bytes =
+        ml_kem::Encoded::<ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>>::try_from(
+            public_key.as_bytes(),
+        )
         .map_err(|_| QantoNativeCryptoError::InvalidInputLength)?;
     let ek = ml_kem::kem::EncapsulationKey::<ml_kem::MlKem768Params>::from_bytes(&ek_bytes);
     let (ct, ss) = ek
@@ -959,7 +968,10 @@ pub fn kem_decapsulate(
 ) -> CryptoResult<QantoKEMSharedSecret> {
     use ml_kem::kem::Decapsulate;
     use ml_kem::EncodedSizeUser;
-    let dk_bytes = ml_kem::Encoded::<ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>>::try_from(private_key.as_bytes())
+    let dk_bytes =
+        ml_kem::Encoded::<ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>>::try_from(
+            private_key.as_bytes(),
+        )
         .map_err(|_| QantoNativeCryptoError::InvalidInputLength)?;
     let dk = ml_kem::kem::DecapsulationKey::<ml_kem::MlKem768Params>::from_bytes(&dk_bytes);
     let ct = ml_kem::Ciphertext::<ml_kem::MlKem768>::try_from(ciphertext.as_bytes())
@@ -1152,13 +1164,6 @@ impl QantoNativeCrypto {
         }
     }
 
-    /// Generate P256 key pair
-    fn generate_p256<R: CryptoRng + RngCore>(rng: &mut R) -> QantoKeyPair {
-        let private = QantoP256PrivateKey::generate(rng);
-        let public = private.public_key();
-        QantoKeyPair::P256 { public, private }
-    }
-
     /// Sign message using key pair
     pub fn sign(&self, keypair: &QantoKeyPair, message: &[u8]) -> CryptoResult<QantoSignature> {
         keypair.sign(message)
@@ -1297,8 +1302,14 @@ mod tests {
         let mut rng = StdRng::from_seed([0x44; 32]);
         let keypair = generate_kem_keypair(&mut rng);
 
-        assert_eq!(keypair.public_key.as_bytes().len(), ML_KEM_768_PUBLIC_KEY_LENGTH);
-        assert_eq!(keypair.private_key.as_bytes().len(), ML_KEM_768_PRIVATE_KEY_LENGTH);
+        assert_eq!(
+            keypair.public_key.as_bytes().len(),
+            ML_KEM_768_PUBLIC_KEY_LENGTH
+        );
+        assert_eq!(
+            keypair.private_key.as_bytes().len(),
+            ML_KEM_768_PRIVATE_KEY_LENGTH
+        );
     }
 
     #[test]
@@ -1306,11 +1317,14 @@ mod tests {
         let mut rng = StdRng::from_seed([0x55; 32]);
         let keypair = generate_kem_keypair(&mut rng);
 
-        let (ciphertext, shared_secret) = kem_encapsulate(&keypair.public_key, &mut rng)
-            .expect("encapsulation should succeed");
+        let (ciphertext, shared_secret) =
+            kem_encapsulate(&keypair.public_key, &mut rng).expect("encapsulation should succeed");
 
         assert_eq!(ciphertext.as_bytes().len(), ML_KEM_768_CIPHERTEXT_LENGTH);
-        assert_eq!(shared_secret.as_bytes().len(), ML_KEM_768_SHARED_SECRET_LENGTH);
+        assert_eq!(
+            shared_secret.as_bytes().len(),
+            ML_KEM_768_SHARED_SECRET_LENGTH
+        );
 
         let decrypted_secret = kem_decapsulate(&keypair.private_key, &ciphertext)
             .expect("decapsulation should succeed");
@@ -1324,8 +1338,8 @@ mod tests {
         let keypair1 = generate_kem_keypair(&mut rng);
         let keypair2 = generate_kem_keypair(&mut rng);
 
-        let (ciphertext, shared_secret) = kem_encapsulate(&keypair1.public_key, &mut rng)
-            .expect("encapsulation should succeed");
+        let (ciphertext, shared_secret) =
+            kem_encapsulate(&keypair1.public_key, &mut rng).expect("encapsulation should succeed");
 
         // Using the wrong private key to decapsulate - ML-KEM always "succeeds" but produces a different secret
         let wrong_secret = kem_decapsulate(&keypair2.private_key, &ciphertext)

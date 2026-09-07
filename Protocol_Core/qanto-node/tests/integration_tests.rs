@@ -5,8 +5,8 @@
 use qanto::emission;
 use qanto::emission::Emission;
 use qanto::gas_fee_model::GasFeeModel;
-use qanto::treasury::{Treasury, TREASURY_PERCENTAGE, TREASURY_DENOMINATOR};
 use qanto::transaction::{Transaction, TransactionKind};
+use qanto::treasury::{Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE};
 
 // ─── Transaction Lifecycle ────────────────────────────────────────────────
 

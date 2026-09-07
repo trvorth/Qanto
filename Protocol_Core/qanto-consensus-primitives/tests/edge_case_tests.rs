@@ -213,10 +213,7 @@ mod zero_amount_tests {
         let tx = Transaction::new_coinbase(0, vec![]);
 
         let result = tx.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(
-            result.is_ok(),
-            "Coinbase with zero reward should validate"
-        );
+        assert!(result.is_ok(), "Coinbase with zero reward should validate");
     }
 
     #[test]
@@ -235,7 +232,10 @@ mod zero_amount_tests {
         let result = tx.validate_consensus(CHAIN_ID, SCHEMA);
         // Zero gas price is allowed at the consensus primitives level
         // (fee validation happens at the node level)
-        assert!(result.is_ok(), "Zero gas price should validate at consensus level");
+        assert!(
+            result.is_ok(),
+            "Zero gas price should validate at consensus level"
+        );
     }
 
     #[test]
@@ -282,11 +282,11 @@ mod zero_amount_tests {
 
         // Create body with zero gas limit (edge case)
         let body = TransactionBodyV2::new(
-            0,      // Transfer
-            0,      // nonce
-            0,      // gas_limit = 0 (edge case)
-            1,      // gas_price
-            0,      // priority_fee
+            0, // Transfer
+            0, // nonce
+            0, // gas_limit = 0 (edge case)
+            1, // gas_price
+            0, // priority_fee
             *sender_hash.as_hash(),
             HashV2::ZERO,
             1000, // value
@@ -344,7 +344,10 @@ mod self_transfer_tests {
 
         // Verify the tx_id is deterministic and unique (non-zero)
         let zero_tx_id = TxIdV2::from_bytes([0u8; 32]);
-        assert_ne!(body.tx_id, zero_tx_id, "Self-transfer should have non-zero tx_id");
+        assert_ne!(
+            body.tx_id, zero_tx_id,
+            "Self-transfer should have non-zero tx_id"
+        );
 
         // Verify that a non-self-transfer with same params produces different tx_id
         let body_different_receiver = TransactionBodyV2::new(
@@ -1026,10 +1029,17 @@ mod signature_malleability_tests {
         let sender_hash = account_id_v2(&pubkey_array, CHAIN_ID, SchemaVersion::Initial);
 
         let body = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0,
+            0,
+            0,
+            21_000,
+            1,
+            0,
             *sender_hash.as_hash(),
             HashV2::ZERO,
-            1000, &[], CHAIN_ID, SchemaVersion::Initial,
+            1000,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
 
         let signature = kp.sign(body.canonical_bytes()).expect("signing failed");
@@ -1342,7 +1352,10 @@ mod additional_boundary_tests {
         tx.is_coinbase = false;
 
         let result = tx.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(result.is_ok(), "Max u128 value should validate structurally");
+        assert!(
+            result.is_ok(),
+            "Max u128 value should validate structurally"
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! - ML-KEM-768 key generation, encapsulation, and decapsulation
 //! - Transaction validation throughput
 
-use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 use std::hint::black_box;
 use std::time::Duration;
 
@@ -16,9 +16,7 @@ use std::time::Duration;
 use qanto::post_quantum_crypto::{generate_pq_keypair, pq_verify};
 use qanto::signature_verification::verify_signatures_batch;
 use qanto::transaction::Transaction;
-use qanto_core::qanto_native_crypto::{
-    QantoKEMKeyPair, QantoPQPublicKey, QantoPQSignature,
-};
+use qanto_core::qanto_native_crypto::{QantoKEMKeyPair, QantoPQPublicKey, QantoPQSignature};
 
 // Use OsRng for seeding to avoid from_entropy (which requires getrandom feature on rand_core)
 use rand::rngs::OsRng;
@@ -282,7 +280,9 @@ fn bench_transaction_validation(c: &mut Criterion) {
     group.sample_size(200);
 
     // Generate a single valid transaction
-    let tx = generate_signed_transactions(1).pop().expect("tx creation failed");
+    let tx = generate_signed_transactions(1)
+        .pop()
+        .expect("tx creation failed");
 
     group.bench_function("verify_single_tx_signature", |b| {
         b.iter(|| {

@@ -224,11 +224,11 @@ use my_blockchain::{Block, BlockHeader};
 
 fn arb_block_header() -> impl Strategy<Value = BlockHeader> {
     (
-        any::<u64>(),   // index
-        any::<i64>(),   // timestamp
-        arb_hash(),     // transactions_root
-        arb_hash(),     // previous_hash
-        arb_hash(),     // state_root
+        any::<u64>(),      // index
+        any::<i64>(),      // timestamp
+        arb_hash(),        // transactions_root
+        arb_hash(),        // previous_hash
+        arb_hash(),        // state_root
         any::<[u8; 32]>(), // producer
     )
         .prop_map(

@@ -92,15 +92,15 @@ fn test_envelope_verification_timing_consistency() {
 
     // Create a valid transaction body
     let body = TransactionBodyV2::new(
-        1,                              // kind
-        1,                              // nonce
-        100_000,                        // gas_limit
-        20_000_000_000,                 // gas_price
-        0,                              // priority_fee
-        HashV2::ZERO,                   // sender
-        HashV2::ZERO,                   // receiver
-        1_000_000_000_000_000_000,      // value
-        &[],                            // payload
+        1,                         // kind
+        1,                         // nonce
+        100_000,                   // gas_limit
+        20_000_000_000,            // gas_price
+        0,                         // priority_fee
+        HashV2::ZERO,              // sender
+        HashV2::ZERO,              // receiver
+        1_000_000_000_000_000_000, // value
+        &[],                       // payload
         chain_id,
         schema,
     );
@@ -159,7 +159,7 @@ fn test_reject_malformed_canonical_records() {
     let unknown_wire = vec![
         0x00, 0x01, // field_count = 1
         0x00, 0x01, // field_id = 1
-        0xFF,       // wire_type = 0xFF (unknown)
+        0xFF, // wire_type = 0xFF (unknown)
         0x00, 0x00, 0x00, 0x04, // length = 4
         0x01, 0x02, 0x03, 0x04, // value
     ];
@@ -169,7 +169,7 @@ fn test_reject_malformed_canonical_records() {
     let wrong_length = vec![
         0x00, 0x01, // field_count = 1
         0x00, 0x01, // field_id = 1
-        0x04,       // wire_type = U64 (expects 8 bytes)
+        0x04, // wire_type = U64 (expects 8 bytes)
         0x00, 0x00, 0x00, 0x04, // length = 4 (wrong!)
         0x01, 0x02, 0x03, 0x04, // value
     ];
@@ -179,10 +179,10 @@ fn test_reject_malformed_canonical_records() {
     let trailing = vec![
         0x00, 0x01, // field_count = 1
         0x00, 0x01, // field_id = 1
-        0x01,       // wire_type = U8
+        0x01, // wire_type = U8
         0x00, 0x00, 0x00, 0x01, // length = 1
-        0x42,       // value
-        0xFF,       // trailing byte
+        0x42, // value
+        0xFF, // trailing byte
     ];
     assert!(DecodedRecord::decode(&trailing).is_err());
 
@@ -190,13 +190,13 @@ fn test_reject_malformed_canonical_records() {
     let out_of_order = vec![
         0x00, 0x02, // field_count = 2
         0x00, 0x02, // field_id = 2
-        0x01,       // wire_type = U8
+        0x01, // wire_type = U8
         0x00, 0x00, 0x00, 0x01, // length = 1
-        0x42,       // value
+        0x42, // value
         0x00, 0x01, // field_id = 1 (less than previous!)
-        0x01,       // wire_type = U8
+        0x01, // wire_type = U8
         0x00, 0x00, 0x00, 0x01, // length = 1
-        0x43,       // value
+        0x43, // value
     ];
     assert!(DecodedRecord::decode(&out_of_order).is_err());
 }
@@ -216,13 +216,13 @@ fn test_schema_rejects_unknown_fields() {
     let record_with_unknown = vec![
         0x00, 0x02, // field_count = 2
         0x00, 0x01, // field_id = 1
-        0x01,       // wire_type = U8
+        0x01, // wire_type = U8
         0x00, 0x00, 0x00, 0x01, // length = 1
-        0x42,       // value
+        0x42, // value
         0x00, 0x02, // field_id = 2 (unknown!)
-        0x01,       // wire_type = U8
+        0x01, // wire_type = U8
         0x00, 0x00, 0x00, 0x01, // length = 1
-        0x43,       // value
+        0x43, // value
     ];
 
     let result = DecodedRecord::decode_with_schema(&record_with_unknown, &schema);
@@ -248,7 +248,7 @@ fn test_schema_rejects_wire_type_mismatch() {
     let record_wrong_type = vec![
         0x00, 0x01, // field_count = 1
         0x00, 0x01, // field_id = 1
-        0x03,       // wire_type = U32 (expected U8!)
+        0x03, // wire_type = U32 (expected U8!)
         0x00, 0x00, 0x00, 0x04, // length = 4
         0x00, 0x00, 0x00, 0x42, // value
     ];
@@ -288,9 +288,9 @@ fn test_schema_rejects_missing_required_fields() {
     let record_missing_required = vec![
         0x00, 0x01, // field_count = 1
         0x00, 0x02, // field_id = 2
-        0x01,       // wire_type = U8
+        0x01, // wire_type = U8
         0x00, 0x00, 0x00, 0x01, // length = 1
-        0x42,       // value
+        0x42, // value
     ];
 
     let result = DecodedRecord::decode_with_schema(&record_missing_required, &schema);
@@ -362,22 +362,18 @@ fn test_reject_malformed_transactions() {
 fn test_reject_malformed_sequences() {
     // Test 1: Sequence with trailing bytes
     let mut record = CanonicalRecord::new();
-    let result = record.push_ordered_sequence(
-        1,
-        WireType::U8,
-        &[&[0x01], &[0x02], &[0x03]],
-    );
+    let result = record.push_ordered_sequence(1, WireType::U8, &[&[0x01], &[0x02], &[0x03]]);
     assert!(result.is_ok());
 
     // Manually create a malformed sequence
     let mut malformed_seq = vec![
-        0x01,                   // element_type = U8
+        0x01, // element_type = U8
         0x00, 0x00, 0x00, 0x02, // count = 2
         0x00, 0x00, 0x00, 0x01, // element 1 length = 1
-        0x42,                   // element 1 value
+        0x42, // element 1 value
         0x00, 0x00, 0x00, 0x01, // element 2 length = 1
-        0x43,                   // element 2 value
-        0xFF,                   // trailing byte
+        0x43, // element 2 value
+        0xFF, // trailing byte
     ];
 
     // Try to decode as a sequence
@@ -410,11 +406,7 @@ fn test_set_sequence_requires_canonical_order() {
     // Elements must be sorted in canonical set encoding
     let mut record = CanonicalRecord::new();
     // This should work because elements are sorted
-    let result = record.push_set_sequence(
-        1,
-        WireType::U8,
-        &[&[0x01], &[0x02], &[0x03]],
-    );
+    let result = record.push_set_sequence(1, WireType::U8, &[&[0x01], &[0x02], &[0x03]]);
     assert!(result.is_ok());
 }
 
@@ -686,24 +678,45 @@ fn test_nonce_replay_protection() {
 
     // Create transactions with different nonces
     let body1 = TransactionBodyV2::new(
-        1, 1, 100_000, 20_000_000_000, 0,
-        HashV2::ZERO, HashV2::ZERO,
-        1_000_000_000_000_000_000, &[],
-        chain_id, schema,
+        1,
+        1,
+        100_000,
+        20_000_000_000,
+        0,
+        HashV2::ZERO,
+        HashV2::ZERO,
+        1_000_000_000_000_000_000,
+        &[],
+        chain_id,
+        schema,
     );
 
     let body2 = TransactionBodyV2::new(
-        1, 2, 100_000, 20_000_000_000, 0,
-        HashV2::ZERO, HashV2::ZERO,
-        1_000_000_000_000_000_000, &[],
-        chain_id, schema,
+        1,
+        2,
+        100_000,
+        20_000_000_000,
+        0,
+        HashV2::ZERO,
+        HashV2::ZERO,
+        1_000_000_000_000_000_000,
+        &[],
+        chain_id,
+        schema,
     );
 
     let body3 = TransactionBodyV2::new(
-        1, 3, 100_000, 20_000_000_000, 0,
-        HashV2::ZERO, HashV2::ZERO,
-        1_000_000_000_000_000_000, &[],
-        chain_id, schema,
+        1,
+        3,
+        100_000,
+        20_000_000_000,
+        0,
+        HashV2::ZERO,
+        HashV2::ZERO,
+        1_000_000_000_000_000_000,
+        &[],
+        chain_id,
+        schema,
     );
 
     // All should have different tx IDs
@@ -742,17 +755,31 @@ fn test_canonical_encoding_deterministic() {
     let schema = SchemaVersion::Initial;
 
     let body1 = TransactionBodyV2::new(
-        1, 1, 100_000, 20_000_000_000, 0,
-        HashV2::ZERO, HashV2::ZERO,
-        1_000_000_000_000_000_000, &[],
-        chain_id, schema,
+        1,
+        1,
+        100_000,
+        20_000_000_000,
+        0,
+        HashV2::ZERO,
+        HashV2::ZERO,
+        1_000_000_000_000_000_000,
+        &[],
+        chain_id,
+        schema,
     );
 
     let body2 = TransactionBodyV2::new(
-        1, 1, 100_000, 20_000_000_000, 0,
-        HashV2::ZERO, HashV2::ZERO,
-        1_000_000_000_000_000_000, &[],
-        chain_id, schema,
+        1,
+        1,
+        100_000,
+        20_000_000_000,
+        0,
+        HashV2::ZERO,
+        HashV2::ZERO,
+        1_000_000_000_000_000_000,
+        &[],
+        chain_id,
+        schema,
     );
 
     // Same content should produce same bytes
@@ -824,7 +851,10 @@ fn test_state_root_changes_with_modifications() {
 
     // Empty trie has zero root
     let empty_root = trie.root_hash();
-    assert_eq!(empty_root, qanto_consensus_primitives::hash::StateRootV2::from_hash(HashV2::ZERO));
+    assert_eq!(
+        empty_root,
+        qanto_consensus_primitives::hash::StateRootV2::from_hash(HashV2::ZERO)
+    );
 
     // Insert a key-value pair
     let key = [0x42u8; 32];
@@ -861,7 +891,10 @@ fn test_canonical_record_field_ordering_enforced() {
     let result = record.push_u8(2, 0x45);
     assert!(result.is_err());
     match result {
-        Err(RecordError::FieldOutOfOrder { previous: 3, next: 2 }) => {} // Expected
+        Err(RecordError::FieldOutOfOrder {
+            previous: 3,
+            next: 2,
+        }) => {} // Expected
         other => panic!("Expected FieldOutOfOrder error, got: {:?}", other),
     }
 }
