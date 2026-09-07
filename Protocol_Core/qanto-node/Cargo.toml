@@ -178,6 +178,10 @@ name = "mining_bench"
 path = "benches/mining_bench.rs"
 
 [[bench]]
+name = "record_bench"
+path = "benches/record_bench.rs"
+
+[[bench]]
 name = "signature_bench"
 path = "benches/signature_bench.rs"
 

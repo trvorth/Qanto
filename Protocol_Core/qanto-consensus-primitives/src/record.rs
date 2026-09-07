@@ -253,7 +253,12 @@ impl CanonicalRecord {
     /// Finish the canonical record. The empty record is exactly `0x0000`.
     #[must_use]
     pub fn finish(self) -> Vec<u8> {
-        let mut output = Vec::new();
+        // Pre-allocate: 2 bytes for field count + sum of field sizes
+        // Each field: 2 (id) + 1 (wire_type) + 4 (length) + value.len()
+        let field_overhead = 2 + 1 + 4; // id + wire_type + length
+        let payload_size: usize = self.fields.iter().map(|f| f.value.len()).sum();
+        let total_size = 2 + self.fields.len() * field_overhead + payload_size;
+        let mut output = Vec::with_capacity(total_size);
         let field_count = u16::try_from(self.fields.len())
             .expect("CanonicalRecord prevents more than u16::MAX fields");
         output.extend_from_slice(&field_count.to_be_bytes());
@@ -307,7 +312,9 @@ fn encode_sequence(
             });
         }
     }
-    let mut value = Vec::new();
+    // Pre-allocate: 1 (element_type) + 4 (count) + sum of (4 (length) + element.len())
+    let payload_size: usize = elements.iter().map(|e| 4 + e.len()).sum();
+    let mut value = Vec::with_capacity(1 + 4 + payload_size);
     value.push(element_type.code());
     value.extend_from_slice(&count.to_be_bytes());
     for element in encoded_elements {

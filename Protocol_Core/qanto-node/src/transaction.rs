@@ -2098,15 +2098,16 @@ mod tests {
 impl Transaction {
     pub fn verify_signatures_batch_parallel(
         transactions: &[Transaction],
-        consensus_params: &ConsensusParametersV2,
+        _consensus_params: &ConsensusParametersV2,
         _height: u64,
     ) -> Vec<bool> {
         use rayon::prelude::*;
+        // Only clone once outside the parallel loop
+        let expected_chain_id = GLOBAL_CHAIN_ID.load(Ordering::Relaxed) as u32;
         transactions
             .par_iter()
             .map(|tx| {
-                let _params = consensus_params.clone();
-                if tx.chain_id != GLOBAL_CHAIN_ID.load(Ordering::Relaxed) as u32 {
+                if tx.chain_id != expected_chain_id {
                     return false;
                 }
                 if tx.id != tx.compute_hash() {
