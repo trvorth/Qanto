@@ -841,12 +841,20 @@ mod v2_tests {
     #[test]
     fn total_supply_never_exceeds_max() {
         // Verify that the emission module enforces the supply cap
-        // EmissionV2 wraps EmissionStateV2 which has the supply tracking
+        // At genesis, total supply = reserved genesis supply (eco_dev + liquidity)
+        // This must be <= MAX_TOTAL_SUPPLY
         let emission = EmissionV2::new();
-        // The state's total supply should equal MAX_TOTAL_SUPPLY
-        assert_eq!(
-            emission.state().total_supply().unwrap(),
+        let genesis_supply = emission.state().total_supply().unwrap();
+        assert!(
+            genesis_supply <= crate::MAX_TOTAL_SUPPLY,
+            "Genesis supply {} should not exceed max {}",
+            genesis_supply,
             crate::MAX_TOTAL_SUPPLY
+        );
+        // Reserved genesis supply should equal eco_dev + liquidity allocations
+        assert_eq!(
+            genesis_supply,
+            crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC
         );
     }
 
