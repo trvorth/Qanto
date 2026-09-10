@@ -10,13 +10,19 @@ targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
     "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
 ]
 all-features = false
 
 [advisories]
 unmaintained = "workspace"
 unsound = "all"
+# Allow time for upstream patches to land
 ignore = []
+# Database URL for advisory DB
+db-url = "https://github.com/RustSec/advisory-db"
+db-path = "~/.cargo/advisory-db"
 
 [licenses]
 confidence-threshold = 0.8
@@ -49,9 +55,15 @@ wildcards = "deny"
 highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
+# Allow specific duplicate crates that are hard to unify
+allow = []
+# Deny known-bad or deprecated crates
+deny = []
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = ["https://github.com/tokio-rs/tracing"]
+# Require explicit version for git sources
+require-git-commit = true

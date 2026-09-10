@@ -1,0 +1,39 @@
+# Qanto Protocol - Clippy Lint Configuration
+# https://doc.rust-lang.org/clippy/
+
+# Avoid breaking consensus-critical code with overly aggressive lints
+avoid-breaking-exported-api = true
+
+# Minimum supported Rust version (for MSRV-aware linting)
+msrv = "1.85.0"
+
+# Cognitive complexity threshold for functions
+cognitive-complexity-threshold = 25
+
+# Allowed script-like lints (relaxed for blockchain-specific patterns)
+allowed-scripts = ["Latin", "Common", "Cyrillic"]
+
+# Disallowed methods (security-relevant)
+disallowed-methods = [
+    { path = "std::process::exit", reason = "use panic handler or graceful shutdown" },
+]
+
+# Allowed dependencies (no version restrictions in naming)
+allowed-crates = [
+    "serde",
+    "tokio",
+    "tracing",
+    "tracing-subscriber",
+]
+
+# Missing docs behavior
+missing-docs-in-cargo-items = "warn"
+
+# Maximum lines for a single function
+too-many-lines-threshold = 150
+
+# Maximum number of function arguments
+too-many-arguments-threshold = 8
+
+# Enforce type complexity limit
+type-complexity-threshold = 250

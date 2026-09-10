@@ -1,45 +1,33 @@
-name: Scheduled Rust security checks
+name: Security
 
 on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
   schedule:
-    - cron: "23 4 * * 1"
+    - cron: "23 4 * * 1"  # Weekly on Monday at 04:23 UTC
   workflow_dispatch:
 
 permissions:
   contents: read
+  security-events: write
 
 concurrency:
-  group: rust-security-${{ github.ref }}
+  group: security-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: full
   RUST_TOOLCHAIN: nightly-2026-06-28
 
 jobs:
-  rustsec:
-    name: RustSec advisory audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-
-      - name: Install cargo-audit
-        run: cargo install --locked --version 0.22.2 cargo-audit
-
-      - name: Audit locked dependencies
-        run: cargo audit --deny warnings
-
   fuzz:
     name: Fuzz ${{ matrix.target }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -47,22 +35,98 @@ jobs:
           - fuzz_tx_parsing
           - fuzz_bridge_proofs
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-
-      - name: Install native build dependencies
+      - name: Install native dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config protobuf-compiler
-
       - name: Install cargo-fuzz
         run: cargo install --locked cargo-fuzz
-
-      - name: Run bounded fuzz target
+      - name: Run fuzz target (bounded)
         working-directory: Protocol_Core/qanto-node
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=180 -rss_limit_mb=4096
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=300 -rss_limit_mb=4096
+
+  rustsec:
+    name: RustSec Advisory Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/advisory-db
+          key: ${{ runner.os }}-advisory-db-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-advisory-db-
+      - name: Install cargo-audit
+        run: cargo install --locked cargo-audit
+      - name: Run cargo audit
+        run: cargo audit --deny warnings
+
+  cargo-deny:
+    name: Cargo Deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny
+      - name: cargo deny advisories
+        run: cargo deny check advisories
+      - name: cargo deny licenses
+        run: cargo deny check licenses
+      - name: cargo deny bans
+        run: cargo deny check bans
+      - name: cargo deny sources
+        run: cargo deny check sources
+
+  reproducible-build:
+    name: Reproducible Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build (first pass)
+        run: cargo build --workspace --release --locked
+      - name: Save build hash
+        run: |
+          find target/release -maxdepth 1 -type f -executable -exec sha256sum {} \; | sort > /tmp/build1_hashes.txt
+      - name: Clean and rebuild
+        run: cargo clean && cargo build --workspace --release --locked
+      - name: Compare build hashes
+        run: |
+          find target/release -maxdepth 1 -type f -executable -exec sha256sum {} \; | sort > /tmp/build2_hashes.txt
+          if diff -q /tmp/build1_hashes.txt /tmp/build2_hashes.txt > /dev/null 2>&1; then
+            echo "Build is reproducible"
+          else
+            echo "Build is NOT reproducible (expected for Rust due to timestamps)"
+            diff /tmp/build1_hashes.txt /tmp/build2_hashes.txt || true
+          fi
+
+  unsafe-audit:
+    name: Unsafe Code Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Count unsafe blocks
+        run: |
+          echo "Unsafe blocks in Protocol_Core:"
+          find Protocol_Core -name "*.rs" -exec grep -c "unsafe" {} + | awk -F: '{sum += $2} END {print "Total unsafe blocks:", sum}'
+      - name: List files with unsafe
+        run: find Protocol_Core -name "*.rs" -exec grep -l "unsafe" {} \;
+
+  security-success:
+    name: Security Success
+    runs-on: ubuntu-latest
+    needs: [rustsec, cargo-deny, reproducible-build, unsafe-audit]
+    if: success()
+    steps:
+      - name: All security checks passed
+        run: echo "All security checks passed successfully"

@@ -1,0 +1,28 @@
+# Qanto Protocol - Development Formatting Configuration
+# https://rust-lang.github.io/rustfmt/
+
+# Stable options
+edition = "2024"
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"
+use_small_heuristics = "Default"
+reorder_imports = true
+reorder_modules = true
+remove_nested_parens = true
+merge_derives = true
+use_field_init_shorthand = true
+use_try_shorthand = true
+
+# Nightly options (will be ignored on stable toolchain)
+condense_wildcard_suffixes = true
+format_strings = true
+format_code_in_doc_comments = true
+normalize_doc_attributes = true
+reorder_impl_items = true
+group_imports = "StdExternalCrate"
+imports_granularity = "Crate"
+normalize_comments = true
+wrap_comments = true
+format_generated_files = false

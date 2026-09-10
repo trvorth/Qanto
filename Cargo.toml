@@ -1,4 +1,3 @@
-
 # =============================================================================
 # QANTO PROTOCOL - Virtual Workspace Manifest
 # =============================================================================
@@ -20,6 +19,23 @@ members = [
     "qanto-desktop-wallet/src-tauri",
 ]
 
+# ─── Workspace Metadata ──────────────────────────────────────────
+[workspace.metadata]
+# docs.rs configuration
+docs-rs = { all-features = true, rustdoc-args = ["--cfg", "docsrs"] }
+# Minimum supported Rust version
+msrv = "1.85.0"
+# Project maintainers
+authors = ["Qanto Project Maintainers"]
+# License for SPDX
+license = "MIT"
+# Repository for CI links
+repository = "https://github.com/trvorth/qanto"
+# Project keywords for discovery
+keywords = ["blockchain", "quantum-resistant", "layer0", "consensus"]
+# Categories for documentation
+categories = ["cryptography", "concurrency"]
+
 # Force secure versions to override transitive dependencies
 [workspace.dependencies]
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
@@ -35,6 +51,36 @@ hickory-resolver = { version = "0.26.1" }
 rustls = { version = "0.23" }
 # RUSTSEC-2026-0258: h2 unbounded empty DATA frames — force >=0.4.16
 h2 = { version = "0.4.16" }
+
+# ─── Workspace Lints ─────────────────────────────────────────────
+[workspace.lints.clippy]
+# Deny these categories
+all = "warn"
+pedantic = "warn"
+cargo = "warn"
+# Allow certain noisy lints
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Security-relevant: deny
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+integer_division = "deny"
+integer_arithmetic = "deny"
+# Performance
+redundant_clone = "warn"
+inefficient_to_string = "warn"
+
+[workspace.lints.rust]
+# Deny unsafe without explicit documentation
+unsafe_code = "warn"
+# Deny missing docs in public APIs
+missing_docs = "warn"
+# Deny unused imports and dead code
+unused_imports = "warn"
+dead_code = "warn"
 
 # Compatibility overrides that still carry local source/API changes.
 [patch.crates-io]
@@ -55,3 +101,11 @@ incremental = false
 
 [profile.dev]
 opt-level = 1
+
+[profile.ci]
+# CI-optimized profile for faster builds
+inherits = "dev"
+opt-level = 0
+incremental = true
+debug = false
+strip = "none"

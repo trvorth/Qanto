@@ -1,25 +1,48 @@
-name: Rust CI
+name: Qanto CI
 
 on:
   push:
     branches: ["**"]
   pull_request:
     branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
 
 jobs:
-  build-and-test:
+  fmt:
+    name: Format Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain (stable)
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: rustfmt
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
 
-      - name: Cache cargo registry and build
-        uses: actions/cache@v4
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
@@ -28,33 +51,138 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
+      - name: clippy (lib+bins, strict)
+        run: cargo clippy --lib --bins -- -D warnings
+      - name: clippy (all targets)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+        continue-on-error: true
 
-      - name: Cache RustSec advisory database
-        uses: actions/cache@v4
+  build:
+    name: Build (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ matrix.profile }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ matrix.profile }}-
+      - name: Build (${{ matrix.profile }})
+        run: cargo build --workspace --${{ matrix.profile }} --locked
+
+  test:
+    name: Test Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    needs: [build]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cargo-nextest
+        continue-on-error: true
+      - name: Run tests (nextest if available)
+        run: |
+          if command -v cargo-nextest &> /dev/null; then
+            cargo nextest run --workspace --locked --profile ci
+          else
+            cargo test --workspace --locked --all-features
+          fi
+
+  audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
         with:
           path: ~/.cargo/advisory-db
           key: ${{ runner.os }}-advisory-db-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-advisory-db-
-
       - name: Install cargo-audit
         run: cargo install --locked cargo-audit
+      - name: Run cargo audit
+        run: cargo audit --deny warnings
 
-      - name: Run cargo fmt
-        run: cargo fmt --all --check
+  doc:
+    name: Documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-doc-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-doc-
+      - name: cargo doc
+        run: cargo doc --workspace --locked --no-deps --document-private-items
+      - name: Upload docs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-docs
+          path: target/doc
+          retention-days: 7
 
-      - name: Run cargo clippy (lib and bins - strict)
-        run: cargo clippy --lib --bins -- -D warnings
-
-      - name: Run cargo clippy (all targets - allow failures)
-        run: cargo clippy --all-targets --all-features -- -D warnings
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-tarpaulin
+        run: cargo install --locked cargo-tarpaulin
         continue-on-error: true
+      - name: Generate coverage (tarpaulin)
+        run: |
+          if command -v cargo-tarpaulin &> /dev/null; then
+            cargo tarpaulin --workspace --locked --all-features --out lcov --output-dir ./coverage
+          else
+            echo "tarpaulin not available, skipping coverage"
+          fi
+        continue-on-error: true
+      - name: Upload coverage artifact
+        if: hashFiles('coverage/lcov.info') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: coverage/lcov.info
+          retention-days: 7
 
-      - name: Build (release)
-        run: cargo build --release
-
-      - name: Run tests
-        run: cargo test --all --all-features -- --nocapture
-
-      - name: Security audit (cargo-audit)
-        run: cargo audit
+  ci-success:
+    name: CI Success
+    runs-on: ubuntu-latest
+    needs: [fmt, clippy, build, test, audit, doc]
+    if: success()
+    steps:
+      - name: All checks passed
+        run: echo "All CI checks passed successfully"
