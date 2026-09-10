@@ -71,6 +71,8 @@ pub fn merkle_root(leaves: &[HashV2]) -> Result<HashV2, MerkleError> {
 
 /// Combines two hash values by concatenating them and hashing the result.
 ///
+/// Uses a stack-allocated 64-byte buffer to avoid heap allocation.
+///
 /// # Arguments
 /// * `left` - Left hash
 /// * `right` - Right hash
@@ -78,10 +80,9 @@ pub fn merkle_root(leaves: &[HashV2]) -> Result<HashV2, MerkleError> {
 /// # Returns
 /// * The combined hash
 fn combine_hashes(left: &HashV2, right: &HashV2) -> HashV2 {
-    // Create a temporary record to hold the concatenated hashes
-    let mut combined = Vec::with_capacity(64);
-    combined.extend_from_slice(left.as_bytes());
-    combined.extend_from_slice(right.as_bytes());
+    let mut combined = [0u8; 64];
+    combined[..32].copy_from_slice(left.as_bytes());
+    combined[32..].copy_from_slice(right.as_bytes());
 
     // Hash the combined value using the MERKLE_NODE domain
     hash_v2(DomainV2::TxMerkleNode, 1_234, 2, &combined)

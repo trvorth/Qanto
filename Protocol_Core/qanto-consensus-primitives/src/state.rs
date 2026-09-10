@@ -99,39 +99,36 @@ impl TrieNode {
     fn hash(&self) -> HashV2 {
         match self {
             TrieNode::Leaf { key, value } => {
-                // Hash the key-value pair
-                let mut encoded = Vec::with_capacity(64);
-                encoded.extend_from_slice(key.as_bytes());
-                encoded.extend_from_slice(value.as_bytes());
+                // Hash the key-value pair using stack-allocated buffer
+                let mut encoded = [0u8; 64];
+                encoded[..32].copy_from_slice(key.as_bytes());
+                encoded[32..].copy_from_slice(value.as_bytes());
                 hash_v2(DomainV2::StateLeaf, 1_234, 2, &encoded)
             }
             TrieNode::Branch { children, value } => {
                 // Hash the branch node (16 children + optional value)
-                let mut encoded = Vec::with_capacity(512); // 16 * 32 bytes + 32 for value
+                // Uses stack-allocated buffer: 16 * 32 bytes + 32 for value = 544 bytes
+                let mut encoded = [0u8; 544];
+                let mut offset = 0usize;
 
                 // Encode children
                 for child_option in children {
                     match child_option {
                         Some(child) => {
-                            encoded.extend_from_slice(child.hash().as_bytes());
+                            encoded[offset..offset + 32].copy_from_slice(child.hash().as_bytes());
                         }
                         None => {
-                            // Encode null child as 32 zero bytes
-                            encoded.extend_from_slice(&[0u8; 32]);
+                            // Already zero-initialized
                         }
                     }
+                    offset += 32;
                 }
 
                 // Encode value if present
-                match value {
-                    Some(v) => {
-                        encoded.extend_from_slice(v.as_bytes());
-                    }
-                    None => {
-                        // Encode null value as 32 zero bytes
-                        encoded.extend_from_slice(&[0u8; 32]);
-                    }
+                if let Some(v) = value {
+                    encoded[offset..offset + 32].copy_from_slice(v.as_bytes());
                 }
+                // else: already zero-initialized
 
                 hash_v2(DomainV2::StateNode, 1_234, 2, &encoded)
             }

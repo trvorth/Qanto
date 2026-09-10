@@ -274,18 +274,37 @@ pub fn encode_hash_frame_v2(
 }
 
 /// Hash a canonical payload with the byte-exact V2 SHA3-256 frame.
+///
+/// This uses incremental hashing (hasher.update) instead of allocating
+/// a full frame buffer, reducing memory pressure in hot paths.
 #[must_use]
 pub fn hash_v2(domain: DomainV2, chain_id: u32, schema: u16, payload: &[u8]) -> HashV2 {
-    let payload_length = payload.len() as u64;
     let mut hasher = Sha3_256::new();
     hasher.update(HASH_V2_MAGIC);
     hasher.update((HashSuiteV2::Sha3_256 as u16).to_be_bytes());
     hasher.update(domain.code().to_be_bytes());
     hasher.update(chain_id.to_be_bytes());
     hasher.update(schema.to_be_bytes());
-    hasher.update(payload_length.to_be_bytes());
+    hasher.update((payload.len() as u64).to_be_bytes());
     hasher.update(payload);
     HashV2(hasher.finalize().into())
+}
+
+/// Hash multiple payloads with the same domain/chain/schema sequentially.
+///
+/// This is a convenience function for batch hashing that avoids repeated
+/// function call overhead. For parallel batch hashing, use the `rayon`-based
+/// implementation in the `qanto-node` crate.
+pub fn hash_v2_batch(
+    domain: DomainV2,
+    chain_id: u32,
+    schema: u16,
+    payloads: &[&[u8]],
+) -> Vec<HashV2> {
+    payloads
+        .iter()
+        .map(|payload| hash_v2(domain, chain_id, schema, payload))
+        .collect()
 }
 
 /// Derive a typed V2 transaction ID from a validated canonical transaction body record.

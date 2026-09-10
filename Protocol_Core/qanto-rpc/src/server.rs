@@ -7,6 +7,10 @@ use tonic::{transport::Server, Request, Response, Status};
 use std::pin::Pin;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
+/// Generated protobuf bindings for Qanto RPC services.
+///
+/// This module contains the gRPC service definitions and message types
+/// auto-generated from the `qanto.proto` file.
 pub mod generated {
     #![allow(clippy::all)]
     tonic::include_proto!("qanto");
@@ -21,32 +25,56 @@ use generated::{
     SubmitTransactionResponse, SubscribeTransactionsRequest, WalletGetBalanceRequest,
 };
 
+/// Network performance and health metrics returned by [`get_network_stats`].
+///
+/// All fields use base types suitable for JSON serialization and dashboard rendering.
+///
+/// [`get_network_stats`]: QantoRpc::get_network_stats
 #[derive(Clone, Debug)]
 pub struct NetworkStats {
+    /// Current transactions per second.
     pub tps: f64,
+    /// Current blocks per second.
     pub bps: f64,
+    /// Number of transactions currently in the mempool.
     pub mempool_tx_count: u64,
+    /// Total size of the mempool in bytes.
     pub mempool_size_bytes: u64,
+    /// Number of connected P2P peers.
     pub connected_peers: u64,
+    /// Total number of blocks in the chain.
     pub block_count: u64,
+    /// Time to finality in milliseconds.
     pub finality_ms: u64,
+    /// Network throughput in megabits per second.
     pub network_throughput_mbps: f64,
 }
 
+/// Backend trait that RPC service implementations must satisfy.
+///
+/// This trait abstracts the chain, mempool, and wallet state so the gRPC layer
+/// remains transport-agnostic and testable with mock implementations.
 #[async_trait]
 pub trait RpcBackend: Send + Sync + 'static {
+    /// Submit a signed transaction to the mempool for broadcast.
     async fn submit_transaction(&self, tx: generated::Transaction) -> Result<(), String>;
+    /// Return the confirmed balance for the given address in base units.
     async fn get_balance(&self, address: String) -> Result<u128, String>;
+    /// Return the [`QantoBlock`] for the given block ID or height.
     async fn get_block(&self, block_id: String) -> Result<generated::QantoBlock, String>;
+    /// Return current network performance and health statistics.
     async fn get_network_stats(&self) -> Result<NetworkStats, String>;
+    /// Return a receiver that streams [`generated::BalanceUpdate`] events.
     fn balance_updates_receiver(
         &self,
     ) -> tokio::sync::broadcast::Receiver<generated::BalanceUpdate>;
+    /// Return a receiver that streams [`AddressTransactionEntry`] events.
     fn transaction_updates_receiver(
         &self,
     ) -> tokio::sync::broadcast::Receiver<AddressTransactionEntry>;
-    // Wallet-specific balance with unconfirmed delta
+    /// Return the confirmed balance and unconfirmed delta for a wallet address.
     async fn get_wallet_balance(&self, address: String) -> Result<(u128, u128), String>;
+    /// Return paginated transaction history for an address.
     async fn get_transactions_by_address(
         &self,
         address: String,
@@ -55,21 +83,27 @@ pub trait RpcBackend: Send + Sync + 'static {
     ) -> Result<(Vec<AddressTransactionEntry>, u64), String>;
 }
 
+/// gRPC service implementation that dispatches to a [`RpcBackend`].
 #[derive(Clone)]
 pub struct RpcService {
     backend: Arc<dyn RpcBackend>,
 }
 
 impl RpcService {
+    /// Create a new [`RpcService`] that dispatches RPC calls to `backend`.
     pub fn new(backend: Arc<dyn RpcBackend>) -> Self {
         Self { backend }
     }
 
+    /// Format a `u128` base-unit value as a decimal string for JSON responses.
+    ///
+    /// Representing monetary values as strings avoids JavaScript `Number`
+    /// precision loss for values exceeding 2^53.
     fn format_monetary_value(base_units: u128) -> String {
-        // Represent monetary values as base-unit strings to preserve full u128 precision.
         base_units.to_string()
     }
 
+    /// Parse a decimal string into a `u128`, returning an invalid-argument [`Status`] on failure.
     fn parse_monetary_u128(field: &'static str, value: &str) -> Result<u128, Box<Status>> {
         value.parse::<u128>().map_err(|_| {
             Box::new(Status::invalid_argument(format!(
@@ -78,6 +112,9 @@ impl RpcService {
         })
     }
 
+    /// Validate that all monetary fields in a [`generated::Transaction`] are valid `u128` strings.
+    ///
+    /// Returns `Status::invalid_argument` detailing the first invalid field encountered.
     fn validate_transaction_monetary_fields(
         tx: &generated::Transaction,
     ) -> Result<(), Box<Status>> {
@@ -329,6 +366,14 @@ impl WalletService for RpcService {
     }
 }
 
+/// Start the gRPC server, serving both [`QantoRpcServer`] and [`WalletServiceServer`].
+///
+/// The server listens on `addr` and dispatches incoming calls to `backend`.
+///
+/// # Errors
+///
+/// Returns [`tonic::transport::Error`] if the server fails to bind or encounters
+/// a transport-level error while serving.
 pub async fn start(
     addr: SocketAddr,
     backend: Arc<dyn RpcBackend>,

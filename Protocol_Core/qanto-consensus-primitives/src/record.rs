@@ -163,24 +163,35 @@ impl CanonicalRecord {
         Self { fields: Vec::new() }
     }
 
+    /// Create a new CanonicalRecord with pre-allocated capacity.
+    ///
+    /// Use when the number of fields is known in advance to avoid
+    /// reallocation during `push_*` calls.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            fields: Vec::with_capacity(capacity),
+        }
+    }
+
     pub fn push_u8(&mut self, field_id: u16, value: u8) -> Result<(), RecordError> {
-        self.push(field_id, WireType::U8, vec![value])
+        self.push_small(field_id, WireType::U8, value.to_be_bytes())
     }
 
     pub fn push_u16(&mut self, field_id: u16, value: u16) -> Result<(), RecordError> {
-        self.push(field_id, WireType::U16, value.to_be_bytes().to_vec())
+        self.push_small(field_id, WireType::U16, value.to_be_bytes())
     }
 
     pub fn push_u32(&mut self, field_id: u16, value: u32) -> Result<(), RecordError> {
-        self.push(field_id, WireType::U32, value.to_be_bytes().to_vec())
+        self.push_small(field_id, WireType::U32, value.to_be_bytes())
     }
 
     pub fn push_u64(&mut self, field_id: u16, value: u64) -> Result<(), RecordError> {
-        self.push(field_id, WireType::U64, value.to_be_bytes().to_vec())
+        self.push_small(field_id, WireType::U64, value.to_be_bytes())
     }
 
     pub fn push_u128(&mut self, field_id: u16, value: u128) -> Result<(), RecordError> {
-        self.push(field_id, WireType::U128, value.to_be_bytes().to_vec())
+        self.push_small(field_id, WireType::U128, value.to_be_bytes())
     }
 
     pub fn push_bytes(&mut self, field_id: u16, value: &[u8]) -> Result<(), RecordError> {
@@ -188,11 +199,40 @@ impl CanonicalRecord {
     }
 
     pub fn push_hash32(&mut self, field_id: u16, value: &[u8; 32]) -> Result<(), RecordError> {
-        self.push(field_id, WireType::Hash32, value.to_vec())
+        self.push_small(field_id, WireType::Hash32, *value)
     }
 
     pub fn push_bool(&mut self, field_id: u16, value: bool) -> Result<(), RecordError> {
-        self.push(field_id, WireType::Bool, vec![u8::from(value)])
+        self.push_small(field_id, WireType::Bool, [u8::from(value)])
+    }
+
+    /// Push a fixed-size value without heap allocation.
+    #[inline]
+    fn push_small<const N: usize>(
+        &mut self,
+        field_id: u16,
+        wire_type: WireType,
+        value: [u8; N],
+    ) -> Result<(), RecordError> {
+        if self.fields.len() == usize::from(u16::MAX) {
+            return Err(RecordError::TooManyFields);
+        }
+        if let Some(previous) = self.fields.last().map(|field| field.id) {
+            if field_id <= previous {
+                return Err(RecordError::FieldOutOfOrder {
+                    previous,
+                    next: field_id,
+                });
+            }
+        }
+        validate_wire_value(wire_type, &value, 0, false)
+            .map_err(|error| RecordError::InvalidValue { field_id, error })?;
+        self.fields.push(OwnedField {
+            id: field_id,
+            wire_type,
+            value: value.to_vec(),
+        });
+        Ok(())
     }
 
     /// Encode an order-sensitive sequence exactly as supplied.
