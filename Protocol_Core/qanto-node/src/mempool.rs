@@ -1184,7 +1184,7 @@ impl OptimizedMempool {
 
     /// Calculate dynamic fee threshold based on current mempool state
     #[allow(dead_code)]
-    async fn calculate_dynamic_fee_threshold(&self) -> u64 {
+    pub async fn calculate_dynamic_fee_threshold(&self) -> u64 {
         let current_size = self.current_size_bytes.load(Ordering::Relaxed);
         let capacity_ratio = current_size as f64 / self.max_size_bytes as f64;
 

@@ -170,7 +170,7 @@ mockall = "0.12.1"
 assert_cmd = "2.0.14"
 predicates = "3.1.0"
 proptest = "1.4"
-criterion = "0.8.2"
+criterion = { version = "0.5.1", features = ["html_reports", "async_tokio"] }
 primitive-types = "0.12"
 
 [[bench]]

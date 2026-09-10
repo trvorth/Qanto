@@ -53,3 +53,6 @@ pub use transaction_v2::sign_transaction_body_v2;
 
 #[cfg(test)]
 mod proptest;
+
+#[cfg(test)]
+mod security_tests;
