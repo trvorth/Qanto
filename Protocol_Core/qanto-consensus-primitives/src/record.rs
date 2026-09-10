@@ -246,7 +246,8 @@ impl CanonicalRecord {
         self.push(field_id, WireType::Sequence, value)
     }
 
-    /// Encode a set by sorting complete encoded elements and rejecting duplicates.
+    /// Encode a set by sorting complete encoded elements and rejecting
+    /// duplicates.
     pub fn push_set_sequence(
         &mut self,
         field_id: u16,
@@ -352,7 +353,8 @@ fn encode_sequence(
             });
         }
     }
-    // Pre-allocate: 1 (element_type) + 4 (count) + sum of (4 (length) + element.len())
+    // Pre-allocate: 1 (element_type) + 4 (count) + sum of (4 (length) +
+    // element.len())
     let payload_size: usize = elements.iter().map(|e| 4 + e.len()).sum();
     let mut value = Vec::with_capacity(1 + 4 + payload_size);
     value.push(element_type.code());

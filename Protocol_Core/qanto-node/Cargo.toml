@@ -185,6 +185,10 @@ path = "benches/record_bench.rs"
 name = "signature_bench"
 path = "benches/signature_bench.rs"
 
+[[bench]]
+name = "comprehensive_bench"
+path = "benches/comprehensive_bench.rs"
+
 [features]
 analyzer = [] # Dummy feature for rust-analyzer compatibility
 real-zk-verifier = []

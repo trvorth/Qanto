@@ -13,7 +13,8 @@
 //! And property-based tests for:
 //! - Serialization/deserialization roundtrip for all types
 //! - Hash function determinism
-//! - Fee model properties (non-negative, monotonic with tx size, overflow protection)
+//! - Fee model properties (non-negative, monotonic with tx size, overflow
+//!   protection)
 //! - Merkle tree properties (proof verification, leaf inclusion)
 //! - Address derivation determinism
 //! - Nonce sequence validity
@@ -21,17 +22,14 @@
 
 #![allow(clippy::unusual_byte_groupings)]
 
-use qanto_consensus_primitives::hash::{
-    hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, WorkHashV2,
+use qanto_consensus_primitives::{
+    hash::{hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, WorkHashV2},
+    merkle::{self, MerkleError},
+    pow::{self, PowError},
+    record::{CanonicalRecord, DecodedRecord, RecordError, ValueError, WireType},
+    state::StateTrie,
+    transaction::{Transaction, TransactionError},
 };
-use qanto_consensus_primitives::merkle::{self, MerkleError};
-use qanto_consensus_primitives::pow::{self, PowError};
-use qanto_consensus_primitives::record::{
-    CanonicalRecord, DecodedRecord, RecordError, ValueError, WireType,
-};
-use qanto_consensus_primitives::state::StateTrie;
-use qanto_consensus_primitives::transaction::{Transaction, TransactionError};
-
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 
 const TESTNET_CHAIN_ID: u32 = 0x5141_4E54;
@@ -390,7 +388,10 @@ mod canonical_record_roundtrip_fuzz {
 
         assert_eq!(decoded.field(1).unwrap().value, &[0, 0, 0, 42]);
         assert_eq!(decoded.field(2).unwrap().value, &[0xabu8; 32]);
-        assert_eq!(decoded.field(3).unwrap().value, &[0, 0, 0, 0, 7, 91, 205, 21]);
+        assert_eq!(
+            decoded.field(3).unwrap().value,
+            &[0, 0, 0, 0, 7, 91, 205, 21]
+        );
         assert_eq!(decoded.field(4).unwrap().value, b"test data");
         assert_eq!(decoded.field(5).unwrap().value, &[1]);
         assert_eq!(decoded.field(6).unwrap().value.len(), 16);
@@ -401,12 +402,13 @@ mod canonical_record_roundtrip_fuzz {
         // Truncated input should fail gracefully
         let truncated_inputs: Vec<Vec<u8>> = vec![
             vec![],
-            vec![0x00],                                     // Incomplete field count
-            vec![0x00, 0x01],                               // Field count says 1 but no fields
-            vec![0x00, 0x01, 0x00],                         // Incomplete field ID
-            vec![0x00, 0x01, 0x00, 0x01],                   // Field ID but no wire type
-            vec![0x00, 0x01, 0x00, 0x01, 0x04],             // Wire type but no length
-            vec![0x00, 0x01, 0x00, 0x01, 0x04, 0x00],       // Incomplete length
+            vec![0x00],                                           // Incomplete field count
+            vec![0x00, 0x01],                                     /* Field count says 1 but no
+                                                                   * fields */
+            vec![0x00, 0x01, 0x00],                   // Incomplete field ID
+            vec![0x00, 0x01, 0x00, 0x01],             // Field ID but no wire type
+            vec![0x00, 0x01, 0x00, 0x01, 0x04],       // Wire type but no length
+            vec![0x00, 0x01, 0x00, 0x01, 0x04, 0x00], // Incomplete length
             vec![0x00, 0x01, 0x00, 0x01, 0x04, 0x00, 0x00], // Incomplete length
             vec![0x00, 0x01, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00], // Incomplete length
             vec![0x00, 0x01, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00, 0x08], // Length says 8 but no data
@@ -468,12 +470,12 @@ mod canonical_record_roundtrip_fuzz {
     #[test]
     fn test_decode_non_canonical_field_order() {
         let mut input = vec![0x00, 0x02]; // 2 fields
-        // Field 2 first
+                                          // Field 2 first
         input.extend_from_slice(&[0x00, 0x02]); // Field ID 2
         input.push(0x04); // u64
         input.extend_from_slice(&[0x00, 0x00, 0x00, 0x08]); // Length 8
         input.extend_from_slice(&[0u8; 8]); // Value
-        // Field 1 second (decreasing order - invalid)
+                                            // Field 1 second (decreasing order - invalid)
         input.extend_from_slice(&[0x00, 0x01]); // Field ID 1
         input.push(0x04); // u64
         input.extend_from_slice(&[0x00, 0x00, 0x00, 0x08]); // Length 8
@@ -492,12 +494,12 @@ mod canonical_record_roundtrip_fuzz {
     #[test]
     fn test_decode_duplicate_field_ids() {
         let mut input = vec![0x00, 0x02]; // 2 fields
-        // Field 1
+                                          // Field 1
         input.extend_from_slice(&[0x00, 0x01]); // Field ID 1
         input.push(0x04); // u64
         input.extend_from_slice(&[0x00, 0x00, 0x00, 0x08]); // Length 8
         input.extend_from_slice(&[0u8; 8]); // Value
-        // Field 1 again (duplicate)
+                                            // Field 1 again (duplicate)
         input.extend_from_slice(&[0x00, 0x01]); // Field ID 1
         input.push(0x04); // u64
         input.extend_from_slice(&[0x00, 0x00, 0x00, 0x08]); // Length 8
@@ -914,7 +916,11 @@ mod hash_function_fuzz {
     #[test]
     fn test_hash_empty_input() {
         let hash = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, b"");
-        assert_ne!(hash, HashV2::ZERO, "Empty input should not produce zero hash");
+        assert_ne!(
+            hash,
+            HashV2::ZERO,
+            "Empty input should not produce zero hash"
+        );
     }
 
     #[test]
@@ -1364,7 +1370,8 @@ mod state_trie_fuzz {
 
     #[test]
     fn test_state_trie_single_key() {
-        // The StateTrie is a simplified implementation that stores a single key-value pair
+        // The StateTrie is a simplified implementation that stores a single key-value
+        // pair
         let mut trie = StateTrie::new();
 
         let key1 = HashV2::from_bytes([0xaau8; 32]);
@@ -1429,7 +1436,9 @@ mod consensus_parameters_fuzz {
 
     #[test]
     fn test_is_v2_active_with_various_heights() {
-        use qanto_consensus_primitives::consensus_parameters::{is_v2_active, ConsensusParametersV2};
+        use qanto_consensus_primitives::consensus_parameters::{
+            is_v2_active, ConsensusParametersV2,
+        };
 
         let params = ConsensusParametersV2::for_testnet_candidate();
 
@@ -1442,7 +1451,9 @@ mod consensus_parameters_fuzz {
 
     #[test]
     fn test_is_v2_active_with_legacy_params() {
-        use qanto_consensus_primitives::consensus_parameters::{is_v2_active, ConsensusParametersV2};
+        use qanto_consensus_primitives::consensus_parameters::{
+            is_v2_active, ConsensusParametersV2,
+        };
 
         let params = ConsensusParametersV2::for_private_engineering();
 
@@ -1466,16 +1477,16 @@ mod v2_transaction_fuzz {
         use qanto_consensus_primitives::v2_records::transaction_body_v2;
 
         let body = transaction_body_v2(
-            1,                                                     // kind
-            100,                                                   // nonce
-            100_000,                                               // gas_limit
-            20_000_000_000,                                        // gas_price
-            0,                                                     // priority_fee
-            HashV2::ZERO,                                          // sender
-            HashV2::from_bytes([0xabu8; 32]),                      // receiver
-            1_000_000_000_000_000_000u128,                         // value
-            b"test data",                                          // payload
-            CHAIN_ID,                                              // chain_id
+            1,                                                                        // kind
+            100,                                                                      // nonce
+            100_000,                                                                  // gas_limit
+            20_000_000_000,                                                           // gas_price
+            0,                                // priority_fee
+            HashV2::ZERO,                     // sender
+            HashV2::from_bytes([0xabu8; 32]), // receiver
+            1_000_000_000_000_000_000u128,    // value
+            b"test data",                     // payload
+            CHAIN_ID,                         // chain_id
             qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial, // schema
         );
 

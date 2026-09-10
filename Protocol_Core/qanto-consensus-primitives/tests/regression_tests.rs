@@ -1,4 +1,5 @@
-//! Regression tests for Qanto consensus primitives — comprehensive edge case coverage.
+//! Regression tests for Qanto consensus primitives — comprehensive edge case
+//! coverage.
 //!
 //! This module extends edge_case_tests.rs with additional regression tests for:
 //! - Transaction validation rejecting all malformed inputs
@@ -10,20 +11,19 @@
 
 #![allow(clippy::unusual_byte_groupings)]
 
-use qanto_consensus_primitives::consensus_parameters::{
-    is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
+use qanto_consensus_primitives::{
+    consensus_parameters::{
+        is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
+    },
+    hash::{hash_v2, AccountIdV2, DomainV2, HashV2, TxIdV2},
+    identity_v2::account_id_v2,
+    merkle::{self, MerkleError},
+    record::{CanonicalRecord, DecodedRecord, RecordError, ValueError, WireType},
+    state::{StateError, StateTrie},
+    transaction::{Transaction, TransactionError},
+    transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
+    v2_records::transaction_body_v2,
 };
-use qanto_consensus_primitives::hash::{hash_v2, AccountIdV2, DomainV2, HashV2, TxIdV2};
-use qanto_consensus_primitives::identity_v2::account_id_v2;
-use qanto_consensus_primitives::merkle::{self, MerkleError};
-use qanto_consensus_primitives::record::{
-    CanonicalRecord, DecodedRecord, RecordError, ValueError, WireType,
-};
-use qanto_consensus_primitives::state::{StateError, StateTrie};
-use qanto_consensus_primitives::transaction::{Transaction, TransactionError};
-use qanto_consensus_primitives::transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2};
-use qanto_consensus_primitives::v2_records::transaction_body_v2;
-
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 use rand::SeedableRng;
 
@@ -431,9 +431,12 @@ mod transaction_malformed_input_tests {
 
 #[cfg(test)]
 mod block_validation_tests {
+    use qanto_consensus_primitives::{
+        block::{Block, BlockError},
+        hash::{BlockIdV2, StateRootV2, TxIdV2},
+    };
+
     use super::*;
-    use qanto_consensus_primitives::block::{Block, BlockError};
-    use qanto_consensus_primitives::hash::{BlockIdV2, StateRootV2, TxIdV2};
 
     const TEST_CHAIN_ID: u32 = 1_234;
     const TEST_SCHEMA: u16 = 2;

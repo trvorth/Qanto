@@ -13,8 +13,8 @@
 #![cfg(test)]
 
 use qanto_consensus_primitives::{
-    hash::{hash_v2, DomainV2, HashV2},
     consensus_parameters::SchemaVersion,
+    hash::{hash_v2, DomainV2, HashV2},
 };
 
 /// Represents a validator in the BFT consensus
@@ -195,12 +195,7 @@ impl FinalityGadget {
 
 /// Create a test validator with a given seed
 fn create_validator(seed: u8, stake: u64) -> Validator {
-    let id = hash_v2(
-        DomainV2::ValidatorId,
-        0,
-        0,
-        &[seed; 32],
-    );
+    let id = hash_v2(DomainV2::ValidatorId, 0, 0, &[seed; 32]);
     Validator { id, stake }
 }
 
@@ -242,10 +237,7 @@ fn test_validator_set_update() {
     let validators = vec![create_validator(1, 100)];
     let mut gadget = FinalityGadget::new(validators);
 
-    let new_validators = vec![
-        create_validator(2, 150),
-        create_validator(3, 250),
-    ];
+    let new_validators = vec![create_validator(2, 150), create_validator(3, 250)];
     assert!(gadget.update_validator_set(new_validators).is_ok());
     assert_eq!(gadget.total_stake(), 400);
 }
@@ -295,12 +287,16 @@ fn test_finalization_requires_two_thirds_majority() {
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
 
     // Vote from validator 1 (100 stake) - not enough
-    gadget.submit_vote(create_vote(validators[0].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash, 1))
+        .unwrap();
     assert!(!gadget.try_finalize(1, block_hash).unwrap());
     assert_eq!(gadget.finalized_height(), 0);
 
     // Vote from validator 2 (100 stake) - now 200/300 = 2/3
-    gadget.submit_vote(create_vote(validators[1].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[1].id, block_hash, 1))
+        .unwrap();
     assert!(gadget.try_finalize(1, block_hash).unwrap());
     assert_eq!(gadget.finalized_height(), 1);
     assert_eq!(gadget.finalized_hash(), Some(block_hash));
@@ -321,13 +317,21 @@ fn test_finalization_with_uneven_stakes() {
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
 
     // Votes from validators 1+2+3 = 600 (not enough)
-    gadget.submit_vote(create_vote(validators[0].id, block_hash, 1)).unwrap();
-    gadget.submit_vote(create_vote(validators[1].id, block_hash, 1)).unwrap();
-    gadget.submit_vote(create_vote(validators[2].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash, 1))
+        .unwrap();
+    gadget
+        .submit_vote(create_vote(validators[1].id, block_hash, 1))
+        .unwrap();
+    gadget
+        .submit_vote(create_vote(validators[2].id, block_hash, 1))
+        .unwrap();
     assert!(!gadget.try_finalize(1, block_hash).unwrap());
 
     // Add validator 4 = 1000 (enough)
-    gadget.submit_vote(create_vote(validators[3].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[3].id, block_hash, 1))
+        .unwrap();
     assert!(gadget.try_finalize(1, block_hash).unwrap());
 }
 
@@ -344,14 +348,22 @@ fn test_finalization_at_higher_height() {
     let block_hash_2 = hash_v2(DomainV2::BlockCore, 0, 0, b"block-2");
 
     // Finalize block at height 1
-    gadget.submit_vote(create_vote(validators[0].id, block_hash_1, 1)).unwrap();
-    gadget.submit_vote(create_vote(validators[1].id, block_hash_1, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash_1, 1))
+        .unwrap();
+    gadget
+        .submit_vote(create_vote(validators[1].id, block_hash_1, 1))
+        .unwrap();
     assert!(gadget.try_finalize(1, block_hash_1).unwrap());
     assert_eq!(gadget.finalized_height(), 1);
 
     // Try to finalize block at height 2
-    gadget.submit_vote(create_vote(validators[0].id, block_hash_2, 2)).unwrap();
-    gadget.submit_vote(create_vote(validators[1].id, block_hash_2, 2)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash_2, 2))
+        .unwrap();
+    gadget
+        .submit_vote(create_vote(validators[1].id, block_hash_2, 2))
+        .unwrap();
     assert!(gadget.try_finalize(2, block_hash_2).unwrap());
     assert_eq!(gadget.finalized_height(), 2);
 }
@@ -369,8 +381,12 @@ fn test_cannot_finalize_lower_height_after_finalization() {
     let block_hash_2 = hash_v2(DomainV2::BlockCore, 0, 0, b"block-2");
 
     // Finalize block at height 2 first
-    gadget.submit_vote(create_vote(validators[0].id, block_hash_2, 2)).unwrap();
-    gadget.submit_vote(create_vote(validators[1].id, block_hash_2, 2)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash_2, 2))
+        .unwrap();
+    gadget
+        .submit_vote(create_vote(validators[1].id, block_hash_2, 2))
+        .unwrap();
     assert!(gadget.try_finalize(2, block_hash_2).unwrap());
 
     // Try to vote on height 1 (should fail)
@@ -427,14 +443,18 @@ fn test_check_equivocation_function() {
     assert!(!gadget.check_equivocation(&validators[0].id, 1));
 
     // Submit first vote
-    gadget.submit_vote(create_vote(validators[0].id, block_hash_1, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash_1, 1))
+        .unwrap();
 
     // Still no equivocation (only one vote)
     assert!(!gadget.check_equivocation(&validators[0].id, 1));
 
     // Manually add a second vote with different hash to simulate equivocation
     // (since submit_vote would reject it)
-    gadget.votes.push(create_vote(validators[0].id, block_hash_2, 1));
+    gadget
+        .votes
+        .push(create_vote(validators[0].id, block_hash_2, 1));
 
     // Now equivocation should be detected
     assert!(gadget.check_equivocation(&validators[0].id, 1));
@@ -442,10 +462,7 @@ fn test_check_equivocation_function() {
 
 #[test]
 fn test_get_equivalating_validators() {
-    let validators = vec![
-        create_validator(1, 100),
-        create_validator(2, 100),
-    ];
+    let validators = vec![create_validator(1, 100), create_validator(2, 100)];
     let mut gadget = FinalityGadget::new(validators.clone());
 
     let block_hash_1 = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
@@ -455,8 +472,12 @@ fn test_get_equivalating_validators() {
     assert!(gadget.get_equivalating_validators(1).is_empty());
 
     // Validator 1 equivocates
-    gadget.submit_vote(create_vote(validators[0].id, block_hash_1, 1)).unwrap();
-    gadget.votes.push(create_vote(validators[0].id, block_hash_2, 1));
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash_1, 1))
+        .unwrap();
+    gadget
+        .votes
+        .push(create_vote(validators[0].id, block_hash_2, 1));
 
     let equivocators = gadget.get_equivalating_validators(1);
     assert_eq!(equivocators.len(), 1);
@@ -471,8 +492,12 @@ fn test_no_equivocation_for_same_block() {
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
 
     // Two votes for the same block at the same height (duplicate, not equivocation)
-    gadget.submit_vote(create_vote(validators[0].id, block_hash, 1)).unwrap();
-    gadget.submit_vote(create_vote(validators[0].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash, 1))
+        .unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash, 1))
+        .unwrap();
 
     assert!(!gadget.check_equivocation(&validators[0].id, 1));
 }
@@ -486,10 +511,14 @@ fn test_equivocation_only_at_same_height() {
     let block_hash_2 = hash_v2(DomainV2::BlockCore, 0, 0, b"block-2");
 
     // Vote for block-1 at height 1
-    gadget.submit_vote(create_vote(validators[0].id, block_hash_1, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash_1, 1))
+        .unwrap();
 
     // Vote for block-2 at height 2 (different height, not equivocation)
-    gadget.submit_vote(create_vote(validators[0].id, block_hash_2, 2)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash_2, 2))
+        .unwrap();
 
     // No equivocation at either height
     assert!(!gadget.check_equivocation(&validators[0].id, 1));
@@ -513,7 +542,9 @@ fn test_single_validator_can_finalize() {
     let mut gadget = FinalityGadget::new(validators.clone());
 
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
-    gadget.submit_vote(create_vote(validators[0].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash, 1))
+        .unwrap();
 
     // 100 * 3 = 300 >= 100 * 2 = 200, so should finalize
     assert!(gadget.try_finalize(1, block_hash).unwrap());
@@ -537,16 +568,16 @@ fn test_invalid_signature_rejected() {
 #[test]
 fn test_finalization_with_many_validators() {
     // Create 100 validators
-    let validators: Vec<Validator> = (0..100)
-        .map(|i| create_validator(i as u8, 100))
-        .collect();
+    let validators: Vec<Validator> = (0..100).map(|i| create_validator(i as u8, 100)).collect();
     let mut gadget = FinalityGadget::new(validators.clone());
 
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
 
     // Vote with 67 validators (6700 stake out of 10000 = 67% > 66.67%)
     for i in 0..67 {
-        gadget.submit_vote(create_vote(validators[i].id, block_hash, 1)).unwrap();
+        gadget
+            .submit_vote(create_vote(validators[i].id, block_hash, 1))
+            .unwrap();
     }
 
     assert!(gadget.try_finalize(1, block_hash).unwrap());
@@ -566,21 +597,24 @@ fn test_just_below_threshold_does_not_finalize() {
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
 
     // Only 1 validator votes (100 stake, 100*3=300 < 300*2=600)
-    gadget.submit_vote(create_vote(validators[0].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash, 1))
+        .unwrap();
     assert!(!gadget.try_finalize(1, block_hash).unwrap());
 }
 
 #[test]
 fn test_finalization_preserves_block_hash() {
-    let validators = vec![
-        create_validator(1, 100),
-        create_validator(2, 100),
-    ];
+    let validators = vec![create_validator(1, 100), create_validator(2, 100)];
     let mut gadget = FinalityGadget::new(validators.clone());
 
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"finalized-block");
-    gadget.submit_vote(create_vote(validators[0].id, block_hash, 1)).unwrap();
-    gadget.submit_vote(create_vote(validators[1].id, block_hash, 1)).unwrap();
+    gadget
+        .submit_vote(create_vote(validators[0].id, block_hash, 1))
+        .unwrap();
+    gadget
+        .submit_vote(create_vote(validators[1].id, block_hash, 1))
+        .unwrap();
 
     assert!(gadget.try_finalize(1, block_hash).unwrap());
     assert_eq!(gadget.finalized_hash(), Some(block_hash));
@@ -588,17 +622,23 @@ fn test_finalization_preserves_block_hash() {
 
 #[test]
 fn test_multiple_heights_finalization() {
-    let validators = vec![
-        create_validator(1, 100),
-        create_validator(2, 100),
-    ];
+    let validators = vec![create_validator(1, 100), create_validator(2, 100)];
     let mut gadget = FinalityGadget::new(validators.clone());
 
     // Finalize at multiple heights
     for height in 1..=5 {
-        let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, &format!("block-{}", height).into_bytes());
-        gadget.submit_vote(create_vote(validators[0].id, block_hash, height)).unwrap();
-        gadget.submit_vote(create_vote(validators[1].id, block_hash, height)).unwrap();
+        let block_hash = hash_v2(
+            DomainV2::BlockCore,
+            0,
+            0,
+            &format!("block-{}", height).into_bytes(),
+        );
+        gadget
+            .submit_vote(create_vote(validators[0].id, block_hash, height))
+            .unwrap();
+        gadget
+            .submit_vote(create_vote(validators[1].id, block_hash, height))
+            .unwrap();
         assert!(gadget.try_finalize(height, block_hash).unwrap());
     }
 

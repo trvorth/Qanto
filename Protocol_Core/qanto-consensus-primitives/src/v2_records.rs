@@ -1,6 +1,7 @@
-//! Canonical V2 record schemas and builder functions for every consensus-visible V2 object.
-//! Every function returns a CanonicalRecord ready for .finish() and hash_v2.
-//! No function in this module performs hashing; it only constructs canonical payloads.
+//! Canonical V2 record schemas and builder functions for every
+//! consensus-visible V2 object. Every function returns a CanonicalRecord ready
+//! for .finish() and hash_v2. No function in this module performs hashing; it
+//! only constructs canonical payloads.
 
 use crate::{
     consensus_parameters::SchemaVersion,
@@ -8,7 +9,8 @@ use crate::{
     record::{CanonicalRecord, FieldSpec, SequenceSemantics, SequenceSpec, WireType},
 };
 
-/// FieldSpec arrays for schema-aware decoding. Keep in sync with builder functions.
+/// FieldSpec arrays for schema-aware decoding. Keep in sync with builder
+/// functions.
 pub const TX_BODY_SPECS: &[FieldSpec] = &[
     FieldSpec {
         id: 1,

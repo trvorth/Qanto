@@ -39,7 +39,8 @@ impl StateRootRecordV2 {
 }
 
 /// Derive StateRootV2 from a state tree root hash.
-/// StateRootV2 = hash_v2(DomainV2::StateRoot, chain_id, schema, canonical_record(root_hash))
+/// StateRootV2 = hash_v2(DomainV2::StateRoot, chain_id, schema,
+/// canonical_record(root_hash))
 pub fn state_root_v2(root_hash: HashV2, chain_id: u32, schema: SchemaVersion) -> StateRootV2 {
     let record = state_root_record(root_hash);
     let bytes = record.finish();

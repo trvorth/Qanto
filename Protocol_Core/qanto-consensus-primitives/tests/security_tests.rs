@@ -725,7 +725,8 @@ fn test_nonce_replay_protection() {
     assert_ne!(body1.tx_id, body3.tx_id);
 }
 
-/// Test that the hash frame includes payload length to prevent length extension attacks.
+/// Test that the hash frame includes payload length to prevent length extension
+/// attacks.
 ///
 /// The V2 hash frame includes the payload length, which prevents
 /// length extension attacks where an attacker appends data to a hash.

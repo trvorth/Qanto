@@ -180,8 +180,8 @@ impl Transaction {
             if self.to != [0u8; 20] {
                 return Err(TransactionError::InvalidCoinbase);
             }
-            // Coinbase transaction typically has no signature in many implementations
-            // but we'll allow it for flexibility
+            // Coinbase transaction typically has no signature in many
+            // implementations but we'll allow it for flexibility
         } else {
             // Regular transaction must not be coinbase
             // Additional validation would go here (signatures, nonce, etc.)
@@ -221,11 +221,13 @@ impl Transaction {
         if self.gas_limit == 0 {
             return Err(TransactionError::InsufficientFees);
         }
-        // In a real implementation, we'd check gas_price * gas_limit against account balance
+        // In a real implementation, we'd check gas_price * gas_limit against account
+        // balance
         Ok(())
     }
 
-    /// Validate that value is non-negative (always true for u128, but kept for completeness)
+    /// Validate that value is non-negative (always true for u128, but kept for
+    /// completeness)
     fn validate_value_non_negative(&self) -> Result<(), TransactionError> {
         // u128 is always non-negative
         Ok(())

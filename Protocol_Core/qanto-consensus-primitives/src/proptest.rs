@@ -1,13 +1,17 @@
 //! Property-based tests for Qanto consensus primitives.
 //!
-//! These tests verify fundamental invariants that must hold for arbitrary inputs:
-//! - Hash determinism (same input → same hash, different inputs → different hashes)
+//! These tests verify fundamental invariants that must hold for arbitrary
+//! inputs:
+//! - Hash determinism (same input → same hash, different inputs → different
+//!   hashes)
 //! - Canonical record field ordering (fields must be strictly increasing)
 //! - Arithmetic operations respect protocol invariants
 //! - Encoding roundtrips preserve data
 
-use crate::hash::{hash_v2, DomainV2, HashV2};
-use crate::record::CanonicalRecord;
+use crate::{
+    hash::{hash_v2, DomainV2, HashV2},
+    record::CanonicalRecord,
+};
 
 // ─── Hash Invariants ──────────────────────────────────────────────────────
 

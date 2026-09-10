@@ -1,7 +1,8 @@
 //! QCP-018 Bridge Security Tests
 //!
 //! This module tests the bridge security mechanisms as specified in QCP-018.
-//! The bridge enables cross-chain asset transfers between Qanto and other chains.
+//! The bridge enables cross-chain asset transfers between Qanto and other
+//! chains.
 //!
 //! Tests cover:
 //! - Bridge verifier activation and deactivation
@@ -14,8 +15,8 @@
 #![cfg(test)]
 
 use qanto_consensus_primitives::{
-    hash::{hash_v2, DomainV2, HashV2},
     consensus_parameters::SchemaVersion,
+    hash::{hash_v2, DomainV2, HashV2},
 };
 
 /// Represents a bridge verifier (multi-sig participant)
@@ -270,7 +271,8 @@ impl BridgeSecurity {
         }
 
         let total_active = self.total_active_weight();
-        // Check if we have enough weight: total_weight * denominator >= total_active * numerator
+        // Check if we have enough weight: total_weight * denominator >= total_active *
+        // numerator
         if total_weight * self.threshold_denominator >= total_active * self.threshold_numerator {
             Ok(())
         } else {
@@ -366,10 +368,7 @@ fn test_activate_verifier() {
 
 #[test]
 fn test_deactivate_verifier() {
-    let verifiers = vec![
-        create_verifier(1, 100, true),
-        create_verifier(2, 100, true),
-    ];
+    let verifiers = vec![create_verifier(1, 100, true), create_verifier(2, 100, true)];
     let mut bridge = BridgeSecurity::new(verifiers.clone(), 2, 3, 6);
     assert_eq!(bridge.total_active_weight(), 200);
 
@@ -603,10 +602,7 @@ fn test_multisig_with_unknown_verifier() {
 
 #[test]
 fn test_multisig_with_wrong_operation_hash() {
-    let verifiers = vec![
-        create_verifier(1, 100, true),
-        create_verifier(2, 100, true),
-    ];
+    let verifiers = vec![create_verifier(1, 100, true), create_verifier(2, 100, true)];
     let bridge = BridgeSecurity::new(verifiers.clone(), 2, 3, 6);
 
     let operation_hash = hash_v2(DomainV2::BridgeClaim, 0, 0, b"operation");
@@ -625,10 +621,7 @@ fn test_multisig_with_wrong_operation_hash() {
 
 #[test]
 fn test_multisig_with_invalid_signature() {
-    let verifiers = vec![
-        create_verifier(1, 100, true),
-        create_verifier(2, 100, true),
-    ];
+    let verifiers = vec![create_verifier(1, 100, true), create_verifier(2, 100, true)];
     let bridge = BridgeSecurity::new(verifiers.clone(), 2, 3, 6);
 
     let operation_hash = hash_v2(DomainV2::BridgeClaim, 0, 0, b"operation");
@@ -720,10 +713,7 @@ fn test_withdrawal_rejected_when_paused() {
 
 #[test]
 fn test_multisig_rejected_when_paused() {
-    let verifiers = vec![
-        create_verifier(1, 100, true),
-        create_verifier(2, 100, true),
-    ];
+    let verifiers = vec![create_verifier(1, 100, true), create_verifier(2, 100, true)];
     let mut bridge = BridgeSecurity::new(verifiers.clone(), 2, 3, 6);
 
     bridge.pause();

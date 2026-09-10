@@ -1,7 +1,9 @@
-use crate::hash::{BlockIdV2, HashV2, StateRootV2, TxIdV2};
-use crate::record::{
-    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-    WireType,
+use crate::{
+    hash::{BlockIdV2, HashV2, StateRootV2, TxIdV2},
+    record::{
+        CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
+        WireType,
+    },
 };
 
 /// Error returned when a block fails consensus validation.
@@ -165,8 +167,9 @@ impl Block {
 
     /// Validate that the merkle root matches the transactions.
     fn validate_merkle_root(&self) -> Result<(), BlockError> {
-        // For simplicity in V2, we'll just check that we have the right number of transactions
-        // A full merkle implementation would compute the root from the transactions
+        // For simplicity in V2, we'll just check that we have the right number of
+        // transactions A full merkle implementation would compute the root from
+        // the transactions
         if self.transactions.is_empty() {
             // Empty block should have zero merkle root
             if self.tx_merkle_root.as_bytes() != &[0u8; 32] {
@@ -296,7 +299,8 @@ mod tests {
         let mut hash = [0u8; 32];
         hash[0] = 1;
         block.prev_block_id = BlockIdV2::from_hash(HashV2::from_slice(&hash));
-        // Non-genesis blocks need non-zero state_root and proper timestamp/difficulty/nonce
+        // Non-genesis blocks need non-zero state_root and proper
+        // timestamp/difficulty/nonce
         block.state_root = StateRootV2::from_hash(HashV2::from_slice(&[2u8; 32]));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1234567890;

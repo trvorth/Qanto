@@ -1,4 +1,5 @@
 use core::fmt;
+
 use sha3::{Digest, Sha3_256};
 
 /// Fixed eight-byte discriminator for every V2 hash frame.
@@ -307,7 +308,8 @@ pub fn hash_v2_batch(
         .collect()
 }
 
-/// Derive a typed V2 transaction ID from a validated canonical transaction body record.
+/// Derive a typed V2 transaction ID from a validated canonical transaction body
+/// record.
 #[must_use]
 pub fn transaction_id_v2(chain_id: u32, schema: u16, transaction_body: &[u8]) -> TxIdV2 {
     TxIdV2::from_hash(hash_v2(

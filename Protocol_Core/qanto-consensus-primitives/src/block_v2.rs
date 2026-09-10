@@ -1,9 +1,9 @@
 //! V2 canonical block core, Merkle tree, chain work, and BlockIdV2 derivation.
 
-use crate::hash::{hash_v2, BlockIdV2, DomainV2, HashV2, TxIdV2, WorkHashV2};
-use crate::record::CanonicalRecord;
-use crate::v2_records::{
-    block_core_v2, pow_work_record, tx_merkle_leaf, tx_merkle_node, tx_merkle_root,
+use crate::{
+    hash::{hash_v2, BlockIdV2, DomainV2, HashV2, TxIdV2, WorkHashV2},
+    record::CanonicalRecord,
+    v2_records::{block_core_v2, pow_work_record, tx_merkle_leaf, tx_merkle_node, tx_merkle_root},
 };
 
 /// V2 BlockCore with canonical encoding.
@@ -104,8 +104,8 @@ pub fn build_tx_merkle_root_v2(tx_ids: &[TxIdV2]) -> HashV2 {
 }
 
 /// Compute cumulative chain work (sum of block work) as u128.
-/// Block work = floor((2^256 - 1) / difficulty) + 1  (approximate expected work)
-/// For exact implementation, we use the integral formulation.
+/// Block work = floor((2^256 - 1) / difficulty) + 1  (approximate expected
+/// work) For exact implementation, we use the integral formulation.
 pub fn compute_chain_work_v2(parent_chain_work: u128, difficulty: u64) -> u128 {
     // Exact: work = (2^256) / difficulty
     // We compute using u256 via u128 pairs for 256-bit precision

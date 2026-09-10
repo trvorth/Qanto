@@ -95,7 +95,8 @@ fn combine_hashes(left: &HashV2, right: &HashV2) -> HashV2 {
 /// * `leaf_index` - The index of the leaf to generate a proof for
 ///
 /// # Returns
-/// * `Ok((root, proof))` where root is the Merkle root and proof is the Merkle proof
+/// * `Ok((root, proof))` where root is the Merkle root and proof is the Merkle
+///   proof
 /// * `Err(MerkleError)` if the operation fails
 pub fn merkle_root_and_proof(
     leaves: &[HashV2],
@@ -202,8 +203,7 @@ pub fn verify_merkle_proof(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash_v2;
-    use crate::{DomainV2, HashV2};
+    use crate::{hash_v2, DomainV2, HashV2};
 
     const TEST_CHAIN_ID: u32 = 1_234;
     const TEST_SCHEMA: u16 = 2;

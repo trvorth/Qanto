@@ -8,15 +8,14 @@
 
 #![allow(clippy::unusual_byte_groupings)]
 
-use qanto_consensus_primitives::hash::{
-    hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, WorkHashV2,
+use qanto_consensus_primitives::{
+    hash::{hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, WorkHashV2},
+    merkle::{self, MerkleError},
+    pow::{self, PowError},
+    record::{CanonicalRecord, DecodedRecord, WireType},
+    state::StateTrie,
+    transaction::Transaction,
 };
-use qanto_consensus_primitives::merkle::{self, MerkleError};
-use qanto_consensus_primitives::pow::{self, PowError};
-use qanto_consensus_primitives::record::{CanonicalRecord, DecodedRecord, WireType};
-use qanto_consensus_primitives::state::StateTrie;
-use qanto_consensus_primitives::transaction::Transaction;
-
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 
 const CHAIN_ID: u32 = 0x5141_4E54;
@@ -108,7 +107,8 @@ mod state_trie_stress {
     fn test_state_trie_1000_keys() {
         let mut trie = StateTrie::new();
 
-        // Insert 1000 keys (each insert replaces the previous in this simplified implementation)
+        // Insert 1000 keys (each insert replaces the previous in this simplified
+        // implementation)
         for i in 0..1000u32 {
             let mut key_bytes = [0u8; 32];
             key_bytes[..4].copy_from_slice(&i.to_be_bytes());
@@ -405,7 +405,8 @@ mod memory_usage_stress {
             let nonce = i as u64;
             let work_hash = pow::qanhash_v2(CHAIN_ID, SCHEMA, block_core_hash, nonce);
 
-            let result = pow::verify_qanhash_v2(CHAIN_ID, SCHEMA, block_core_hash, nonce, work_hash, 1);
+            let result =
+                pow::verify_qanhash_v2(CHAIN_ID, SCHEMA, block_core_hash, nonce, work_hash, 1);
             assert!(matches!(result, Ok(true)));
         }
     }

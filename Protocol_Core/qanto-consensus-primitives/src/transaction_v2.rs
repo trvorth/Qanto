@@ -221,10 +221,11 @@ impl TransactionEnvelopeV2 {
     }
 }
 
-/// Sign a transaction body with ML-DSA-65, returning the TransactionSigningV2 record.
-/// This function signature is a placeholder for test utilities; actual implementation requires
-/// qanto_core's QantoKeyPair which is not available in this no-std-compatible crate.
-/// Tests in the tests/ directory should import qanto_core directly and implement signing there.
+/// Sign a transaction body with ML-DSA-65, returning the TransactionSigningV2
+/// record. This function signature is a placeholder for test utilities; actual
+/// implementation requires qanto_core's QantoKeyPair which is not available in
+/// this no-std-compatible crate. Tests in the tests/ directory should import
+/// qanto_core directly and implement signing there.
 #[cfg(test)]
 pub fn sign_transaction_body_v2(
     _keypair: &(), // Placeholder - tests use qanto_core directly

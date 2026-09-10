@@ -1,8 +1,9 @@
-//! Byte-exact, dependency-light building blocks for the inactive Qanto V2 protocol.
+//! Byte-exact, dependency-light building blocks for the inactive Qanto V2
+//! protocol.
 //!
-//! This crate deliberately does not integrate with V1 block or transaction acceptance. It is the
-//! portable correctness oracle for QIP-002 vectors while the V2 activation and migration remain
-//! separate, reviewed protocol work.
+//! This crate deliberately does not integrate with V1 block or transaction
+//! acceptance. It is the portable correctness oracle for QIP-002 vectors while
+//! the V2 activation and migration remain separate, reviewed protocol work.
 
 #![forbid(unsafe_code)]
 
@@ -36,6 +37,7 @@ pub use hash::{
     DomainV2, HashSuiteV2, HashV2, StateRootV2, TxIdV2, ValidatorIdV2, WorkHashV2,
     HASH_FRAME_HEADER_LEN, HASH_V2_MAGIC,
 };
+pub use identity_v2::{account_id_v2, identities_equal_constant_time, validator_id_v2};
 pub use merkle::{merkle_root, merkle_root_and_proof, verify_merkle_proof, MerkleError};
 pub use pow::{qanhash_v2, verify_qanhash_v2, work_meets_difficulty_v2, work_target_v2, PowError};
 pub use record::{
@@ -43,13 +45,11 @@ pub use record::{
     SequenceSemantics, SequenceSpec, SequenceView, ValueError, WireType,
 };
 pub use state::{StateError, StateTrie};
-pub use transaction::{Transaction, TransactionError};
-pub use transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2, TransactionSigningV2};
-
-pub use identity_v2::{account_id_v2, identities_equal_constant_time, validator_id_v2};
 pub use state_root_v2::state_root_v2;
+pub use transaction::{Transaction, TransactionError};
 #[cfg(test)]
 pub use transaction_v2::sign_transaction_body_v2;
+pub use transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2, TransactionSigningV2};
 
 #[cfg(test)]
 mod proptest;

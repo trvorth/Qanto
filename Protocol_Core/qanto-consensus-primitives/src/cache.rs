@@ -1,12 +1,14 @@
-use core::hash::{BuildHasher, Hash};
-use core::marker::PhantomData;
-use std::collections::hash_map::RandomState;
-use std::collections::HashMap;
+use core::{
+    hash::{BuildHasher, Hash},
+    marker::PhantomData,
+};
+use std::collections::{hash_map::RandomState, HashMap};
 
 /// A simple LRU (Least Recently Used) cache implementation.
 ///
-/// This cache evicts the least recently used items when it exceeds its capacity.
-/// It provides O(1) average time complexity for get and put operations.
+/// This cache evicts the least recently used items when it exceeds its
+/// capacity. It provides O(1) average time complexity for get and put
+/// operations.
 #[derive(Debug, Clone)]
 pub struct LruCache<K, V, S = RandomState> {
     /// Maximum number of items the cache can hold.
@@ -140,7 +142,8 @@ where
     }
 
     /// Inserts an item into the cache, marking it as recently used.
-    /// If the cache is at capacity, the least recently used item will be evicted.
+    /// If the cache is at capacity, the least recently used item will be
+    /// evicted.
     ///
     /// # Arguments
     /// * `key` - The key to insert
@@ -247,7 +250,8 @@ where
             .and_then(|key| self.map.get(key).map(|(value, _)| value))
     }
 
-    /// Returns an iterator over the cache items in order from most to least recently used.
+    /// Returns an iterator over the cache items in order from most to least
+    /// recently used.
     pub fn iter(&self) -> Iter<'_, K, V, S> {
         Iter {
             cache: self,

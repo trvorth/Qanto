@@ -4,7 +4,8 @@
 
 use crate::record::{CanonicalRecord, FieldSpec, WireType};
 
-/// Protocol version discriminant. V1 = current private/testnet. V2 = public candidate.
+/// Protocol version discriminant. V1 = current private/testnet. V2 = public
+/// candidate.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
 pub enum ProtocolVersion {
@@ -18,7 +19,8 @@ impl ProtocolVersion {
     }
 }
 
-/// Schema version within a protocol version. Incremented for any FieldSpec change.
+/// Schema version within a protocol version. Incremented for any FieldSpec
+/// change.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u16)]
 pub enum SchemaVersion {
@@ -27,16 +29,19 @@ pub enum SchemaVersion {
 }
 
 /// The V2 activation height. Zero means V2 is unreachable (current state).
-/// A human-approved QIP-002 sets this to a positive block height on a V2 genesis.
+/// A human-approved QIP-002 sets this to a positive block height on a V2
+/// genesis.
 pub const ACTIVATION_HEIGHT: u64 = 0;
 
 /// Check if V2 consensus rules are active for the given height and parameters.
-/// Returns true only when ACTIVATION_HEIGHT > 0, height >= ACTIVATION_HEIGHT, and params.version == V2.
+/// Returns true only when ACTIVATION_HEIGHT > 0, height >= ACTIVATION_HEIGHT,
+/// and params.version == V2.
 pub fn is_v2_active(height: u64, params: &ConsensusParametersV2) -> bool {
-    // ACTIVATION_HEIGHT is a governance-controlled constant (default 0 = V2 inactive).
-    // V2 activates only when QIP-002 sets ACTIVATION_HEIGHT > 0 on a V2 genesis.
-    // clippy::absurd_extreme_comparisons: Short-circuit evaluation means
-    // height >= ACTIVATION_HEIGHT is only evaluated when ACTIVATION_HEIGHT != 0.
+    // ACTIVATION_HEIGHT is a governance-controlled constant (default 0 = V2
+    // inactive). V2 activates only when QIP-002 sets ACTIVATION_HEIGHT > 0 on a
+    // V2 genesis. clippy::absurd_extreme_comparisons: Short-circuit evaluation
+    // means height >= ACTIVATION_HEIGHT is only evaluated when
+    // ACTIVATION_HEIGHT != 0.
     #[allow(clippy::absurd_extreme_comparisons)]
     let active = ACTIVATION_HEIGHT != 0
         && height >= ACTIVATION_HEIGHT
@@ -45,7 +50,8 @@ pub fn is_v2_active(height: u64, params: &ConsensusParametersV2) -> bool {
 }
 
 /// Consensus parameters committed in genesis and referenced by every V2 block.
-/// This struct is canonically encoded and hashed via DomainV2::ConsensusParameters.
+/// This struct is canonically encoded and hashed via
+/// DomainV2::ConsensusParameters.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConsensusParametersV2 {
     pub version: ProtocolVersion,
@@ -55,7 +61,8 @@ pub struct ConsensusParametersV2 {
     pub max_block_weight: u64,
     pub target_block_interval_ms: u64,
     pub difficulty_window: u64,
-    pub difficulty_adjustment_bounds: (u64, u64), // (min_ratio, max_ratio) as basis points, e.g., (7500, 12500) for ±25%
+    pub difficulty_adjustment_bounds: (u64, u64), /* (min_ratio, max_ratio) as basis points,
+                                                   * e.g., (7500, 12500) for ±25% */
     pub min_difficulty: u64,
     pub max_difficulty: u64,
     pub median_time_past_window: usize,
@@ -66,7 +73,8 @@ pub struct ConsensusParametersV2 {
 }
 
 impl ConsensusParametersV2 {
-    /// Parameters for the private engineering testnet candidate (V1 profile only).
+    /// Parameters for the private engineering testnet candidate (V1 profile
+    /// only).
     pub fn for_private_engineering() -> Self {
         Self {
             version: ProtocolVersion::Legacy,
@@ -86,7 +94,8 @@ impl ConsensusParametersV2 {
         }
     }
 
-    /// Parameters for the public testnet candidate (V2, but ACTIVATION_HEIGHT = 0).
+    /// Parameters for the public testnet candidate (V2, but ACTIVATION_HEIGHT =
+    /// 0).
     pub fn for_testnet_candidate() -> Self {
         Self {
             version: ProtocolVersion::Initial,
@@ -152,8 +161,8 @@ impl ConsensusParametersV2 {
     }
 }
 
-/// The append-only domain registry for V2. Maps DomainV2 enum variants to their on-wire codes.
-/// This is canonically encoded as DomainV2::DomainRegistry.
+/// The append-only domain registry for V2. Maps DomainV2 enum variants to their
+/// on-wire codes. This is canonically encoded as DomainV2::DomainRegistry.
 pub const DOMAIN_REGISTRY: &[(crate::hash::DomainV2, u16)] = &[
     (crate::hash::DomainV2::TxBody, 0x0001),
     (crate::hash::DomainV2::TxSigning, 0x0002),

@@ -169,8 +169,9 @@ impl TrieNode {
                     // Create new branch
                     let mut branch = TrieNode::new_branch();
 
-                    // For simplicity in this implementation, we'll treat the key as a single nibble at depth 0
-                    // A production implementation would properly handle nibble traversal
+                    // For simplicity in this implementation, we'll treat the key as a single nibble
+                    // at depth 0 A production implementation would properly
+                    // handle nibble traversal
                     if depth == 0 {
                         // Use first byte of key as nibble (simplified)
                         let existing_nibble = (existing_key.as_bytes()[0] >> 4) & 0x0F;
@@ -203,7 +204,8 @@ impl TrieNode {
                             *existing_value = val;
                             Ok(())
                         } else {
-                            // Key collision at this depth - in a simple implementation, we overwrite
+                            // Key collision at this depth - in a simple implementation, we
+                            // overwrite
                             *existing_value = val;
                             Ok(())
                         }
@@ -352,8 +354,7 @@ impl StateTrie {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash_v2;
-    use crate::{DomainV2, HashV2};
+    use crate::{hash_v2, DomainV2, HashV2};
 
     const TEST_CHAIN_ID: u32 = 1_234;
     const TEST_SCHEMA: u16 = 2;

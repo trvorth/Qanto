@@ -8,13 +8,15 @@
 //! - Access control verification
 //! - Input validation (reject malformed data)
 
-use crate::hash::{hash_v2, DomainV2, HashV2};
-use crate::record::{
-    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-    WireType,
+use crate::{
+    hash::{hash_v2, DomainV2, HashV2},
+    record::{
+        CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
+        WireType,
+    },
+    transaction::Transaction,
+    TransactionError,
 };
-use crate::transaction::Transaction;
-use crate::TransactionError;
 
 // ─── Signature Malleability Protection ─────────────────────────────────────
 
@@ -66,7 +68,8 @@ fn test_coinbase_allows_empty_signature() {
 
 #[test]
 fn test_different_signatures_produce_different_tx_canonical_bytes() {
-    // Two transactions with different signatures should have different canonical encodings
+    // Two transactions with different signatures should have different canonical
+    // encodings
     let mut tx1 = Transaction::new();
     tx1.version = 1;
     tx1.nonce = 1;

@@ -397,7 +397,8 @@ fn transaction_signing_v2_roundtrip_and_verification() {
         &body_bytes,
     ));
 
-    // Sign using qanto_core directly since sign_transaction_body_v2 is a placeholder in this crate
+    // Sign using qanto_core directly since sign_transaction_body_v2 is a
+    // placeholder in this crate
     let signature = kp.sign(&body_bytes).expect("signing failed");
     let sig_bytes = match signature {
         qanto_core::qanto_native_crypto::QantoSignature::PostQuantum(sig) => {
@@ -428,21 +429,25 @@ fn transaction_signing_v2_roundtrip_and_verification() {
         sig_bytes.clone(),
         pubkey_bytes_vec.clone(),
     );
-    // expected_sender needs to be computed with the same chain_id/schema as verify() uses
+    // expected_sender needs to be computed with the same chain_id/schema as
+    // verify() uses
     let expected_sender = AccountIdV2::from_hash(hash_v2(DomainV2::AccountId, 0, 0, &sender));
 
-    // from_parts hardcodes chain_id=0, schema=0 for the body hash in the signing record,
-    // so verify() must be called with the same values (0, 0 = SchemaVersion::Legacy)
+    // from_parts hardcodes chain_id=0, schema=0 for the body hash in the signing
+    // record, so verify() must be called with the same values (0, 0 =
+    // SchemaVersion::Legacy)
     envelope
         .verify(expected_sender, 0, SchemaVersion::Legacy)
         .unwrap();
 
-    // Re-verify with the same envelope and sender - canonical verification roundtrip
+    // Re-verify with the same envelope and sender - canonical verification
+    // roundtrip
     envelope
         .verify(expected_sender, 0, SchemaVersion::Legacy)
         .unwrap();
 
-    // Verify the signing record structure is well-formed (structure not exact bytes since ML-DSA is non-deterministic)
+    // Verify the signing record structure is well-formed (structure not exact bytes
+    // since ML-DSA is non-deterministic)
     let decoded = DecodedRecord::decode(&signing_bytes).unwrap();
     assert_eq!(decoded.fields().len(), 3); // body_hash, pubkey, signature
     assert_eq!(decoded.fields()[0].wire_type, WireType::Hash32); // body hash
@@ -798,22 +803,24 @@ fn consensus_parameters_hash_chain_separation() {
 
 #[test]
 fn legacy_identity_derivation_is_not_used_in_v2() {
-    // This is a structural test: verify no fallback to legacy address derivation
-    // in the V2 code path. If it compiles, the property holds.
+    // This is a structural test: verify no fallback to legacy address
+    // derivation in the V2 code path. If it compiles, the property holds.
 }
 
 // Parity tests
 
 #[test]
 fn miner_and_validator_use_identical_pow_oracle() {
-    // Both miner (candidate generation) and validator (verification) must call qanhash_v2
-    // Use a real BlockCoreV2 to get the correct block_core_hash, then test both paths with it
+    // Both miner (candidate generation) and validator (verification) must call
+    // qanhash_v2 Use a real BlockCoreV2 to get the correct block_core_hash,
+    // then test both paths with it
     let nonce = 0xFEEDFACECAFEBEEFu64;
     let chain_id = TESTNET_CHAIN_ID;
     let schema = TESTNET_SCHEMA;
     let difficulty = 5000000;
 
-    // Create a BlockCoreV2 - its block_core_hash is computed with chain_id=0, schema=0 internally
+    // Create a BlockCoreV2 - its block_core_hash is computed with chain_id=0,
+    // schema=0 internally
     let block = BlockCoreV2::new(BlockCoreV2Params {
         version: 2,
         parent_block_id: BlockIdV2::ZERO,
@@ -841,7 +848,8 @@ fn miner_and_validator_use_identical_pow_oracle() {
     );
 
     // Re-verify using verify_qanhash_v2 - this will return false for random nonce
-    // because the work hash won't meet the difficulty target, but the hash itself should match
+    // because the work hash won't meet the difficulty target, but the hash itself
+    // should match
     let ok = verify_qanhash_v2(
         chain_id,
         schema,
@@ -922,7 +930,8 @@ fn transaction_id_parity_body_envelope_replay() {
         pubkey_bytes_vec,
     );
 
-    // Verify envelope extracts same TxIdV2 - must use same chain_id/schema as from_parts
+    // Verify envelope extracts same TxIdV2 - must use same chain_id/schema as
+    // from_parts
     let tx_id_2 = envelope.verify(sender, 0, SchemaVersion::Legacy).unwrap();
     assert_eq!(
         tx_id_1, tx_id_2,

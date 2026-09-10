@@ -14,24 +14,25 @@
 
 #![allow(clippy::unusual_byte_groupings)]
 
-use qanto_consensus_primitives::consensus_parameters::{
-    is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
+use qanto_consensus_primitives::{
+    consensus_parameters::{
+        is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
+    },
+    hash::{
+        hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, ValidatorIdV2,
+        HASH_V2_MAGIC,
+    },
+    identity_v2::{account_id_v2, validator_id_v2},
+    merkle::{self, MerkleError},
+    record::{
+        CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
+        ValueError, WireType,
+    },
+    state::{StateError, StateTrie},
+    transaction::{Transaction, TransactionError},
+    transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
+    v2_records::transaction_body_v2,
 };
-use qanto_consensus_primitives::hash::{
-    hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, ValidatorIdV2,
-    HASH_V2_MAGIC,
-};
-use qanto_consensus_primitives::identity_v2::{account_id_v2, validator_id_v2};
-use qanto_consensus_primitives::merkle::{self, MerkleError};
-use qanto_consensus_primitives::record::{
-    CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-    ValueError, WireType,
-};
-use qanto_consensus_primitives::state::{StateError, StateTrie};
-use qanto_consensus_primitives::transaction::{Transaction, TransactionError};
-use qanto_consensus_primitives::transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2};
-use qanto_consensus_primitives::v2_records::transaction_body_v2;
-
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 use rand::SeedableRng;
 
@@ -174,7 +175,14 @@ mod numeric_boundary_tests {
 
     #[test]
     fn test_u64_boundary_values() {
-        for value in [0, 1, u32::MAX as u64, u32::MAX as u64 + 1, u64::MAX - 1, u64::MAX] {
+        for value in [
+            0,
+            1,
+            u32::MAX as u64,
+            u32::MAX as u64 + 1,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
             let mut record = CanonicalRecord::new();
             record.push_u64(1, value).unwrap();
             let bytes = record.finish();
@@ -442,10 +450,10 @@ mod emission_schedule_boundary_tests {
         }
 
         // The sum of rewards at halving boundaries should be well below max supply
-        // (actual total supply would be much larger since each reward is paid for 210000 blocks,
-        // but this test verifies the reward calculation doesn't overflow)
-        // Note: The simplified model sums to ~100 QAN (geometric series: 50 + 25 + 12.5 + ...)
-        // which is well below 21M QAN
+        // (actual total supply would be much larger since each reward is paid for
+        // 210000 blocks, but this test verifies the reward calculation doesn't
+        // overflow) Note: The simplified model sums to ~100 QAN (geometric
+        // series: 50 + 25 + 12.5 + ...) which is well below 21M QAN
         assert!(
             total_emission < max_supply,
             "Total emission {} should be less than max supply {}",
@@ -726,7 +734,10 @@ mod transaction_ordering_tests {
         tx.is_coinbase = false;
 
         let result = tx.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(result.is_ok(), "Nonce 0 should be valid for first transaction");
+        assert!(
+            result.is_ok(),
+            "Nonce 0 should be valid for first transaction"
+        );
     }
 
     #[test]
@@ -789,13 +800,31 @@ mod transaction_ordering_tests {
 
         // Test different transaction kinds
         let body_transfer = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
         let body_evm_call = TransactionBodyV2::new(
-            2, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[0x01, 0x02],
-            CHAIN_ID, SchemaVersion::Initial,
+            2,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[0x01, 0x02],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
 
         assert_ne!(
@@ -817,12 +846,30 @@ mod transaction_ordering_tests {
         let sender_hash2 = account_id_v2(&pubkey_array2, CHAIN_ID, SchemaVersion::Initial);
 
         let body1 = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash1.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash1.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
         let body2 = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash2.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash2.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
@@ -842,12 +889,30 @@ mod transaction_ordering_tests {
         let receiver_hash = HashV2::from_bytes([0x42; 32]);
 
         let body1 = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
         let body2 = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash.as_hash(), receiver_hash, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            receiver_hash,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
@@ -868,8 +933,17 @@ mod transaction_ordering_tests {
         let mut prev_tx_id = None;
         for nonce in 0..10 {
             let body = TransactionBodyV2::new(
-                0, nonce, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[],
-                CHAIN_ID, SchemaVersion::Initial,
+                0,
+                nonce,
+                21_000,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                CHAIN_ID,
+                SchemaVersion::Initial,
             );
 
             if let Some(ref prev) = prev_tx_id {
@@ -891,12 +965,30 @@ mod transaction_ordering_tests {
         let sender_hash = account_id_v2(&pubkey_array, CHAIN_ID, SchemaVersion::Initial);
 
         let body1 = TransactionBodyV2::new(
-            0, 42, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            42,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
         let body2 = TransactionBodyV2::new(
-            0, 42, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            42,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
@@ -986,7 +1078,10 @@ mod block_timestamp_edge_case_tests {
             let bytes = record.finish();
             let decoded = DecodedRecord::decode(&bytes).unwrap();
             let field = decoded.field(1).unwrap();
-            assert_eq!(u64::from_be_bytes(field.value.try_into().unwrap()), timestamp);
+            assert_eq!(
+                u64::from_be_bytes(field.value.try_into().unwrap()),
+                timestamp
+            );
         }
     }
 }
@@ -1093,10 +1188,7 @@ mod state_trie_edge_case_tests {
 
             assert!(trie.insert(&key, value).is_ok());
             let new_root = trie.root_hash();
-            assert_ne!(
-                new_root, prev_root,
-                "Root hash should change after insert"
-            );
+            assert_ne!(new_root, prev_root, "Root hash should change after insert");
             prev_root = new_root;
         }
     }
@@ -1115,10 +1207,7 @@ mod state_trie_edge_case_tests {
         assert!(trie.insert(&key, value2).is_ok());
         let root2 = trie.root_hash();
 
-        assert_ne!(
-            root1, root2,
-            "Root hash should change after value update"
-        );
+        assert_ne!(root1, root2, "Root hash should change after value update");
     }
 
     #[test]
@@ -1198,7 +1287,11 @@ mod hash_function_edge_case_tests {
     #[test]
     fn test_hash_empty_input() {
         let hash = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &[]);
-        assert_ne!(hash, HashV2::ZERO, "Empty input should produce non-zero hash");
+        assert_ne!(
+            hash,
+            HashV2::ZERO,
+            "Empty input should produce non-zero hash"
+        );
     }
 
     #[test]
@@ -1215,7 +1308,12 @@ mod hash_function_edge_case_tests {
 
     #[test]
     fn test_hash_small_input_4_bytes() {
-        let hash = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &[0x01, 0x02, 0x03, 0x04]);
+        let hash = hash_v2(
+            DomainV2::TxBody,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x01, 0x02, 0x03, 0x04],
+        );
         assert_ne!(hash, HashV2::ZERO);
     }
 
@@ -1250,21 +1348,32 @@ mod hash_function_edge_case_tests {
     fn test_hash_all_zeros_input() {
         let input = [0u8; 64];
         let hash = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &input);
-        assert_ne!(hash, HashV2::ZERO, "All-zeros input should produce non-zero hash");
+        assert_ne!(
+            hash,
+            HashV2::ZERO,
+            "All-zeros input should produce non-zero hash"
+        );
     }
 
     #[test]
     fn test_hash_all_0xff_input() {
         let input = [0xFFu8; 64];
         let hash = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &input);
-        assert_ne!(hash, HashV2::ZERO, "All-0xFF input should produce non-zero hash");
+        assert_ne!(
+            hash,
+            HashV2::ZERO,
+            "All-0xFF input should produce non-zero hash"
+        );
     }
 
     #[test]
     fn test_hash_different_small_inputs_produce_different_hashes() {
         let hash1 = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &[0x01]);
         let hash2 = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &[0x02]);
-        assert_ne!(hash1, hash2, "Different inputs should produce different hashes");
+        assert_ne!(
+            hash1, hash2,
+            "Different inputs should produce different hashes"
+        );
     }
 
     #[test]
@@ -1272,7 +1381,10 @@ mod hash_function_edge_case_tests {
         let input = [0x42u8; 32];
         let hash1 = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &input);
         let hash2 = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &input);
-        assert_eq!(hash1, hash2, "Same input should produce same hash (deterministic)");
+        assert_eq!(
+            hash1, hash2,
+            "Same input should produce same hash (deterministic)"
+        );
     }
 
     #[test]
@@ -1280,7 +1392,10 @@ mod hash_function_edge_case_tests {
         let input = [0x42u8; 32];
         let hash1 = hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &input);
         let hash2 = hash_v2(DomainV2::BlockCore, CHAIN_ID, SCHEMA, &input);
-        assert_ne!(hash1, hash2, "Different domains should produce different hashes");
+        assert_ne!(
+            hash1, hash2,
+            "Different domains should produce different hashes"
+        );
     }
 
     #[test]
@@ -1288,7 +1403,10 @@ mod hash_function_edge_case_tests {
         let input = [0x42u8; 32];
         let hash1 = hash_v2(DomainV2::TxBody, 1, SCHEMA, &input);
         let hash2 = hash_v2(DomainV2::TxBody, 2, SCHEMA, &input);
-        assert_ne!(hash1, hash2, "Different chain IDs should produce different hashes");
+        assert_ne!(
+            hash1, hash2,
+            "Different chain IDs should produce different hashes"
+        );
     }
 
     #[test]
@@ -1296,7 +1414,10 @@ mod hash_function_edge_case_tests {
         let input = [0x42u8; 32];
         let hash1 = hash_v2(DomainV2::TxBody, CHAIN_ID, 1, &input);
         let hash2 = hash_v2(DomainV2::TxBody, CHAIN_ID, 2, &input);
-        assert_ne!(hash1, hash2, "Different schemas should produce different hashes");
+        assert_ne!(
+            hash1, hash2,
+            "Different schemas should produce different hashes"
+        );
     }
 
     #[test]
@@ -1345,7 +1466,9 @@ mod canonical_record_combination_tests {
         record.push_u16(2, 0x1234).unwrap(); // U16
         record.push_u32(3, 0xDEADBEEF).unwrap(); // U32
         record.push_u64(4, 0x0102030405060708).unwrap(); // U64
-        record.push_u128(5, 0x0102030405060708_090A0B0C0D0E0F10).unwrap(); // U128
+        record
+            .push_u128(5, 0x0102030405060708_090A0B0C0D0E0F10)
+            .unwrap(); // U128
         record.push_bytes(6, &[0xAA, 0xBB, 0xCC]).unwrap(); // Bytes
         record.push_hash32(7, &[0x11; 32]).unwrap(); // Hash32
         record.push_bool(8, true).unwrap(); // Bool
@@ -1417,7 +1540,9 @@ mod canonical_record_combination_tests {
 
         // Add a set sequence
         let set_elements: Vec<&[u8]> = vec![&[0x01], &[0x02], &[0x03]];
-        record.push_set_sequence(3, WireType::U8, &set_elements).unwrap();
+        record
+            .push_set_sequence(3, WireType::U8, &set_elements)
+            .unwrap();
 
         let bytes = record.finish();
         let decoded = DecodedRecord::decode(&bytes).unwrap();
@@ -1528,15 +1653,15 @@ mod v2_transaction_body_combination_tests {
     #[test]
     fn test_v2_body_all_zeros() {
         let body = TransactionBodyV2::new(
-            0, // kind
-            0, // nonce
-            0, // gas_limit
-            0, // gas_price
-            0, // priority_fee
+            0,            // kind
+            0,            // nonce
+            0,            // gas_limit
+            0,            // gas_price
+            0,            // priority_fee
             HashV2::ZERO, // sender
             HashV2::ZERO, // receiver
-            0, // value
-            &[], // payload
+            0,            // value
+            &[],          // payload
             CHAIN_ID,
             SchemaVersion::Initial,
         );
@@ -1553,15 +1678,15 @@ mod v2_transaction_body_combination_tests {
         let sender_hash = account_id_v2(&pubkey_array, CHAIN_ID, SchemaVersion::Initial);
 
         let body = TransactionBodyV2::new(
-            u8::MAX,          // kind
-            u64::MAX,         // nonce
-            u128::MAX,        // gas_limit
-            u128::MAX,        // gas_price
-            u128::MAX,        // priority_fee
+            u8::MAX,   // kind
+            u64::MAX,  // nonce
+            u128::MAX, // gas_limit
+            u128::MAX, // gas_price
+            u128::MAX, // priority_fee
             *sender_hash.as_hash(),
             HashV2::from_bytes([0xFF; 32]), // receiver
-            u128::MAX,        // value
-            &[0xFF; 1000],    // payload
+            u128::MAX,                      // value
+            &[0xFF; 1000],                  // payload
             CHAIN_ID,
             SchemaVersion::Initial,
         );
@@ -1578,7 +1703,16 @@ mod v2_transaction_body_combination_tests {
 
         for kind in [0, 1, 2, 3, 4, 5, 127, 255] {
             let body = TransactionBodyV2::new(
-                kind, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+                kind,
+                0,
+                21_000,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                CHAIN_ID,
                 SchemaVersion::Initial,
             );
 
@@ -1593,10 +1727,26 @@ mod v2_transaction_body_combination_tests {
         let pubkey_array = get_pq_public_key_array(&kp);
         let sender_hash = account_id_v2(&pubkey_array, CHAIN_ID, SchemaVersion::Initial);
 
-        for nonce in [0, 1, u32::MAX as u64, u32::MAX as u64 + 1, u64::MAX - 1, u64::MAX] {
+        for nonce in [
+            0,
+            1,
+            u32::MAX as u64,
+            u32::MAX as u64 + 1,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
             let body = TransactionBodyV2::new(
-                0, nonce, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[],
-                CHAIN_ID, SchemaVersion::Initial,
+                0,
+                nonce,
+                21_000,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                CHAIN_ID,
+                SchemaVersion::Initial,
             );
 
             assert!(!body.canonical_bytes().is_empty());
@@ -1612,7 +1762,16 @@ mod v2_transaction_body_combination_tests {
 
         for gas_limit in [0, 1, 21_000, u64::MAX as u128, u128::MAX - 1, u128::MAX] {
             let body = TransactionBodyV2::new(
-                0, 0, gas_limit, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+                0,
+                0,
+                gas_limit,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                CHAIN_ID,
                 SchemaVersion::Initial,
             );
 
@@ -1629,8 +1788,17 @@ mod v2_transaction_body_combination_tests {
 
         for gas_price in [0, 1, 1_000_000_000, u128::MAX - 1, u128::MAX] {
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, gas_price, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[],
-                CHAIN_ID, SchemaVersion::Initial,
+                0,
+                0,
+                21_000,
+                gas_price,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                CHAIN_ID,
+                SchemaVersion::Initial,
             );
 
             assert!(!body.canonical_bytes().is_empty());
@@ -1646,8 +1814,17 @@ mod v2_transaction_body_combination_tests {
 
         for priority_fee in [0, 1, 1_000_000, u128::MAX - 1, u128::MAX] {
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, 1, priority_fee, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[],
-                CHAIN_ID, SchemaVersion::Initial,
+                0,
+                0,
+                21_000,
+                1,
+                priority_fee,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                CHAIN_ID,
+                SchemaVersion::Initial,
             );
 
             assert!(!body.canonical_bytes().is_empty());
@@ -1663,7 +1840,16 @@ mod v2_transaction_body_combination_tests {
 
         for value in [0, 1, 1_000_000_000, u128::MAX - 1, u128::MAX] {
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, value, &[], CHAIN_ID,
+                0,
+                0,
+                21_000,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                value,
+                &[],
+                CHAIN_ID,
                 SchemaVersion::Initial,
             );
 
@@ -1681,8 +1867,17 @@ mod v2_transaction_body_combination_tests {
         for size in [0, 1, 32, 64, 256, 1024, 10_000, 100_000] {
             let payload = vec![0x42; size];
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &payload,
-                CHAIN_ID, SchemaVersion::Initial,
+                0,
+                0,
+                21_000,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &payload,
+                CHAIN_ID,
+                SchemaVersion::Initial,
             );
 
             assert!(!body.canonical_bytes().is_empty());
@@ -1698,7 +1893,16 @@ mod v2_transaction_body_combination_tests {
 
         for chain_id in [0, 1, 2, u32::MAX - 1, u32::MAX] {
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], chain_id,
+                0,
+                0,
+                21_000,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                chain_id,
                 SchemaVersion::Initial,
             );
 
@@ -1715,7 +1919,16 @@ mod v2_transaction_body_combination_tests {
 
         for schema in [SchemaVersion::Legacy, SchemaVersion::Initial] {
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+                0,
+                0,
+                21_000,
+                1,
+                0,
+                *sender_hash.as_hash(),
+                HashV2::ZERO,
+                1000,
+                &[],
+                CHAIN_ID,
                 schema,
             );
 
@@ -1732,54 +1945,135 @@ mod v2_transaction_body_combination_tests {
         let sender_hash = account_id_v2(&pubkey_array, CHAIN_ID, SchemaVersion::Initial);
 
         let base = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
 
         let different_kind = TransactionBodyV2::new(
-            1, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            1,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_kind.tx_id);
 
         let different_nonce = TransactionBodyV2::new(
-            0, 1, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            1,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_nonce.tx_id);
 
         let different_gas_limit = TransactionBodyV2::new(
-            0, 0, 42_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            42_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_gas_limit.tx_id);
 
         let different_gas_price = TransactionBodyV2::new(
-            0, 0, 21_000, 2, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            2,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_gas_price.tx_id);
 
         let different_priority_fee = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 100, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            100,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_priority_fee.tx_id);
 
         let different_value = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 2000, &[], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            2000,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_value.tx_id);
 
         let different_payload = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[0x01], CHAIN_ID,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[0x01],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_payload.tx_id);
 
         let different_chain_id = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0, *sender_hash.as_hash(), HashV2::ZERO, 1000, &[], 999,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            1000,
+            &[],
+            999,
             SchemaVersion::Initial,
         );
         assert_ne!(base.tx_id, different_chain_id.tx_id);
@@ -1850,16 +2144,33 @@ mod v2_transaction_body_combination_tests {
         let mut tx_ids = Vec::new();
         for (sender, receiver) in combinations {
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, 1, 0, sender, receiver, 1000, &[], CHAIN_ID, SchemaVersion::Initial,
+                0,
+                0,
+                21_000,
+                1,
+                0,
+                sender,
+                receiver,
+                1000,
+                &[],
+                CHAIN_ID,
+                SchemaVersion::Initial,
             );
 
-            // Verify uniqueness (except self-transfer with same sender/receiver should be unique per sender)
+            // Verify uniqueness (except self-transfer with same sender/receiver should be
+            // unique per sender)
             tx_ids.push(body.tx_id);
         }
 
         // All tx_ids should be unique (different senders or receivers)
-        let unique_count = tx_ids.iter().collect::<std::collections::HashSet<_>>().len();
-        assert_eq!(unique_count, 6, "All combinations should produce unique tx_ids");
+        let unique_count = tx_ids
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        assert_eq!(
+            unique_count, 6,
+            "All combinations should produce unique tx_ids"
+        );
     }
 
     #[test]
@@ -1872,69 +2183,177 @@ mod v2_transaction_body_combination_tests {
 
         // Only kind is non-zero
         let body = TransactionBodyV2::new(
-            1, 0, 0, 0, 0, HashV2::ZERO, HashV2::ZERO, 0, &[], CHAIN_ID, SchemaVersion::Initial,
+            1,
+            0,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only nonce is non-zero
         let body = TransactionBodyV2::new(
-            0, 1, 0, 0, 0, HashV2::ZERO, HashV2::ZERO, 0, &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            1,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only gas_limit is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 1, 0, 0, HashV2::ZERO, HashV2::ZERO, 0, &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            1,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only gas_price is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 0, 1, 0, HashV2::ZERO, HashV2::ZERO, 0, &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            0,
+            1,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only priority_fee is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 1, HashV2::ZERO, HashV2::ZERO, 0, &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            0,
+            0,
+            1,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only sender is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 0, *sender_hash.as_hash(), HashV2::ZERO, 0, &[], CHAIN_ID,
+            0,
+            0,
+            0,
+            0,
+            0,
+            *sender_hash.as_hash(),
+            HashV2::ZERO,
+            0,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only receiver is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 0, HashV2::ZERO, HashV2::from_bytes([0x42; 32]), 0, &[], CHAIN_ID,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::from_bytes([0x42; 32]),
+            0,
+            &[],
+            CHAIN_ID,
             SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only value is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 0, HashV2::ZERO, HashV2::ZERO, 1, &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            1,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only payload is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 0, HashV2::ZERO, HashV2::ZERO, 0, &[0x01], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[0x01],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only chain_id is non-zero
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 0, HashV2::ZERO, HashV2::ZERO, 0, &[], 1, SchemaVersion::Initial,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            1,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
 
         // Only schema is non-zero (Legacy = 0, Initial = 1)
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 0, HashV2::ZERO, HashV2::ZERO, 0, &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
         assert!(!body.canonical_bytes().is_empty());
     }

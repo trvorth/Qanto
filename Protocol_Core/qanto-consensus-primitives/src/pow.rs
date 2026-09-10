@@ -1,5 +1,6 @@
-use crate::{hash_v2, DomainV2, HashV2, WorkHashV2};
 use core::fmt;
+
+use crate::{hash_v2, DomainV2, HashV2, WorkHashV2};
 
 /// Proof-of-work validation error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,9 +20,10 @@ impl std::error::Error for PowError {}
 /// Normative portable CPU oracle for inactive QanHashV2.
 ///
 /// The payload is a canonical two-field record (including 2-byte field count):
-/// field 1 is the 32-byte `BLOCK_CORE` hash and field 2 is the big-endian `u64` nonce.
-/// The resulting record is hashed in the `POW_WORK` domain.
-/// Accelerator output must be rechecked against this function before it can be trusted.
+/// field 1 is the 32-byte `BLOCK_CORE` hash and field 2 is the big-endian `u64`
+/// nonce. The resulting record is hashed in the `POW_WORK` domain.
+/// Accelerator output must be rechecked against this function before it can be
+/// trusted.
 #[must_use]
 pub fn qanhash_v2(chain_id: u32, schema: u16, block_core_hash: HashV2, nonce: u64) -> WorkHashV2 {
     let mut payload = Vec::with_capacity(56);
@@ -58,7 +60,8 @@ pub fn work_target_v2(difficulty: u64) -> Result<[u8; 32], PowError> {
     Ok(target)
 }
 
-/// Check a work hash against the inclusive V2 target using big-endian integer ordering.
+/// Check a work hash against the inclusive V2 target using big-endian integer
+/// ordering.
 pub fn work_meets_difficulty_v2(work_hash: WorkHashV2, difficulty: u64) -> Result<bool, PowError> {
     let target = work_target_v2(difficulty)?;
     Ok(work_hash.as_bytes() <= &target)
