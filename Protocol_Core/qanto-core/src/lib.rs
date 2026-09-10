@@ -7,7 +7,8 @@
 //! ## Features
 //!
 //! - **Native Cryptography**: Ed25519, Post-Quantum, and P256 implementations
-//! - **Compatibility Layer**: Drop-in replacements for external crypto libraries
+//! - **Compatibility Layer**: Drop-in replacements for external crypto
+//!   libraries
 //! - **Native Serialization**: High-performance, zero-copy serialization system
 //! - **Native P2P**: Custom networking stack for blockchain communication
 //! - **Mining Celebration**: Specialized mining and consensus utilities
@@ -15,10 +16,13 @@
 //! ## Modules
 //!
 //! - [`qanto_native_crypto`]: Core cryptographic primitives and implementations
-//! - [`qanto_compat`]: Compatibility interfaces for external library replacement
+//! - [`qanto_compat`]: Compatibility interfaces for external library
+//!   replacement
 //! - [`qanto_serde`]: Native serialization and deserialization system
 //! - [`qanto_p2p`]: Native peer-to-peer networking implementation
 //! - [`mining_celebration`]: Mining and consensus celebration utilities
+#![allow(clippy::incompatible_msrv)]
+
 
 #![allow(missing_docs)]
 #![warn(clippy::all)]
@@ -52,12 +56,12 @@ pub use protocol_identity::{
     account_address_v2, validate_account_address_v2, validator_id_v2, IdentityError,
 };
 pub use qanto_compat::QantoNativeCrypto;
-pub use qanto_native_crypto::QantoNativeCryptoError as QantoCompatError;
 pub use qanto_native_crypto::{
     generate_kem_keypair, kem_decapsulate, kem_encapsulate, QantoKEMCiphertext, QantoKEMKeyPair,
     QantoKEMPrivateKey, QantoKEMPublicKey, QantoKEMSharedSecret, QantoNativeCrypto as NativeCrypto,
-    QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature, ML_KEM_768_CIPHERTEXT_LENGTH,
-    ML_KEM_768_PRIVATE_KEY_LENGTH, ML_KEM_768_PUBLIC_KEY_LENGTH, ML_KEM_768_SHARED_SECRET_LENGTH,
+    QantoNativeCryptoError as QantoCompatError, QantoPQPrivateKey, QantoPQPublicKey,
+    QantoPQSignature, ML_KEM_768_CIPHERTEXT_LENGTH, ML_KEM_768_PRIVATE_KEY_LENGTH,
+    ML_KEM_768_PUBLIC_KEY_LENGTH, ML_KEM_768_SHARED_SECRET_LENGTH,
 };
 pub use qanto_net::{NetworkMessage, PeerId, QantoBlock, QantoNetError, QantoNetServer};
 pub use qanto_p2p::{NetworkConfig, QantoP2P};

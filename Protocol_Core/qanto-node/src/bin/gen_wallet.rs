@@ -1,9 +1,8 @@
-use clap::Parser;
-use secrecy::SecretString;
 use std::path::PathBuf;
 
-use qanto::config::Config;
-use qanto::wallet::Wallet;
+use clap::Parser;
+use qanto::{config::Config, wallet::Wallet};
+use secrecy::SecretString;
 
 #[derive(Parser, Debug)]
 #[command(

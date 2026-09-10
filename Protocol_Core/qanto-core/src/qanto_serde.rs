@@ -1,8 +1,9 @@
 #![allow(unsafe_code)]
 //! --- Qanto Native Serialization System ---
 //! v0.1.0 - Custom Serialization Implementation
-//! This module provides a native serialization/deserialization system for Qanto,
-//! replacing serde with a custom high-performance implementation optimized for blockchain data.
+//! This module provides a native serialization/deserialization system for
+//! Qanto, replacing serde with a custom high-performance implementation
+//! optimized for blockchain data.
 //!
 //! Features:
 //! - Zero-copy deserialization where possible
@@ -15,9 +16,12 @@
 //! - Streaming serialization with memory pooling
 //! - Buffer reuse for high-frequency operations
 
+use std::{
+    io::{Read, Write},
+    sync::{Arc, Mutex},
+};
+
 use ahash::AHashMap as HashMap;
-use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -840,7 +844,8 @@ impl<'a> QantoDeserializer for BinaryDeserializer<'a> {
             self.position += 8;
             Ok(u64::from_le_bytes(bytes) as usize)
         } else {
-            // Prefer checking 4-byte marker first to avoid misclassifying 4-byte values as 2-byte
+            // Prefer checking 4-byte marker first to avoid misclassifying 4-byte values as
+            // 2-byte
             if self.position + 4 <= self.data.len() {
                 let four_byte_value = u32::from_le_bytes([
                     self.data[self.position],

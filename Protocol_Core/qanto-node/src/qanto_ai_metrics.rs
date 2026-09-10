@@ -1,12 +1,14 @@
 //! Qanto Native AI Metrics System
 //! v0.1.0
 //!
-//! This module provides native implementations for AI model performance metrics,
-//! replacing placeholder values with actual calculations based on network data.
-//! Optimized for blockchain analytics and cognitive engine monitoring.
+//! This module provides native implementations for AI model performance
+//! metrics, replacing placeholder values with actual calculations based on
+//! network data. Optimized for blockchain analytics and cognitive engine
+//! monitoring.
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ahash::AHashMap as HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Error types for AI metrics calculations
 #[derive(Debug, Clone)]

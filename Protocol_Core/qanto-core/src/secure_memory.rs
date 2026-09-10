@@ -24,8 +24,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// let mut secret = SecureVec::new(vec![0x42u8; 32]);
 /// assert_eq!(secret.len(), 32);
 /// // Use the secret...
+/// assert!(!secret.is_zeroized()); // Not yet zeroized
 /// secret.zeroize(); // Explicit zeroize (also happens on drop)
-/// // After zeroize, the vector is cleared (length 0)
+///                   // After zeroize, the vector is cleared (length 0)
 /// assert_eq!(secret.len(), 0);
 /// assert!(secret.is_empty());
 /// ```
@@ -66,10 +67,11 @@ impl SecureVec {
         self.inner.is_empty()
     }
 
-    /// Convert to a regular Vec<u8> (consumes self without zeroizing the original).
+    /// Convert to a regular Vec<u8> (consumes self without zeroizing the
+    /// original).
     ///
-    /// **Warning**: The returned Vec will NOT be zeroized on drop. Only use this
-    /// when transferring ownership to another secure container.
+    /// **Warning**: The returned Vec will NOT be zeroized on drop. Only use
+    /// this when transferring ownership to another secure container.
     pub fn into_vec(mut self) -> Vec<u8> {
         let mut result = Vec::new();
         std::mem::swap(&mut result, &mut self.inner);
@@ -159,7 +161,8 @@ impl AsMut<[u8]> for SecureVec {
 
 /// A fixed-size array that is automatically zeroed when dropped.
 ///
-/// This is useful for fixed-size secrets like 32-byte keys or 64-byte signatures.
+/// This is useful for fixed-size secrets like 32-byte keys or 64-byte
+/// signatures.
 ///
 /// # Example
 ///

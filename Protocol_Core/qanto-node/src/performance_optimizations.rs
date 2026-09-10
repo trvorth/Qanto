@@ -3,9 +3,9 @@
 //! --- Qanto Performance Optimizations ---
 //! v0.1.0 - Initial Version
 //!
-//! This module implements advanced performance optimizations for the Qanto blockchain
-//! targeting 32 BPS (Blocks Per Second), 10M+ TPS (Transactions Per Second),
-//! and sub-100ms finality through:
+//! This module implements advanced performance optimizations for the Qanto
+//! blockchain targeting 32 BPS (Blocks Per Second), 10M+ TPS (Transactions Per
+//! Second), and sub-100ms finality through:
 //! - Batch processing with SIMD operations
 //! - Parallel signature verification
 //! - Lock-free data structures
@@ -14,24 +14,32 @@
 //! - Zero-copy serialization
 //! - Custom thread pools
 
-use crate::mempool::Mempool;
-use crate::qantodag::{QantoBlock, QantoDAG};
-use crate::transaction::{Transaction, TransactionError};
-use crate::types::UTXO;
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
 // Remove unused imports
 use ahash::AHashMap as HashMap;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use crossbeam_utils::CachePadded;
 use dashmap::DashMap;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, Semaphore};
 #[cfg(not(feature = "performance-test"))]
 use tracing::{debug, info, warn};
 #[cfg(feature = "performance-test")]
 use tracing::{info, warn};
+
+use crate::{
+    mempool::Mempool,
+    qantodag::{QantoBlock, QantoDAG},
+    transaction::{Transaction, TransactionError},
+    types::UTXO,
+};
 
 // Performance optimization constants
 const OPTIMAL_BATCH_SIZE: usize = 100000; // Massively increased for 10M+ TPS
@@ -456,7 +464,8 @@ impl OptimizedMempool {
 
         // Add to mempool - use the 3-parameter add_transaction from wrapped Mempool
         let mempool = self.mempool.read().await;
-        // Create empty UTXO set and dummy DAG for now - this is a simplified implementation
+        // Create empty UTXO set and dummy DAG for now - this is a simplified
+        // implementation
         let empty_utxos = HashMap::new();
         let dummy_dag = crate::qantodag::QantoDAG::new_dummy_for_verification();
         mempool

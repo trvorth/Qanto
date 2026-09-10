@@ -1,9 +1,10 @@
 // tests/fast_sync_tests.rs
 
+use qanto::{
+    interoperability::CompressedRecursiveProof,
+    state_sync::{DisconnectPeerToken, StateSnapshotChunk, StateSyncWorker},
+};
 use tokio::sync::mpsc;
-
-use qanto::interoperability::CompressedRecursiveProof;
-use qanto::state_sync::{DisconnectPeerToken, StateSnapshotChunk, StateSyncWorker};
 
 #[tokio::test]
 async fn test_state_sync_corrupted_payload_severing() {
@@ -45,7 +46,8 @@ async fn test_state_sync_corrupted_payload_severing() {
 
     assert!(result.is_err(), "Expected decompression error");
 
-    // Assert that the worker emitted a disconnect token back to the central P2P mesh
+    // Assert that the worker emitted a disconnect token back to the central P2P
+    // mesh
     let token = disconnect_rx
         .recv()
         .await

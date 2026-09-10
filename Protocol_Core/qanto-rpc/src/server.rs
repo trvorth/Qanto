@@ -1,11 +1,8 @@
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::{net::SocketAddr, pin::Pin, sync::Arc};
 
 use async_trait::async_trait;
-use tonic::{transport::Server, Request, Response, Status};
-
-use std::pin::Pin;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
+use tonic::{transport::Server, Request, Response, Status};
 
 /// Generated protobuf bindings for Qanto RPC services.
 ///
@@ -16,9 +13,9 @@ pub mod generated {
     tonic::include_proto!("qanto");
 }
 
-use generated::qanto_rpc_server::{QantoRpc, QantoRpcServer};
-use generated::wallet_service_server::{WalletService, WalletServiceServer};
 use generated::{
+    qanto_rpc_server::{QantoRpc, QantoRpcServer},
+    wallet_service_server::{WalletService, WalletServiceServer},
     AddressTransactionEntry, BalanceResponse, GetBalanceRequest, GetBalanceResponse,
     GetBlockRequest, GetBlockResponse, GetNetworkStatsRequest, GetNetworkStatsResponse,
     GetTransactionsByAddressRequest, GetTransactionsByAddressResponse, SubmitTransactionRequest,
@@ -27,7 +24,8 @@ use generated::{
 
 /// Network performance and health metrics returned by [`get_network_stats`].
 ///
-/// All fields use base types suitable for JSON serialization and dashboard rendering.
+/// All fields use base types suitable for JSON serialization and dashboard
+/// rendering.
 ///
 /// [`get_network_stats`]: QantoRpc::get_network_stats
 #[derive(Clone, Debug)]
@@ -103,7 +101,8 @@ impl RpcService {
         base_units.to_string()
     }
 
-    /// Parse a decimal string into a `u128`, returning an invalid-argument [`Status`] on failure.
+    /// Parse a decimal string into a `u128`, returning an invalid-argument
+    /// [`Status`] on failure.
     fn parse_monetary_u128(field: &'static str, value: &str) -> Result<u128, Box<Status>> {
         value.parse::<u128>().map_err(|_| {
             Box::new(Status::invalid_argument(format!(
@@ -112,9 +111,11 @@ impl RpcService {
         })
     }
 
-    /// Validate that all monetary fields in a [`generated::Transaction`] are valid `u128` strings.
+    /// Validate that all monetary fields in a [`generated::Transaction`] are
+    /// valid `u128` strings.
     ///
-    /// Returns `Status::invalid_argument` detailing the first invalid field encountered.
+    /// Returns `Status::invalid_argument` detailing the first invalid field
+    /// encountered.
     fn validate_transaction_monetary_fields(
         tx: &generated::Transaction,
     ) -> Result<(), Box<Status>> {
@@ -366,14 +367,15 @@ impl WalletService for RpcService {
     }
 }
 
-/// Start the gRPC server, serving both [`QantoRpcServer`] and [`WalletServiceServer`].
+/// Start the gRPC server, serving both [`QantoRpcServer`] and
+/// [`WalletServiceServer`].
 ///
 /// The server listens on `addr` and dispatches incoming calls to `backend`.
 ///
 /// # Errors
 ///
-/// Returns [`tonic::transport::Error`] if the server fails to bind or encounters
-/// a transport-level error while serving.
+/// Returns [`tonic::transport::Error`] if the server fails to bind or
+/// encounters a transport-level error while serving.
 pub async fn start(
     addr: SocketAddr,
     backend: Arc<dyn RpcBackend>,
@@ -389,12 +391,13 @@ pub async fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use generated::{
         BalanceUpdate, FeeBreakdown, GetBalanceRequest, Output, QantoBlock,
         QuantumResistantSignature, SubmitTransactionRequest, Transaction, WalletGetBalanceRequest,
     };
     use tokio::sync::broadcast;
+
+    use super::*;
 
     struct TestBackend {
         balance: u128,

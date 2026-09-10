@@ -1,9 +1,11 @@
-use crate::qanhash::{get_qdag, Target, MIX_BYTES};
-use crate::qanto_standalone::hash::QantoHash;
 use log::{info, warn};
-
 #[cfg(target_os = "macos")]
 use metal::*;
+
+use crate::{
+    qanhash::{get_qdag, Target, MIX_BYTES},
+    qanto_standalone::hash::QantoHash,
+};
 
 #[cfg(target_os = "macos")]
 pub struct MetalGpuContext {
@@ -283,8 +285,9 @@ impl MetalGpuContext {
 }
 
 // Lazy static for Metal GPU context
-use lazy_static::lazy_static;
 use std::sync::Mutex;
+
+use lazy_static::lazy_static;
 
 lazy_static! {
     pub static ref METAL_GPU_CONTEXT: Mutex<Option<MetalGpuContext>> = {

@@ -1,7 +1,8 @@
 // src/import_wallet.rs
 
-use crate::{config::Config, password_utils::prompt_for_password, wallet::Wallet};
 use clap::{Arg, Command};
+
+use crate::{config::Config, password_utils::prompt_for_password, wallet::Wallet};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Command::new("import_wallet")

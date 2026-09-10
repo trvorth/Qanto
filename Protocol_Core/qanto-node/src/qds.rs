@@ -1,9 +1,11 @@
-use crate::qantodag::QantoBlock;
+use std::io;
+
 use async_trait::async_trait;
 use futures::prelude::*;
 use libp2p::request_response::Codec;
 use serde::{Deserialize, Serialize};
-use std::io;
+
+use crate::qantodag::QantoBlock;
 
 pub const QDS_PROTOCOL: &str = "/qanto/qds/1";
 pub const MAX_QDS_PAYLOAD_SIZE: usize = 4 * 1024 * 1024; // 4MB limit to prevent OOM (D-C1)

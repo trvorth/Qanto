@@ -8,7 +8,8 @@ mod tests {
 
     #[test]
     fn test_dilithium_circuit_synthesis() {
-        // k is the size of the circuit (2^k rows). We need k=17 to fit our 65536-row lookup table + blinding factors.
+        // k is the size of the circuit (2^k rows). We need k=17 to fit our 65536-row
+        // lookup table + blinding factors.
         let k = 17;
 
         // Example constants for a * b - c - q * Q = 0 mod Fp
@@ -28,7 +29,8 @@ mod tests {
             q_val: Value::known(Fp::from(q_val)),
         };
 
-        // This test validates circuit construction without invoking the halo2 dev prover alias.
+        // This test validates circuit construction without invoking the halo2 dev
+        // prover alias.
         let _ = circuit;
         assert_eq!(k, 17);
     }

@@ -1,7 +1,6 @@
 //! Configuration loading and validation.
 
-use std::env;
-use std::time::Duration;
+use std::{env, time::Duration};
 
 use k256::ecdsa::SigningKey;
 

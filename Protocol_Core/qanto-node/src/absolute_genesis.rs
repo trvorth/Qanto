@@ -1,21 +1,29 @@
-use crate::config::Config;
-use crate::persistence::{
-    balance_key, decode_utxo, encode_balance, encode_utxo, utxo_key, utxos_prefix,
-    GENESIS_BLOCK_ID_KEY,
+use std::{
+    fs,
+    path::{Path, PathBuf},
 };
-use crate::qanto_storage::{QantoStorage, WriteBatch};
-use crate::transaction::{DECIMALS_PER_QAN, SMALLEST_UNITS_PER_QAN};
-use crate::types::UTXO;
+
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use qanto_consensus_primitives::{hash_v2, state_root_v2, CanonicalRecord, DomainV2, WireType};
-use qanto_core::protocol_identity::{account_address_v2, validator_id_v2, IDENTITY_VERSION_V2};
-use qanto_core::qanto_native_crypto::QANTO_PQ_PUBLIC_KEY_LENGTH;
+use qanto_core::{
+    protocol_identity::{account_address_v2, validator_id_v2, IDENTITY_VERSION_V2},
+    qanto_native_crypto::QANTO_PQ_PUBLIC_KEY_LENGTH,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs;
-use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tracing::info;
+
+use crate::{
+    config::Config,
+    persistence::{
+        balance_key, decode_utxo, encode_balance, encode_utxo, utxo_key, utxos_prefix,
+        GENESIS_BLOCK_ID_KEY,
+    },
+    qanto_storage::{QantoStorage, WriteBatch},
+    transaction::{DECIMALS_PER_QAN, SMALLEST_UNITS_PER_QAN},
+    types::UTXO,
+};
 
 const DEFAULT_GENESIS_PATH: &str = "config/genesis.json";
 const GENESIS_TX_ID_PREFIX: &str = "genesis_allocation_tx";
@@ -154,7 +162,8 @@ fn decode_hex_field(
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err(GenesisLoaderError::Validation(format!(
-            "{field} must be canonical lowercase hexadecimal encoding exactly {expected_bytes} bytes"
+            "{field} must be canonical lowercase hexadecimal encoding exactly {expected_bytes} \
+             bytes"
         )));
     }
     hex::decode(value).map_err(|_| {
@@ -217,36 +226,34 @@ fn allocation_amount_base_units(
     let address = &allocation.address;
     let amount = match (&allocation.amount_base_units, &allocation.amount_qanto) {
         (Some(base_units), Some(amount_qanto)) => {
-            let parsed_base_units =
-                parse_u128_field(base_units, "allocations.amountBaseUnits")?;
+            let parsed_base_units = parse_u128_field(base_units, "allocations.amountBaseUnits")?;
             let parsed_amount_qanto = parse_u128_field(amount_qanto, "allocations.amountQanto")?;
-            let derived_base_units = parsed_amount_qanto.checked_mul(smallest_units).ok_or_else(
-                || {
-                    GenesisLoaderError::Validation(format!(
-                        "allocation for address {address} overflows when converting amountQanto to base units"
-                    ))
-                },
-            )?;
+            let derived_base_units =
+                parsed_amount_qanto
+                    .checked_mul(smallest_units)
+                    .ok_or_else(|| {
+                        GenesisLoaderError::Validation(format!(
+                            "allocation for address {address} overflows when converting \
+                             amountQanto to base units"
+                        ))
+                    })?;
             if parsed_base_units != derived_base_units {
                 return Err(GenesisLoaderError::Validation(format!(
-                    "allocation for address {address} has mismatched amountQanto ({parsed_amount_qanto}) and amountBaseUnits ({parsed_base_units})"
+                    "allocation for address {address} has mismatched amountQanto \
+                     ({parsed_amount_qanto}) and amountBaseUnits ({parsed_base_units})"
                 )));
             }
             parsed_base_units
         }
-        (Some(base_units), None) => {
-            parse_u128_field(base_units, "allocations.amountBaseUnits")?
-        }
-        (None, Some(amount_qanto)) => parse_u128_field(
-            amount_qanto,
-            "allocations.amountQanto",
-        )?
-        .checked_mul(smallest_units)
-        .ok_or_else(|| {
-            GenesisLoaderError::Validation(format!(
-                "allocation for address {address} overflows when converting amountQanto to base units"
-            ))
-        })?,
+        (Some(base_units), None) => parse_u128_field(base_units, "allocations.amountBaseUnits")?,
+        (None, Some(amount_qanto)) => parse_u128_field(amount_qanto, "allocations.amountQanto")?
+            .checked_mul(smallest_units)
+            .ok_or_else(|| {
+                GenesisLoaderError::Validation(format!(
+                    "allocation for address {address} overflows when converting amountQanto to \
+                     base units"
+                ))
+            })?,
         (None, None) => {
             return Err(GenesisLoaderError::Validation(format!(
                 "allocation for address {address} must declare amountBaseUnits or amountQanto"
@@ -299,7 +306,8 @@ fn canonical_allocation_record(
         .map_err(|error| GenesisLoaderError::Validation(error.to_string()))?;
     if address != derived_address {
         return Err(GenesisLoaderError::Validation(format!(
-            "allocation address {address} is not derived from its accountPublicKey for chain {network_chain_id}"
+            "allocation address {address} is not derived from its accountPublicKey for chain \
+             {network_chain_id}"
         )));
     }
 
@@ -322,9 +330,9 @@ fn canonical_allocation_record(
 
 /// Compute the byte-exact manifest commitment and allocation state root.
 ///
-/// The returned hashes commit semantic values, not JSON whitespace or object-key
-/// order. Every variable-length value is encoded by `CanonicalRecord`, and the
-/// outer hashes use distinct QIP-002 domains.
+/// The returned hashes commit semantic values, not JSON whitespace or
+/// object-key order. Every variable-length value is encoded by
+/// `CanonicalRecord`, and the outer hashes use distinct QIP-002 domains.
 pub fn compute_genesis_commitments(
     document: &GenesisDocument,
 ) -> Result<(String, String), GenesisLoaderError> {
@@ -574,7 +582,8 @@ fn validate_genesis_document(
 ) -> Result<(), GenesisLoaderError> {
     if document.protocol_version != Some(GENESIS_PROTOCOL_VERSION) {
         return Err(GenesisLoaderError::Validation(format!(
-            "protocolVersion must equal {GENESIS_PROTOCOL_VERSION}; legacy uncommitted genesis documents are rejected"
+            "protocolVersion must equal {GENESIS_PROTOCOL_VERSION}; legacy uncommitted genesis \
+             documents are rejected"
         )));
     }
     if !canonical_network_id(&document.network_id) {
@@ -855,7 +864,8 @@ pub fn persist_genesis_state(
         GENESIS_STATE_ROOT_KEY.to_vec(),
         state.allocation_state_root.as_bytes().to_vec(),
     );
-    // FIX: Write GENESIS_BLOCK_ID_KEY so has_genesis_block() returns true after persist.
+    // FIX: Write GENESIS_BLOCK_ID_KEY so has_genesis_block() returns true after
+    // persist.
     batch.put(GENESIS_BLOCK_ID_KEY.to_vec(), b"1".to_vec());
 
     db.write_batch(batch)
@@ -888,7 +898,8 @@ pub fn verify_persisted_genesis_commitment(
             .map_err(|error| GenesisLoaderError::Persistence(error.to_string()))?
             .ok_or_else(|| {
                 GenesisLoaderError::InconsistentStorage(format!(
-                    "persisted genesis is missing canonical {label}; use a new data directory and replay the pinned manifest"
+                    "persisted genesis is missing canonical {label}; use a new data directory and \
+                     replay the pinned manifest"
                 ))
             })?;
         if persisted.as_slice() != expected.as_bytes() {
@@ -943,10 +954,11 @@ pub fn load_persisted_utxos(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::sync::Mutex;
+
     use tempfile::tempdir;
+
+    use super::*;
 
     // Mutex to serialize tests that use QANTO_GENESIS_FILE environment variable
     static GENESIS_TEST_MUTEX: Mutex<()> = Mutex::new(());

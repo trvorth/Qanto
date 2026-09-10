@@ -2,20 +2,25 @@
 // Reduces memory usage from 5.26TB to <500GB for 32+ BPS performance
 // Implements mmap DAG storage and arena allocators for transaction pools
 
-use crate::mempool::PrioritizedTransaction;
-use crate::transaction::Transaction;
+use std::{
+    alloc::{alloc, dealloc, Layout},
+    fs::{File, OpenOptions},
+    path::Path,
+    ptr::NonNull,
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, RwLock,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
 use ahash::AHashMap as HashMap;
 use dashmap::DashMap;
 use log::{debug, info};
 use memmap2::{MmapMut, MmapOptions};
-use std::alloc::{alloc, dealloc, Layout};
-use std::fs::{File, OpenOptions};
-use std::path::Path;
-use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex as AsyncMutex;
+
+use crate::{mempool::PrioritizedTransaction, transaction::Transaction};
 
 /// Memory-mapped DAG storage for persistent, low-memory access
 /// Reduces DAG memory footprint by 95% through mmap
@@ -114,7 +119,8 @@ impl MmapDagStorage {
             .fetch_add(data_size as u64 * 10, Ordering::Relaxed); // Estimate 10x memory savings
 
         debug!(
-            "MEMORY OPTIMIZATION: Stored DAG for epoch {epoch} ({data_size} bytes) at offset {current_offset}"
+            "MEMORY OPTIMIZATION: Stored DAG for epoch {epoch} ({data_size} bytes) at offset \
+             {current_offset}"
         );
 
         Ok(())
@@ -185,8 +191,9 @@ pub struct TransactionArena {
     chunk_size: usize,
 }
 
-// SAFETY: TransactionArena manages its own memory allocation and is designed to be thread-safe
-// The NonNull<u8> pointers are managed internally and not exposed directly
+// SAFETY: TransactionArena manages its own memory allocation and is designed to
+// be thread-safe The NonNull<u8> pointers are managed internally and not
+// exposed directly
 unsafe impl Send for TransactionArena {}
 unsafe impl Sync for TransactionArena {}
 
@@ -201,8 +208,9 @@ struct ArenaChunk {
     layout: Layout,
 }
 
-// SAFETY: ArenaChunk manages its own memory allocation and is designed to be thread-safe
-// The NonNull<u8> pointer is managed internally and not exposed directly
+// SAFETY: ArenaChunk manages its own memory allocation and is designed to be
+// thread-safe The NonNull<u8> pointer is managed internally and not exposed
+// directly
 unsafe impl Send for ArenaChunk {}
 unsafe impl Sync for ArenaChunk {}
 

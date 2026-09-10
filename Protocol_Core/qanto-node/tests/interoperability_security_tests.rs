@@ -67,7 +67,8 @@ fn test_bridge_kinds_roundtrip() {
 // ─── Domain Separation (Chain ID) Tests ──────────────────────────────────────
 
 /// Test: Chain ID domain separation prevents cross-chain replay.
-/// Property: A transaction signed for one chain must be rejected on a different chain.
+/// Property: A transaction signed for one chain must be rejected on a different
+/// chain.
 #[test]
 fn test_chain_id_domain_separation() {
     use qanto::transaction::TransactionKind;
@@ -142,8 +143,8 @@ fn test_chain_id_in_transaction() {
 // ─── Replay Protection Tests ─────────────────────────────────────────────────
 
 /// Test: Bridge claim composite key provides replay protection.
-/// Property: The composite key "{source_chain}:{eth_tx_hash}" uniquely identifies
-/// a bridge claim and prevents double-processing.
+/// Property: The composite key "{source_chain}:{eth_tx_hash}" uniquely
+/// identifies a bridge claim and prevents double-processing.
 #[test]
 fn test_bridge_claim_composite_key() {
     let source_chain = "Ethereum";
@@ -350,7 +351,8 @@ fn test_bridge_accounting_invariant() {
 // ─── Quorum Threshold Tests ─────────────────────────────────────────────────
 
 /// Test: 2/3 quorum threshold calculation.
-/// Property: Quorum is met when valid_signers_voting_power * 3 >= total_stake * 2.
+/// Property: Quorum is met when valid_signers_voting_power * 3 >= total_stake *
+/// 2.
 #[test]
 fn test_quorum_threshold() {
     // 2/3 of 100 = 66.67 → need 67
@@ -380,13 +382,14 @@ fn test_quorum_threshold() {
 // ─── Chain Combination Support Tests ────────────────────────────────────────
 
 /// Test: Chain combination validation.
-/// Property: Same-chain bridging is rejected; supported combinations are accepted.
+/// Property: Same-chain bridging is rejected; supported combinations are
+/// accepted.
 #[test]
 fn test_chain_combination_rules() {
     use qanto::interoperability::ChainType;
 
-    // Same chain must be rejected - this is verified at the message validation layer
-    // where source_chain != target_chain is checked.
+    // Same chain must be rejected - this is verified at the message validation
+    // layer where source_chain != target_chain is checked.
     // Here we verify that the ChainType variants are distinct.
     assert_ne!(ChainType::Qanto, ChainType::Ethereum);
     assert_ne!(ChainType::Ethereum, ChainType::Polygon);
@@ -489,8 +492,8 @@ fn test_parameter_size_limit() {
 #[test]
 fn test_bridge_fail_closed_invariant() {
     // This test verifies the bridge fail-closed invariant.
-    // The actual bridge claim path is gated by BRIDGE_PROOF_VERIFIER_AVAILABLE = false.
-    // When that constant is false, any bridge claim must be rejected.
+    // The actual bridge claim path is gated by BRIDGE_PROOF_VERIFIER_AVAILABLE =
+    // false. When that constant is false, any bridge claim must be rejected.
     //
     // We test this by checking that the bridge proof verifier flag is false.
     // The actual bridge claim processing is tested in the security_tests module
@@ -505,12 +508,12 @@ fn test_bridge_fail_closed_invariant() {
 }
 
 /// Test: Light client frozen detection.
-/// Property: A frozen light client must reject headers beyond the frozen height.
+/// Property: A frozen light client must reject headers beyond the frozen
+/// height.
 #[test]
 fn test_light_client_frozen_detection() {
     use ahash::AHashMap as HashMap;
-    use qanto::interoperability::TrustLevel;
-    use qanto::interoperability::{ClientState, ClientType, Height, LightClient};
+    use qanto::interoperability::{ClientState, ClientType, Height, LightClient, TrustLevel};
 
     let frozen_height = Height {
         revision_number: 1,

@@ -19,8 +19,9 @@ pub const SCALE: u128 = 1_000_000_000; // Fixed-point scale for precision (9 dec
 
 /// Inactive QIP-003 emission protocol version.
 ///
-/// This version is deliberately not connected to live block acceptance. A future
-/// activation gate must select a new V2 genesis before these rules can mint supply.
+/// This version is deliberately not connected to live block acceptance. A
+/// future activation gate must select a new V2 genesis before these rules can
+/// mint supply.
 pub const EMISSION_V2_PROTOCOL_VERSION: u16 = 2;
 /// The only chain allowed to issue V2 community subsidy.
 pub const EMISSION_V2_SUBSIDY_CHAIN_ID: u32 = 0;
@@ -47,13 +48,20 @@ pub const EMISSION_V2_RESERVED_GENESIS_SUPPLY: u128 =
 /// Sealed maximum supply after all V2 community subsidy has been issued.
 pub const EMISSION_V2_MAX_SUPPLY: u128 = crate::MAX_TOTAL_SUPPLY;
 
+const _: () = assert!(TOTAL_SUPPLY == 21_000_000_000 * 1_000_000_000);
+const _: () = assert!(INITIAL_REWARD > 0);
+const _: () = assert!(HALVING_PERIOD > 0);
+const _: () = assert!(SCALE == 1_000_000_000);
+const _: () = assert!(HALVING_FACTOR_FIXED < SCALE);
+
 const _: () = assert!(EMISSION_V2_PERIOD_BLOCKS == 270_967_742);
 const _: () = assert!(
     crate::COMMUNITY_ALLOC + crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC
         == crate::MAX_TOTAL_SUPPLY
 );
 
-/// Failures returned by the inactive, replay-validated V2 emission state machine.
+/// Failures returned by the inactive, replay-validated V2 emission state
+/// machine.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum EmissionV2Error {
     #[error("unsupported emission protocol version {found}; expected {expected}")]
@@ -63,7 +71,8 @@ pub enum EmissionV2Error {
     #[error("cumulative subsidy {found} exceeds the sealed community cap {cap}")]
     CommunityCapExceeded { found: u128, cap: u128 },
     #[error(
-        "emission replay mismatch at next height {next_height}: state has {found}, expected {expected}"
+        "emission replay mismatch at next height {next_height}: state has {found}, expected \
+         {expected}"
     )]
     ReplayMismatch {
         next_height: u64,
@@ -168,8 +177,8 @@ impl EmissionV2 {
         }
     }
 
-    /// Restores state only after proving that cumulative subsidy is exactly what
-    /// deterministic replay to `next_height` produces.
+    /// Restores state only after proving that cumulative subsidy is exactly
+    /// what deterministic replay to `next_height` produces.
     pub fn from_state(state: EmissionStateV2) -> Result<Self, EmissionV2Error> {
         if state.protocol_version != EMISSION_V2_PROTOCOL_VERSION {
             return Err(EmissionV2Error::UnsupportedProtocolVersion {
@@ -519,7 +528,10 @@ impl Emission {
 
         if elapsed_periods > self.last_halving_period {
             HALVING_EVENTS.inc();
-            debug!("Halving event: period {elapsed_periods}, current reward per chain: {per_chain_reward}");
+            debug!(
+                "Halving event: period {elapsed_periods}, current reward per chain: \
+                 {per_chain_reward}"
+            );
         }
 
         Ok(per_chain_reward)
@@ -528,8 +540,9 @@ impl Emission {
     pub fn update_supply(&mut self, reward: u128) -> Result<(), String> {
         let new_supply = self.current_supply.saturating_add(reward);
 
-        // If adding the reward exceeds the mathematically sealed cap, gracefully clamp it.
-        // This ensures the node doesn't crash but simply enforces the supply limit.
+        // If adding the reward exceeds the mathematically sealed cap, gracefully clamp
+        // it. This ensures the node doesn't crash but simply enforces the
+        // supply limit.
         if new_supply > self.total_supply {
             self.current_supply = self.total_supply;
             debug!("Total supply cap of 21B QAN reached. Entering non-inflationary phase.");

@@ -5,10 +5,13 @@
 //!
 //! DETERMINISM: All arithmetic is integer-only (u128). No floating point.
 
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
 use ahash::AHashMap as HashMap;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 /// Treasury address (derived from protocol constants)
 pub const TREASURY_ADDRESS: &str = "qanto1treasury000000000000000000000000000000000";

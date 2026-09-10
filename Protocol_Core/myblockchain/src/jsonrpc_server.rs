@@ -2,10 +2,13 @@
 //! Complete Ethereum-compatible JSON-RPC server for Qanto blockchain.
 //! Provides full RPC API compatibility for wallet integration.
 
-use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 
 /// Block data structure
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -113,7 +116,8 @@ impl JsonRpcServer {
                 let json_response = Self::handle_json_rpc(json_line, blockchain).await;
                 let response_body = json_response.to_string();
                 return format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+                     {}\r\nAccess-Control-Allow-Origin: *\r\n\r\n{}",
                     response_body.len(),
                     response_body
                 );
@@ -372,7 +376,8 @@ impl JsonRpcServer {
 
         match blockchain.get_block(block_number) {
             Some(_block) => {
-                // For now, return 0 transactions since our SimpleBlock doesn't have a transactions field
+                // For now, return 0 transactions since our SimpleBlock doesn't have a
+                // transactions field
                 json!("0x0")
             }
             None => json!(null),

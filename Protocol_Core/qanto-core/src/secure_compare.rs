@@ -1,14 +1,15 @@
 //! Constant-time comparison utilities for sensitive values.
 //!
 //! This module provides constant-time comparison functions to prevent timing
-//! side-channel attacks when comparing signatures, hashes, private key material,
-//! and other sensitive cryptographic values.
+//! side-channel attacks when comparing signatures, hashes, private key
+//! material, and other sensitive cryptographic values.
 //!
 //! # Security
 //!
 //! All comparison functions in this module execute in constant time relative to
 //! the length of the inputs. They do not short-circuit on the first difference,
-//! which prevents timing attacks that could leak information about secret values.
+//! which prevents timing attacks that could leak information about secret
+//! values.
 
 use subtle::ConstantTimeEq;
 

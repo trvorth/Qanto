@@ -1,8 +1,9 @@
 //! Offline, read-only canonical genesis commitment calculator.
 
+use std::path::PathBuf;
+
 use anyhow::{bail, Context, Result};
 use qanto::absolute_genesis::{compute_genesis_commitments, GenesisDocument};
-use std::path::PathBuf;
 
 fn main() -> Result<()> {
     let mut arguments = std::env::args_os();

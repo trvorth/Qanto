@@ -13,21 +13,27 @@
 //! - Blockchain-optimized data structures
 
 #![allow(dead_code)]
+use std::{
+    collections::{hash_map::DefaultHasher, BTreeMap},
+    fs::{File, OpenOptions},
+    hash::{Hash, Hasher},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex, RwLock, Weak,
+    },
+    time::{Duration, SystemTime},
+};
+
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
-use std::hash::{Hash, Hasher};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
-use std::time::{Duration, SystemTime};
 use thiserror::Error;
-use tokio::sync::{mpsc, Semaphore};
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::{mpsc, Semaphore},
+    task::JoinHandle,
+};
 
 // Native serialization (will replace serde)
 use crate::qanto_serde::{QantoDeserialize, QantoDeserializer, QantoSerialize, QantoSerializer};
@@ -897,14 +903,16 @@ impl QantoStorage {
             compression_enabled: false,       // Disable compression for mining speed
             encryption_enabled: false,        // Disable encryption for mining speed
             wal_enabled: true,                // Keep WAL for safety
-            sync_writes: true, // Consensus state must reach the WAL before acknowledgement.
+            sync_writes: true,                /* Consensus state must reach the WAL before
+                                               * acknowledgement. */
             cache_size: 1024 * 1024 * 50, // 50MB cache for better performance
-            compaction_threshold: 2, // Higher threshold to reduce compaction frequency (changed to usize)
-            max_open_files: 500,     // Reasonable limit
-            memtable_size: 1024 * 1024 * 16, // 16MB memtable
+            compaction_threshold: 2,      /* Higher threshold to reduce compaction frequency
+                                           * (changed to usize) */
+            max_open_files: 500,                // Reasonable limit
+            memtable_size: 1024 * 1024 * 16,    // 16MB memtable
             write_buffer_size: 1024 * 1024 * 4, // 4MB write buffer
-            batch_size: 1000,        // Batch size for writes
-            parallel_writers: 4,     // Number of parallel writers
+            batch_size: 1000,                   // Batch size for writes
+            parallel_writers: 4,                // Number of parallel writers
             enable_write_batching: true,
             enable_bloom_filters: true,
             enable_async_io: false,
@@ -963,7 +971,8 @@ impl QantoStorage {
     pub fn new(config: StorageConfig) -> Result<Self, QantoStorageError> {
         if config.enable_async_io {
             return Err(QantoStorageError::Initialization(
-                "async storage writes are disabled: the processor cannot currently guarantee WAL durability"
+                "async storage writes are disabled: the processor cannot currently guarantee WAL \
+                 durability"
                     .to_string(),
             ));
         }
@@ -1220,7 +1229,8 @@ impl QantoStorage {
                 // in-process rollback whose own writes can also fail.
                 self.poison();
                 return Err(QantoStorageError::Corruption(format!(
-                    "durable transaction {tx_id} could not be published after operation {}: {error}; reopen required",
+                    "durable transaction {tx_id} could not be published after operation {}: \
+                     {error}; reopen required",
                     index + 1
                 )));
             }
@@ -1535,28 +1545,39 @@ impl QantoStorage {
             let mut payload = vec![0u8; len];
             if let Err(e) = reader.read_exact(&mut payload) {
                 if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                    tracing::warn!("Truncated WAL entry encountered at the tail of wal.log, stopping recovery here");
+                    tracing::warn!(
+                        "Truncated WAL entry encountered at the tail of wal.log, stopping \
+                         recovery here"
+                    );
                     break;
                 }
                 return Err(QantoStorageError::from(e));
             }
 
             let mut deserializer = crate::qanto_serde::BinaryDeserializer::new(&payload)?;
-            let sequence = match <u64 as crate::qanto_serde::QantoDeserialize>::deserialize(
-                &mut deserializer,
-            ) {
-                Ok(seq) => seq,
-                Err(e) => {
-                    tracing::warn!("Failed to deserialize sequence number during WAL recovery: {:?}, stopping recovery", e);
-                    break;
-                }
-            };
+            let sequence =
+                match <u64 as crate::qanto_serde::QantoDeserialize>::deserialize(&mut deserializer)
+                {
+                    Ok(seq) => seq,
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to deserialize sequence number during WAL recovery: {:?}, \
+                             stopping recovery",
+                            e
+                        );
+                        break;
+                    }
+                };
             let entry = match <LogEntry as crate::qanto_serde::QantoDeserialize>::deserialize(
                 &mut deserializer,
             ) {
                 Ok(entry) => entry,
                 Err(e) => {
-                    tracing::warn!("Failed to deserialize LogEntry during WAL recovery: {:?}, stopping recovery", e);
+                    tracing::warn!(
+                        "Failed to deserialize LogEntry during WAL recovery: {:?}, stopping \
+                         recovery",
+                        e
+                    );
                     break;
                 }
             };
@@ -1785,7 +1806,8 @@ impl QantoStorage {
         Ok(())
     }
 
-    /// Put a key-value pair with optimized cache operations (default column family)
+    /// Put a key-value pair with optimized cache operations (default column
+    /// family)
     pub fn put(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), QantoStorageError> {
         self.put_cf(ColumnFamily::Default, key, value)
     }
@@ -1809,12 +1831,14 @@ impl QantoStorage {
         Ok(())
     }
 
-    /// Put while the caller owns the exclusive visibility gate (default column family)
+    /// Put while the caller owns the exclusive visibility gate (default column
+    /// family)
     fn put_unlocked(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), QantoStorageError> {
         self.put_unlocked_cf(ColumnFamily::Default, key, value)
     }
 
-    /// Put while the caller owns the exclusive visibility gate with column family
+    /// Put while the caller owns the exclusive visibility gate with column
+    /// family
     fn put_unlocked_cf(
         &self,
         cf: ColumnFamily,
@@ -1881,8 +1905,9 @@ impl QantoStorage {
         Ok(())
     }
 
-    /// Put while the caller owns the exclusive visibility gate (LEGACY - kept for backward compatibility).
-    /// Now delegates to put_unlocked_cf with default column family.
+    /// Put while the caller owns the exclusive visibility gate (LEGACY - kept
+    /// for backward compatibility). Now delegates to put_unlocked_cf with
+    /// default column family.
     #[deprecated(
         since = "4.2.0",
         note = "Use put_unlocked_cf with ColumnFamily::Default instead"
@@ -1891,7 +1916,8 @@ impl QantoStorage {
         self.put_unlocked_cf(ColumnFamily::Default, key, value)
     }
 
-    /// High-performance get operation with sharded reads (default column family)
+    /// High-performance get operation with sharded reads (default column
+    /// family)
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, QantoStorageError> {
         self.get_cf(ColumnFamily::Default, key)
     }
@@ -1910,12 +1936,14 @@ impl QantoStorage {
         self.get_unlocked_cf(cf, key)
     }
 
-    /// Read while the caller already owns the visibility gate (default column family)
+    /// Read while the caller already owns the visibility gate (default column
+    /// family)
     fn get_unlocked(&self, key: &[u8]) -> Result<Option<Vec<u8>>, QantoStorageError> {
         self.get_unlocked_cf(ColumnFamily::Default, key)
     }
 
-    /// Read while the caller already owns the visibility gate with column family
+    /// Read while the caller already owns the visibility gate with column
+    /// family
     fn get_unlocked_cf(
         &self,
         cf: ColumnFamily,
@@ -2011,12 +2039,14 @@ impl QantoStorage {
         Ok(())
     }
 
-    /// Delete while the caller owns the exclusive visibility gate (default column family)
+    /// Delete while the caller owns the exclusive visibility gate (default
+    /// column family)
     fn delete_unlocked(&self, key: &[u8]) -> Result<(), QantoStorageError> {
         self.delete_unlocked_cf(ColumnFamily::Default, key)
     }
 
-    /// Delete while the caller owns the exclusive visibility gate with column family
+    /// Delete while the caller owns the exclusive visibility gate with column
+    /// family
     fn delete_unlocked_cf(&self, cf: ColumnFamily, key: &[u8]) -> Result<(), QantoStorageError> {
         let namespaced_key = WriteBatch::cf_key(cf, key);
 
@@ -2334,7 +2364,8 @@ impl AsyncIOProcessor {
             }
         };
 
-        // Spawn on existing Tokio runtime if available, otherwise create a lightweight runtime
+        // Spawn on existing Tokio runtime if available, otherwise create a lightweight
+        // runtime
         let (handle, runtime_guard) = match tokio::runtime::Handle::try_current() {
             Ok(h) => (h.spawn(task), None),
             Err(_) => {
@@ -2408,11 +2439,14 @@ impl AsyncIOProcessor {
 }
 #[cfg(test)]
 mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::{mpsc, Barrier},
+        thread,
+    };
+
     use super::*;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::{mpsc, Barrier};
-    use std::thread;
 
     fn temp_db_dir() -> PathBuf {
         let mut dir = std::env::temp_dir();

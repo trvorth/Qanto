@@ -187,6 +187,7 @@ pub fn verify_merkle_proof(
 
     // Walk up the tree using the proof
     for sibling in proof {
+        #[allow(clippy::incompatible_msrv)]
         if index.is_multiple_of(2) {
             // Left child, hash with right sibling
             computed = combine_hashes(&computed, sibling);

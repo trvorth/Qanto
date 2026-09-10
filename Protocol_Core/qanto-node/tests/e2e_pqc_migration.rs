@@ -1,10 +1,16 @@
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
 use qanto::gas_fee_model::GasFeeModel;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::mpsc;
 
-// Simulate the raw bytes of a decompression bomb (e.g. zip bomb / cyclic graph bytes)
+// Simulate the raw bytes of a decompression bomb (e.g. zip bomb / cyclic graph
+// bytes)
 const DECOMPRESSION_BOMB_PAYLOAD: &[u8] = &[
     0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xED, 0xC1, 0x01, 0x0D, 0x00, 0x00,
     0x00, 0xC2, 0xA0, 0xF7, 0x4F, 0x6D, 0x0F, 0x07, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -13,7 +19,8 @@ const DECOMPRESSION_BOMB_PAYLOAD: &[u8] = &[
 ];
 
 /// The PoW difficulty puzzle target as requested by user's architectural review
-/// (leading zero-bits matching target D). This intercepts malicious flows at the byte boundary.
+/// (leading zero-bits matching target D). This intercepts malicious flows at
+/// the byte boundary.
 fn solve_handshake_puzzle(packet: &[u8], difficulty: u32) -> bool {
     let hash = my_blockchain::qanto_hash(packet);
     let hash_bytes = hash.as_bytes();
@@ -39,10 +46,10 @@ async fn test_adversarial_migration_epoch_and_governor() {
     let gas_model = GasFeeModel::new();
     let _base_gas = 100_000u128;
 
-    // 2. Linear Block Height Progression checking fees mathematically bounding grace period
+    // 2. Linear Block Height Progression checking fees mathematically bounding
+    //    grace period
 
-    use qanto::gas_fee_model::GasFeeError;
-    use qanto::gas_fee_model::StorageDuration;
+    use qanto::gas_fee_model::{GasFeeError, StorageDuration};
 
     let mut mock_tx = qanto::transaction::Transaction {
         id: "test_tx_001".to_string(),
@@ -124,7 +131,8 @@ async fn test_adversarial_migration_epoch_and_governor() {
         }
     });
 
-    // Simulating Node 1 transport layer checking raw bytes BEFORE heap allocation or state decoding
+    // Simulating Node 1 transport layer checking raw bytes BEFORE heap allocation
+    // or state decoding
     let interceptor_handle = tokio::spawn(async move {
         let mut processed = 0;
         while let Some(packet) = rx_node1.recv().await {
@@ -155,8 +163,8 @@ async fn test_adversarial_migration_epoch_and_governor() {
     .await
     .expect("governor did not drain the bounded ingress queue in time");
 
-    // Assert that the socket-level limiters discarded the decompression bombs directly
-    // at the byte boundary, returning 10,000 dropped packets exactly.
+    // Assert that the socket-level limiters discarded the decompression bombs
+    // directly at the byte boundary, returning 10,000 dropped packets exactly.
     let dropped = dropped_packets.load(Ordering::Relaxed);
     assert_eq!(
         dropped, 10_000,

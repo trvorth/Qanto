@@ -1,14 +1,20 @@
 #![allow(clippy::manual_saturating_arithmetic)]
 
-use crate::transaction::Transaction;
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
 use ahash::AHashMap as HashMap;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, info};
+
+use crate::transaction::Transaction;
 
 /// Gas-based fee model errors
 #[derive(Error, Debug)]
@@ -45,7 +51,8 @@ pub enum MigrationEpochState {
 pub const BASE_FEE_QANTO: u128 = 1_000; // 0.000001 QAN = 1 micro-QNTO
 pub const TARGET_TPS: u64 = 10_000_000;
 
-/// Congestion adjustment factor in fixed-point (QANTO_SCALE = 1e9): 0.5 * 1e9 = 500_000_000
+/// Congestion adjustment factor in fixed-point (QANTO_SCALE = 1e9): 0.5 * 1e9 =
+/// 500_000_000
 pub const CONGESTION_ADJUSTMENT_FACTOR_FIXED: u128 = 500_000_000;
 /// SAGA AI subsidy threshold in fixed-point: 0.8 * 1e9 = 800_000_000
 pub const SAGA_SUBSIDY_THRESHOLD_FIXED: u128 = 800_000_000;
@@ -70,6 +77,12 @@ pub const BATCH_DISCOUNT_10_PERCENT_DEN: u128 = 100;
 pub const STORAGE_RATE_TEMPORARY: u128 = 1_000; // 0.000001 QAN/byte
 pub const STORAGE_RATE_SHORT_TERM: u128 = 5_000; // 0.000005 QAN/byte
 pub const STORAGE_RATE_PERMANENT: u128 = 10_000; // 0.00001 QAN/byte
+
+// Compile-time assertions for gas fee model constants
+const _: () = assert!(BASE_FEE_QANTO > 0);
+const _: () = assert!(GAS_COST_TRANSFER >= 21_000);
+const _: () = assert!(CONGESTION_MULT_FLOOR < CONGESTION_MULT_CEILING);
+const _: () = assert!(UTILIZATION_THRESHOLD_FIXED + UTILIZATION_RAMP_FIXED == crate::QANTO_SCALE);
 
 /// Gas costs for different operations (compatible with Ethereum)
 pub const GAS_COST_TRANSFER: u128 = 21_000;
@@ -264,7 +277,8 @@ impl GasFeeModel {
                     // No penalty before epoch
                 }
                 MigrationEpochState::GracePeriod(blocks_into_grace) => {
-                    // GasPenalty = BaseGas + (BaseGas * gamma * (CurrentBlock - E_pqc) / GracePeriodWindow)
+                    // GasPenalty = BaseGas + (BaseGas * gamma * (CurrentBlock - E_pqc) /
+                    // GracePeriodWindow)
                     let penalty_increment = gas_price
                         .checked_mul(PQC_GAMMA_FACTOR)
                         .unwrap_or(0)
@@ -313,9 +327,10 @@ impl GasFeeModel {
             .ok_or(GasFeeError::Overflow("total_fee overflow".to_string()))?;
 
         // 8. SAGA AI Subsidy: For simple P2P transfers, if the network is operating
-        //    under capacity (below SAGA_SUBSIDY_THRESHOLD), the fee is partially subsidized.
-        //    SECURITY FIX (F-004): Subsidy reduces fee by 90% but never below MIN_FEE_FLOOR.
-        //    This prevents spam from being economically free while keeping legitimate transfers cheap.
+        //    under capacity (below SAGA_SUBSIDY_THRESHOLD), the fee is partially
+        //    subsidized. SECURITY FIX (F-004): Subsidy reduces fee by 90% but never
+        //    below MIN_FEE_FLOOR. This prevents spam from being economically free while
+        //    keeping legitimate transfers cheap.
         let current_tps = self.congestion_metrics.get_current_tps();
         let subsidy_limit =
             (TARGET_TPS as u128) * SAGA_SUBSIDY_THRESHOLD_FIXED / crate::QANTO_SCALE;
@@ -443,8 +458,9 @@ impl GasFeeModel {
         if (current_tps as u128) <= threshold_normal {
             CONGESTION_MULT_FLOOR // 1.0 in fixed-point
         } else if current_tps <= TARGET_TPS {
-            // utilization = (current_tps - threshold_normal) / (TARGET_TPS - threshold_normal)
-            // All in fixed-point: result = 1.0 + utilization * 0.5
+            // utilization = (current_tps - threshold_normal) / (TARGET_TPS -
+            // threshold_normal) All in fixed-point: result = 1.0 + utilization
+            // * 0.5
             let ramp_range = (TARGET_TPS as u128) - threshold_normal;
             if ramp_range == 0 {
                 return CONGESTION_MULT_FLOOR;
@@ -454,7 +470,8 @@ impl GasFeeModel {
                 .and_then(|v| v.checked_div(ramp_range))
                 .unwrap_or(0);
             // multiplier = 1.0 + utilization * 0.5
-            // = QANTO_SCALE + utilization * CONGESTION_ADJUSTMENT_FACTOR_FIXED / QANTO_SCALE
+            // = QANTO_SCALE + utilization * CONGESTION_ADJUSTMENT_FACTOR_FIXED /
+            // QANTO_SCALE
             let adjustment = utilization
                 .checked_mul(CONGESTION_ADJUSTMENT_FACTOR_FIXED)
                 .and_then(|v| v.checked_div(crate::QANTO_SCALE))
@@ -701,8 +718,10 @@ impl FeeEstimator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transaction::{Input, Output, Transaction};
-    use crate::types::{HomomorphicEncrypted, QuantumResistantSignature};
+    use crate::{
+        transaction::{Input, Output, Transaction},
+        types::{HomomorphicEncrypted, QuantumResistantSignature},
+    };
 
     fn create_test_transaction() -> Transaction {
         Transaction {
@@ -753,7 +772,8 @@ mod tests {
         assert_eq!(breakdown.base_fee, BASE_FEE_QANTO);
         // SAGA AI subsidy: simple transfers receive a 90% subsidy under normal load,
         // but the fee is never reduced below MIN_FEE_FLOOR (1 base unit).
-        // This prevents spam from being economically free while keeping legitimate transfers cheap.
+        // This prevents spam from being economically free while keeping legitimate
+        // transfers cheap.
         assert!(
             breakdown.total_fee > 0,
             "Simple P2P transfers should have a non-zero fee (subsidized, not free)"

@@ -147,21 +147,26 @@ pub struct UTXO {
     pub value: u64,
 }
 
-use crate::qanto_native_crypto::QantoKeyPair;
-use my_blockchain::qanto_hash;
-
-use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-use std::collections::VecDeque;
-use std::fmt;
-use std::io::Cursor;
-use std::net::SocketAddr;
-use std::sync::Arc;
 #[allow(unused_imports)]
 use std::sync::Mutex as StdMutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::sync::{mpsc, RwLock};
+use std::{
+    collections::VecDeque,
+    fmt,
+    io::Cursor,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use ahash::{AHashMap as HashMap, AHashSet as HashSet};
+use my_blockchain::qanto_hash;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::{mpsc, RwLock},
+};
+
+use crate::qanto_native_crypto::QantoKeyPair;
 
 // Network constants
 #[allow(dead_code)]
@@ -710,10 +715,16 @@ impl QantoNetServer {
                                             match bincode::deserialize::<NetworkMessage>(&buf[..n])
                                             {
                                                 Ok(message) => {
-                                                    println!("[QantoNet] Received message from {from_peer}: {message:?}");
+                                                    println!(
+                                                        "[QantoNet] Received message from \
+                                                         {from_peer}: {message:?}"
+                                                    );
                                                 }
                                                 Err(e) => {
-                                                    println!("[QantoNet] Failed to deserialize message: {e}");
+                                                    println!(
+                                                        "[QantoNet] Failed to deserialize \
+                                                         message: {e}"
+                                                    );
                                                 }
                                             }
                                         }

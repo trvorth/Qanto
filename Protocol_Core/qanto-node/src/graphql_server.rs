@@ -1,11 +1,12 @@
 //! GraphQL API Server for Qanto Network
 //!
-//! This module provides a comprehensive GraphQL API for the Qanto blockchain network,
-//! including queries, mutations, and real-time subscriptions.
+//! This module provides a comprehensive GraphQL API for the Qanto blockchain
+//! network, including queries, mutations, and real-time subscriptions.
 
-use crate::node::Node;
-use crate::qantodag::QantoBlock;
-use crate::transaction::Transaction;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 
 use anyhow::Result;
 use async_graphql::{Context, Schema, SimpleObject, Subscription, ID};
@@ -18,11 +19,11 @@ use axum::{
 };
 use hex;
 use once_cell::sync::Lazy;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tracing::{debug, info, warn};
+
+use crate::{node::Node, qantodag::QantoBlock, transaction::Transaction};
 
 /// Channel health metrics
 static BLOCK_BROADCAST_ERRORS: AtomicU64 = AtomicU64::new(0);
@@ -50,7 +51,8 @@ impl ChannelManager {
 
         // Check if channel is closed (no receivers and send would fail)
         if sender.receiver_count() == 0 && !sender.is_empty() {
-            // Channel might be stale, but we'll let the broadcast function handle recreation
+            // Channel might be stale, but we'll let the broadcast function
+            // handle recreation
         }
 
         sender.clone()
@@ -61,7 +63,8 @@ impl ChannelManager {
 
         // Check if channel is closed (no receivers and send would fail)
         if sender.receiver_count() == 0 && !sender.is_empty() {
-            // Channel might be stale, but we'll let the broadcast function handle recreation
+            // Channel might be stale, but we'll let the broadcast function
+            // handle recreation
         }
 
         sender.clone()
@@ -164,7 +167,8 @@ pub async fn broadcast_new_transaction(transaction: &Transaction) {
 
                     if error_count.is_multiple_of(100) {
                         warn!(
-                            "GraphQL transaction broadcast failed {} times (channel issues persist)",
+                            "GraphQL transaction broadcast failed {} times (channel issues \
+                             persist)",
                             error_count
                         );
                     } else {

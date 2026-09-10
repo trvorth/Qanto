@@ -11,26 +11,33 @@
     clippy::mutex_atomic,
     clippy::redundant_clone
 )]
-use crate::diagnostics::{DiagnosticsEngine, MiningAttemptParams, StrataStateParams};
-use crate::mempool::Mempool;
-use crate::miner::Miner;
-use crate::mining_metrics::{MiningFailureType, MiningMetrics};
-use crate::p2p::P2PCommand;
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
-use crate::types::UTXO;
-use crate::wallet::Wallet;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
 use ahash::AHashMap as HashMap;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+use crate::{
+    diagnostics::{DiagnosticsEngine, MiningAttemptParams, StrataStateParams},
+    mempool::Mempool,
+    miner::Miner,
+    mining_metrics::{MiningFailureType, MiningMetrics},
+    p2p::P2PCommand,
+    qantodag::{QantoBlock, QantoDAG, QantoDAGError},
+    types::UTXO,
+    wallet::Wallet,
+};
+
 /// Adaptive mining remains contained until its signer ownership and difficulty
 /// rules are consensus-specified and independently validated.
-pub const ADAPTIVE_MINING_DISABLED_REASON: &str =
-    "adaptive mining is disabled until explicit wallet signing and deterministic consensus difficulty rules are implemented";
+pub const ADAPTIVE_MINING_DISABLED_REASON: &str = "adaptive mining is disabled until explicit \
+                                                   wallet signing and deterministic consensus \
+                                                   difficulty rules are implemented";
 
 /// Shared fail-closed activation gate used by configuration and runtime entry.
 pub fn validate_adaptive_mining_activation(enabled: bool) -> Result<(), &'static str> {
@@ -195,10 +202,12 @@ impl Default for TestnetMiningConfig {
     fn default() -> Self {
         Self {
             adaptive_difficulty: true,
-            target_block_time_ms: 5000, // Adjusted to 5 seconds target block time for testnet, promoting more stable mining cycles while maintaining network responsiveness
-            stall_threshold_secs: 3,    // Reduced from 10 to 3 for faster recovery
+            target_block_time_ms: 5000, /* Adjusted to 5 seconds target block time for testnet,
+                                         * promoting more stable mining cycles while maintaining
+                                         * network responsiveness */
+            stall_threshold_secs: 3, // Reduced from 10 to 3 for faster recovery
             difficulty_reduction_factor: 700_000_000, // 0.7 represented as fixed-point u64
-            min_difficulty: 100_000,    // 0.0001 represented as fixed-point u64
+            min_difficulty: 100_000, // 0.0001 represented as fixed-point u64
             max_difficulty: 100_000_000_000, // 100.0 represented as fixed-point u64
             enable_retry_logic: true,
             max_retries: 2,     // Reduced from 3 to 2 for faster cycles
@@ -287,7 +296,8 @@ impl AdaptiveMiningLoop {
 
         self.state.last_memory_check = Instant::now();
 
-        // Simple memory check using system info (placeholder - would need actual system monitoring)
+        // Simple memory check using system info (placeholder - would need actual system
+        // monitoring)
         let memory_usage_mb = self.estimate_memory_usage().await;
 
         let should_degrade = memory_usage_mb > self.config.memory_pressure_threshold_mb;
@@ -796,7 +806,8 @@ impl AdaptiveMiningLoop {
         Ok(())
     }
 
-    /// Adjust difficulty based on mining performance with Bitcoin-inspired algorithm
+    /// Adjust difficulty based on mining performance with Bitcoin-inspired
+    /// algorithm
     pub async fn adjust_difficulty_if_needed(&mut self) {
         let now = Instant::now();
         let time_since_last_adjustment = now.duration_since(self.state.last_difficulty_adjustment);
@@ -810,7 +821,8 @@ impl AdaptiveMiningLoop {
         let stall_threshold = Duration::from_secs(self.config.stall_threshold_secs);
         let time_since_last_block = now.duration_since(self.state.last_block_time);
 
-        // Calculate sliding window average if we have any history; fallback only when empty
+        // Calculate sliding window average if we have any history; fallback only when
+        // empty
         let avg_block_time_ms = if !self.state.recent_block_times.is_empty() {
             // Use available window (works for 1..=window_size entries)
             self.calculate_sliding_window_average()

@@ -1,16 +1,24 @@
 //! DAG-Aware Mempool Implementation
 //!
-//! High-performance mempool with DAG-aware transaction ordering, UTXO reservation,
-//! parallel validation, and optimized selection algorithms for 32 BPS and 10M+ TPS.
+//! High-performance mempool with DAG-aware transaction ordering, UTXO
+//! reservation, parallel validation, and optimized selection algorithms for 32
+//! BPS and 10M+ TPS.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use tokio::sync::{RwLock, Semaphore};
-use tokio::time::timeout;
+use tokio::{
+    sync::{RwLock, Semaphore},
+    time::timeout,
+};
 use tracing::{debug, info};
 
 #[derive(Error, Debug)]

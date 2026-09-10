@@ -3,9 +3,10 @@
 //! --- ΛΣ-ΩMEGA™ (Lambda Sigma Omega) Protocol ---
 //! v0.2.0 — Deterministic Fixed-Point Revision
 //!
-//! ΩMEGA is the cornerstone of Qanto's security model. It ensures that no single
-//! point of failure can compromise the entire network. If a node's identity is
-//! corrupted, it can be quickly replaced with a new, secure identity.
+//! ΩMEGA is the cornerstone of Qanto's security model. It ensures that no
+//! single point of failure can compromise the entire network. If a node's
+//! identity is corrupted, it can be quickly replaced with a new, secure
+//! identity.
 //!
 //! This module implements the ΩMEGA protocol, including:
 //! - Identity generation and evolution
@@ -18,27 +19,34 @@
 //! optional; it is the core of the system's security.
 //!
 //! CHANGELOG v0.1.0 → v0.2.0:
-//! - Replaced all `f64` arithmetic in the consensus-visible path with deterministic
-//!   `u128` fixed-point arithmetic (scale 1e9). This eliminates cross-architecture
-//!   nondeterminism that could cause honest nodes to finalize incompatible states.
-//! - Replaced wall-clock-based entropy decay with action-count-based decay.
-//!   The previous `Instant::now()` + `exp()` decay was nondeterministic across nodes.
+//! - Replaced all `f64` arithmetic in the consensus-visible path with
+//!   deterministic `u128` fixed-point arithmetic (scale 1e9). This eliminates
+//!   cross-architecture nondeterminism that could cause honest nodes to
+//!   finalize incompatible states.
+//! - Replaced wall-clock-based entropy decay with action-count-based decay. The
+//!   previous `Instant::now()` + `exp()` decay was nondeterministic across
+//!   nodes.
 //!
 //! DETERMINISM GUARANTEE: All consensus-visible computations in this module use
 //! integer arithmetic only. Two honest machines processing the same finalized
 //! history will derive identical ΩMEGA accept/reject decisions.
 
-use crate::qanto_compat::sp_core::H256;
-use crate::qantodag::QantoBlock;
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
 use my_blockchain::qanto_hash;
 use once_cell::sync::Lazy;
 use rand::Rng;
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
+
+use crate::{qanto_compat::sp_core::H256, qantodag::QantoBlock};
 
 // --- Deterministic Fixed-Point Arithmetic ---
 // All consensus-visible values use u128 with SCALE = 1e9.
@@ -103,7 +111,8 @@ const ENTROPY_LUT: [u128; 33] = [
     0,           // k=32: -(32/32) * log2(32/32) = 0
 ];
 
-// Global Threat Level: Atomically accessible indicator of network-wide perceived threat.
+// Global Threat Level: Atomically accessible indicator of network-wide
+// perceived threat.
 static GLOBAL_THREAT_LEVEL: AtomicU64 = AtomicU64::new(0);
 
 /// Instance-based handle for ΩMEGA state.
@@ -150,8 +159,8 @@ impl OmegaHandle {
     }
 
     /// Returns the current global threat level.
-    /// The threat level is tracked atomically at the global level (not per-handle)
-    /// because it represents a network-wide signal.
+    /// The threat level is tracked atomically at the global level (not
+    /// per-handle) because it represents a network-wide signal.
     pub async fn get_threat_level(&self) -> ThreatLevel {
         GLOBAL_THREAT_LEVEL.load(Ordering::Relaxed).into()
     }
@@ -184,7 +193,8 @@ thread_local! {
 }
 
 /// Access the thread-local OmegaHandle.
-/// Used by legacy call sites that haven't been migrated to instance-based access.
+/// Used by legacy call sites that haven't been migrated to instance-based
+/// access.
 pub fn omega_handle() -> OmegaHandle {
     OMEGA_HANDLE.with(|h| (*h).clone())
 }
@@ -231,8 +241,8 @@ pub mod identity {
     }
 }
 
-/// Initialize Omega state for testing with high entropy and nominal threat level.
-/// Uses the thread-local handle for backward compatibility.
+/// Initialize Omega state for testing with high entropy and nominal threat
+/// level. Uses the thread-local handle for backward compatibility.
 pub async fn initialize_for_testing() {
     let handle = omega_handle();
     let state = handle.inner();
@@ -243,10 +253,11 @@ pub async fn initialize_for_testing() {
 
 // --- Simulation Module (non-consensus; f64 used for metrics display only) ---
 pub mod simulation {
-    use super::*;
     use rand::Rng;
     use tokio::time::sleep;
     use tracing::{error, info, warn};
+
+    use super::*;
 
     /// Simulation configuration parameters
     #[derive(Debug, Clone)]
@@ -504,8 +515,9 @@ impl OmegaState {
         }
     }
 
-    /// The core "reflection" function. It simulates an action and assesses its impact.
-    /// ALL arithmetic is deterministic fixed-point (u128). No f64, no wall-clock.
+    /// The core "reflection" function. It simulates an action and assesses its
+    /// impact. ALL arithmetic is deterministic fixed-point (u128). No f64,
+    /// no wall-clock.
     fn reflect(&mut self, action_hash: H256) -> bool {
         self.update_entropy();
 
@@ -513,7 +525,8 @@ impl OmegaState {
         // If the current entropy is critically low, reject the action immediately.
         if self.current_entropy < CRITICAL_ENTROPY_OVERRIDE {
             warn!(
-                "ΛΣ-ΩMEGA Protocol REJECTION: Critical low entropy override. Current: {} < Threshold: {}",
+                "ΛΣ-ΩMEGA Protocol REJECTION: Critical low entropy override. Current: {} < \
+                 Threshold: {}",
                 self.current_entropy, CRITICAL_ENTROPY_OVERRIDE
             );
             GLOBAL_THREAT_LEVEL.store(ThreatLevel::Elevated as u64, Ordering::Relaxed);
@@ -541,8 +554,9 @@ impl OmegaState {
         };
         let recent_actions_u128 = recent_actions as u128;
 
-        // temporal_penalty = min(recent_actions, 1000) * log2_recent * RECENT_ACTION_PENALTY_FACTOR / SCALE
-        //                  / (1 + recent_actions / 10_000_000)
+        // temporal_penalty = min(recent_actions, 1000) * log2_recent *
+        // RECENT_ACTION_PENALTY_FACTOR / SCALE                  / (1 +
+        // recent_actions / 10_000_000)
         let capped_recent = std::cmp::min(recent_actions_u128, 1000);
         let temporal_penalty = capped_recent
             .saturating_mul(log2_recent)
@@ -567,13 +581,19 @@ impl OmegaState {
                 .saturating_sub(low_entropy_penalty);
 
         debug!(
-            "Ω-Reflect: Metric = {} (Current Entropy: {}, Next Entropy: {}, Temporal Penalty: {}, Low Entropy Penalty: {})",
-            stability_metric, self.current_entropy, next_entropy, temporal_penalty, low_entropy_penalty
+            "Ω-Reflect: Metric = {} (Current Entropy: {}, Next Entropy: {}, Temporal Penalty: {}, \
+             Low Entropy Penalty: {})",
+            stability_metric,
+            self.current_entropy,
+            next_entropy,
+            temporal_penalty,
+            low_entropy_penalty
         );
 
         if stability_metric < STABILITY_THRESHOLD {
             warn!(
-                "ΛΣ-ΩMEGA Protocol REJECTION: Action with hash {:?} deemed unstable. Metric: {} < Threshold: {}",
+                "ΛΣ-ΩMEGA Protocol REJECTION: Action with hash {:?} deemed unstable. Metric: {} < \
+                 Threshold: {}",
                 action_hash, stability_metric, STABILITY_THRESHOLD
             );
             // If instability is detected, elevate the global threat level.
@@ -601,9 +621,10 @@ impl OmegaState {
         true
     }
 
-    /// Updates the current entropy, applying a deterministic action-count-based decay.
-    /// Previously used wall-clock time (Instant::now + exp) which was nondeterministic.
-    /// Now uses per-action decay: entropy *= DECAY_FACTOR / SCALE for each action.
+    /// Updates the current entropy, applying a deterministic action-count-based
+    /// decay. Previously used wall-clock time (Instant::now + exp) which
+    /// was nondeterministic. Now uses per-action decay: entropy *=
+    /// DECAY_FACTOR / SCALE for each action.
     fn update_entropy(&mut self) {
         self.actions_since_decay += 1;
         // Apply decay every action for smooth convergence
@@ -627,9 +648,10 @@ impl OmegaState {
         self.action_history.len() as u64
     }
 
-    /// Calculates the Shannon entropy of a byte slice using fixed-point arithmetic.
-    /// For 32-byte data (H256), uses a precomputed lookup table.
-    /// Result is in range [0, 5_000_000_000] (0 to 5.0 bits, scaled by 1e9).
+    /// Calculates the Shannon entropy of a byte slice using fixed-point
+    /// arithmetic. For 32-byte data (H256), uses a precomputed lookup
+    /// table. Result is in range [0, 5_000_000_000] (0 to 5.0 bits, scaled
+    /// by 1e9).
     fn calculate_shannon_entropy(data: &[u8]) -> u128 {
         let mut counts = [0u32; 256];
         for &byte in data {
@@ -687,7 +709,8 @@ pub async fn reflect_on_action(action_hash: H256) -> bool {
     omega_handle().reflect(action_hash).await
 }
 
-/// Testing variant of reflect_on_action that always approves for integration tests
+/// Testing variant of reflect_on_action that always approves for integration
+/// tests
 pub async fn reflect_on_action_for_testing(_action_hash: H256) -> bool {
     true
 }
@@ -709,8 +732,9 @@ pub fn hash_for_block(block: &QantoBlock) -> H256 {
 mod determinism_tests {
     use super::*;
 
-    /// Verify that the Shannon entropy LUT matches the f64 formula within 1% tolerance.
-    /// This ensures the fixed-point implementation is faithful to the original.
+    /// Verify that the Shannon entropy LUT matches the f64 formula within 1%
+    /// tolerance. This ensures the fixed-point implementation is faithful
+    /// to the original.
     #[test]
     fn entropy_lut_matches_f64_formula() {
         for k in 0..=32u32 {
@@ -733,8 +757,8 @@ mod determinism_tests {
         }
     }
 
-    /// Verify that reflect_on_action is deterministic: same input → same output.
-    /// This is the core property that prevents chain splits.
+    /// Verify that reflect_on_action is deterministic: same input → same
+    /// output. This is the core property that prevents chain splits.
     #[tokio::test]
     async fn reflect_determinism_same_input_same_output() {
         initialize_for_testing().await;
@@ -822,7 +846,8 @@ mod determinism_tests {
         let handle = omega_handle();
         // Verify the handle has a valid state (non-zero entropy)
         let state = handle.inner();
-        // The state should be accessible (we can't easily lock in sync test, but we can verify the handle exists)
+        // The state should be accessible (we can't easily lock in sync test, but we can
+        // verify the handle exists)
         let _ = state;
     }
 

@@ -1,10 +1,10 @@
 //! Copyright (C) 2026 Trevor <trvorth@qanto.org>
 //!
 //! End-to-end integration test verifying the full mining lifecycle:
-//!   block creation → PoW mining → DAG acceptance → reward distribution → emission supply reduction.
+//!   block creation → PoW mining → DAG acceptance → reward distribution →
+//! emission supply reduction.
 
-use qanto::emission;
-use qanto::emission::Emission;
+use qanto::{emission, emission::Emission};
 
 // ─── Emission Supply Reduction ───────────────────────────────────────────
 

@@ -7,21 +7,29 @@
 //! - SIMD-optimized validation
 //! - Work-stealing scheduler
 
-use crate::memory_optimization::TransactionArena;
-use crate::qantodag::QantoDAG;
-use crate::transaction::{Transaction, TransactionError};
-use crate::types::UTXO;
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
 use ahash::AHashMap as HashMap;
 use crossbeam::queue::SegQueue;
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use dashmap::DashMap;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use tracing::{debug, info};
+
+use crate::{
+    memory_optimization::TransactionArena,
+    qantodag::QantoDAG,
+    transaction::{Transaction, TransactionError},
+    types::UTXO,
+};
 
 #[derive(Error, Debug)]
 pub enum EliteMempoolError {
@@ -515,7 +523,8 @@ impl EliteMempool {
                     let queue_depth = metrics.queue_depth_total.load(Ordering::Relaxed);
 
                     info!(
-                        "Elite Mempool Metrics: {} processed, {} validated, {} rejected, {} peak TPS, {} queue depth",
+                        "Elite Mempool Metrics: {} processed, {} validated, {} rejected, {} peak \
+                         TPS, {} queue depth",
                         processed, validated, rejected, peak_tps, queue_depth
                     );
 
@@ -684,7 +693,8 @@ impl EliteMempool {
 
     /// Get high-priority transactions for mining
     pub async fn get_priority_transactions(&self, max_count: usize) -> Vec<Transaction> {
-        // Delegate to reservation-aware selection without miner id for backward compatibility
+        // Delegate to reservation-aware selection without miner id for backward
+        // compatibility
         self.get_priority_transactions_with_reservation(max_count, None)
             .await
     }

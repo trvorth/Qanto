@@ -1,15 +1,19 @@
 //! GraphQL API Resolvers for Qanto Network
 //!
-//! This module defines the consolidated QueryRoot and MutationRoot for Qanto's GraphQL endpoint.
+//! This module defines the consolidated QueryRoot and MutationRoot for Qanto's
+//! GraphQL endpoint.
 
-use crate::graphql_server::{
-    transaction_to_gql, Balance, Block, BlockchainInfo, GraphQLContext, MempoolInfo, NetworkStats,
-    TransactionGQL,
-};
-use crate::persistence::{balance_key, decode_balance};
-use crate::transaction::Transaction;
 use ahash::AHashMap as HashMap;
 use async_graphql::{Context, Object, Result as GraphQLResult};
+
+use crate::{
+    graphql_server::{
+        transaction_to_gql, Balance, Block, BlockchainInfo, GraphQLContext, MempoolInfo,
+        NetworkStats, TransactionGQL,
+    },
+    persistence::{balance_key, decode_balance},
+    transaction::Transaction,
+};
 
 pub struct QueryRoot;
 
@@ -221,7 +225,8 @@ impl QueryRoot {
     /// Get pending transactions
     /// F-3 (RPC audit): same gating as `mempool` — only return transactions
     /// when the operator has opted in via `mempool.public = true`. Otherwise
-    /// return an empty list (the caller can still see the count via `mempool.size`).
+    /// return an empty list (the caller can still see the count via
+    /// `mempool.size`).
     async fn pending_transactions(&self, ctx: &Context<'_>) -> GraphQLResult<Vec<TransactionGQL>> {
         let context = ctx.data::<GraphQLContext>()?;
         if !context.node.mempool_public {
@@ -550,8 +555,8 @@ impl MutationRoot {
     ) -> GraphQLResult<ProposalResponse> {
         let context = ctx.data::<GraphQLContext>()?;
 
-        // Strict validation logic to ensure the incoming string strictly matches standard IPFS CID formats
-        // CIDv0 starts with Qm and is 46 chars long.
+        // Strict validation logic to ensure the incoming string strictly matches
+        // standard IPFS CID formats CIDv0 starts with Qm and is 46 chars long.
         // CIDv1 starts with bafy and is 59 chars long (usually base32).
         let qm_regex = regex::Regex::new(r"^Qm[1-9A-HJ-NP-Za-km-z]{44}$").unwrap();
         let bafy_regex = regex::Regex::new(r"^bafy[a-z0-9]{55,59}$").unwrap();
@@ -560,7 +565,9 @@ impl MutationRoot {
             return Ok(ProposalResponse {
                 success: false,
                 proposal_id: String::new(),
-                message: "Invalid IPFS CID format. Must strictly start with Qm (CIDv0) or bafy (CIDv1) and contain correct base58/base32 characters.".to_string(),
+                message: "Invalid IPFS CID format. Must strictly start with Qm (CIDv0) or bafy \
+                          (CIDv1) and contain correct base58/base32 characters."
+                    .to_string(),
             });
         }
 
@@ -582,7 +589,8 @@ impl MutationRoot {
             .load(std::sync::atomic::Ordering::SeqCst);
         let proposal = crate::saga::GovernanceProposal {
             id: proposal_id.clone(),
-            proposer: "0x0000000000000000000000000000000000000000".to_string(), // Default/mocked proposer
+            proposer: "0x0000000000000000000000000000000000000000".to_string(), /* Default/mocked
+                                                                                 * proposer */
             proposal_type: crate::saga::ProposalType::Signal(cid.clone()),
             votes_for: 0,
             votes_against: 0,

@@ -5,7 +5,8 @@
 //! proposal voting, and epoch management.
 //!
 //! - Rule Execution: Executes governance rules defined in the SAGA protocol.
-//! - Proposal Voting: Allows users to vote on proposals submitted to the network.
+//! - Proposal Voting: Allows users to vote on proposals submitted to the
+//!   network.
 //! - Epoch Management: Manages epochs, which are time periods during which
 //!   governance decisions are made.
 //! - Rule Enforcement: Enforces governance rules and executes actions based on
@@ -28,28 +29,30 @@
     clippy::mutex_atomic,
     clippy::redundant_clone
 )]
-#[cfg(feature = "infinite-strata")]
-use crate::infinite_strata_node::InfiniteStrataNode;
-use crate::omega;
-use crate::qantodag::{QantoBlock, QantoDAG, MAX_TRANSACTIONS_PER_BLOCK};
-use crate::transaction::Transaction;
-use ahash::AHashMap as HashMap;
-use ahash::AHashSet as HashSet;
+use std::{
+    collections::VecDeque,
+    sync::{atomic::Ordering, Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use anyhow::Result;
+// Advanced AI and Deep Learning imports
+use rand::{thread_rng, Rng};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use serde_json;
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
 
-// Advanced AI and Deep Learning imports
-
-use rand::{thread_rng, Rng};
-use serde_json;
+#[cfg(feature = "infinite-strata")]
+use crate::infinite_strata_node::InfiniteStrataNode;
+use crate::{
+    omega,
+    qantodag::{QantoBlock, QantoDAG, MAX_TRANSACTIONS_PER_BLOCK},
+    transaction::Transaction,
+};
 
 // --- AI Deep Learning Constants ---
 const NEURAL_NETWORK_LAYERS: usize = 6; // Deep architecture - used in network initialization
@@ -94,7 +97,8 @@ pub enum SagaError {
     // Oracle and external knowledge errors removed for production hardening
 }
 
-/// Represents a verifiable claim of a carbon offset, now with richer data for AI analysis.
+/// Represents a verifiable claim of a carbon offset, now with richer data for
+/// AI analysis.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CarbonOffsetCredential {
     pub id: String,
@@ -105,11 +109,14 @@ pub struct CarbonOffsetCredential {
     pub vintage_year: u32,
     pub verification_signature: String,
     // --- ADVANCED FIELDS FOR AI VERIFICATION ---
-    /// A cryptographic hash of the full project documentation for data integrity checks.
+    /// A cryptographic hash of the full project documentation for data
+    /// integrity checks.
     pub additionality_proof_hash: String,
-    /// A score from a trusted third-party representing the quality and reputation of the issuer.
+    /// A score from a trusted third-party representing the quality and
+    /// reputation of the issuer.
     pub issuer_reputation_score: u64,
-    /// A score representing how well the project's claimed location matches satellite imagery analysis.
+    /// A score representing how well the project's claimed location matches
+    /// satellite imagery analysis.
     pub geospatial_consistency_score: u64,
 }
 
@@ -883,7 +890,7 @@ impl CognitiveAnalyticsEngine {
             layers,
             learning_rate: LEARNING_RATE,
             momentum: MOMENTUM,
-            training_history: Vec::with_capacity((RETRAIN_INTERVAL_EPOCHS * 10) as usize), // Use RETRAIN_INTERVAL_EPOCHS
+            training_history: Vec::with_capacity((RETRAIN_INTERVAL_EPOCHS * 10) as usize), /* Use RETRAIN_INTERVAL_EPOCHS */
             adaptive_lr_scheduler: AdaptiveLRScheduler {
                 initial_lr: LEARNING_RATE,
                 decay_rate: 0.95,
@@ -1142,12 +1149,15 @@ impl CognitiveAnalyticsEngine {
             fault_tolerance_metrics: FaultToleranceMetrics {
                 mean_time_to_failure: 86400.0 * ROBUSTNESS_FACTOR, // 24 hours * robustness factor
                 mean_time_to_recovery: 300.0 / ROBUSTNESS_FACTOR,  // 5 minutes / robustness factor
-                availability: ROBUSTNESS_FACTOR.min(0.999), // Use ROBUSTNESS_FACTOR but cap at 0.999
-                reliability_score: ROBUSTNESS_FACTOR.min(0.95), // Use ROBUSTNESS_FACTOR but cap at 0.95
-                fault_detection_rate: ROBUSTNESS_FACTOR.min(0.98), // Use ROBUSTNESS_FACTOR but cap at 0.98
+                availability: ROBUSTNESS_FACTOR.min(0.999),        /* Use ROBUSTNESS_FACTOR but
+                                                                    * cap at 0.999 */
+                reliability_score: ROBUSTNESS_FACTOR.min(0.95), /* Use ROBUSTNESS_FACTOR but cap
+                                                                 * at 0.95 */
+                fault_detection_rate: ROBUSTNESS_FACTOR.min(0.98), /* Use ROBUSTNESS_FACTOR but
+                                                                    * cap at 0.98 */
             },
             recovery_strategies: Self::initialize_recovery_strategies(),
-            stress_test_results: Vec::with_capacity((RETRAIN_INTERVAL_EPOCHS * 5) as usize), // Use RETRAIN_INTERVAL_EPOCHS
+            stress_test_results: Vec::with_capacity((RETRAIN_INTERVAL_EPOCHS * 5) as usize), /* Use RETRAIN_INTERVAL_EPOCHS */
             redundancy_manager: RedundancyManager {
                 redundancy_levels: {
                     let mut levels = HashMap::new();
@@ -1631,9 +1641,7 @@ impl CognitiveAnalyticsEngine {
         let mut shuffled_data = training_data.to_vec();
 
         // Shuffle data for better training
-        use rand::rngs::StdRng;
-        use rand::seq::SliceRandom;
-        use rand::SeedableRng;
+        use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
         let mut rng = StdRng::from_entropy();
         shuffled_data.shuffle(&mut rng);
 
@@ -1764,8 +1772,16 @@ impl CognitiveAnalyticsEngine {
 
             // Log progress every 10 epochs
             if epoch.is_multiple_of(10) {
-                info!("Epoch {}: Train Loss: {:.6}, Val Loss: {:.6}, Train Acc: {:.4}, Val Acc: {:.4}, LR: {:.6}", 
-                      epoch, avg_train_loss, validation_loss, train_accuracy, validation_accuracy, network.learning_rate);
+                info!(
+                    "Epoch {}: Train Loss: {:.6}, Val Loss: {:.6}, Train Acc: {:.4}, Val Acc: \
+                     {:.4}, LR: {:.6}",
+                    epoch,
+                    avg_train_loss,
+                    validation_loss,
+                    train_accuracy,
+                    validation_accuracy,
+                    network.learning_rate
+                );
             }
         }
 
@@ -2015,7 +2031,8 @@ impl CognitiveAnalyticsEngine {
         prediction
             .iter()
             .zip(target.iter())
-            .all(|(p, t)| (p - t).abs() < 0.1) // Simple threshold-based matching
+            .all(|(p, t)| (p - t).abs() < 0.1) // Simple threshold-based
+                                               // matching
     }
 
     fn calculate_gradient_norm(&self, gradients: &[Vec<Vec<f64>>]) -> f64 {
@@ -2149,6 +2166,7 @@ impl PredictiveEconomicModel {
     pub fn new() -> Self {
         Self {}
     }
+
     pub async fn predictive_market_premium(
         &self,
         dag: &QantoDAG,
@@ -2158,7 +2176,8 @@ impl PredictiveEconomicModel {
         let validator_count = dag.validators.len() as f64;
 
         let (fee_velocity, fee_volatility) = {
-            // FIX: HashMap::values() is not a DoubleEndedIterator. Must collect and sort first.
+            // FIX: HashMap::values() is not a DoubleEndedIterator. Must collect and sort
+            // first.
             let mut recent_blocks_sorted: Vec<_> = dag
                 .blocks
                 .iter()
@@ -2207,10 +2226,12 @@ impl PredictiveEconomicModel {
 
 // ExternalDataSource enum removed for production hardening
 
-// QueryIntent, AnalyzedQuery, and ReasoningReport removed for production hardening
-// LLM-based query processing and reasoning functionality has been excised
+// QueryIntent, AnalyzedQuery, and ReasoningReport removed for production
+// hardening LLM-based query processing and reasoning functionality has been
+// excised
 
-// SagaGuidanceSystem removed for production hardening - LLM functionality eliminated
+// SagaGuidanceSystem removed for production hardening - LLM functionality
+// eliminated
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SagaInsight {
@@ -2364,7 +2385,8 @@ impl SecurityMonitor {
         };
 
         debug!(
-            "Transactional anomaly check complete. Zero-fee ratio: {zero_fee_ratio:.4}, Risk score: {risk:.4}",
+            "Transactional anomaly check complete. Zero-fee ratio: {zero_fee_ratio:.4}, Risk \
+             score: {risk:.4}",
         );
         SecurityFinding {
             risk_score: risk,
@@ -2439,7 +2461,8 @@ impl SecurityMonitor {
             })
             .sum::<f64>();
 
-        // HHI between 1500 and 2500 is moderately concentrated, > 2500 is highly concentrated.
+        // HHI between 1500 and 2500 is moderately concentrated, > 2500 is highly
+        // concentrated.
         let risk = ((hhi - 1500.0).max(0.0) / (4000.0 - 1500.0)).clamp(0.0, 1.0);
 
         debug!("Centralization risk analysis complete. HHI: {hhi:.2}, Risk Score: {risk:.4}",);
@@ -2518,16 +2541,17 @@ impl SecurityMonitor {
                 InsightSeverity::Warning
             },
             confidence: 0.75,
-            details:
-                "Calculated oracle manipulation risk score based on PoCO project concentration."
-                    .to_string(),
+            details: "Calculated oracle manipulation risk score based on PoCO project \
+                      concentration."
+                .to_string(),
         }
     }
 
     #[instrument(skip(self, dag))]
     pub async fn check_for_time_drift_attack(&self, dag: &QantoDAG) -> SecurityFinding {
-        // Looks for miners who consistently produce blocks with the minimum possible timestamp,
-        // which can be an indicator of selfish mining or network manipulation attempts.
+        // Looks for miners who consistently produce blocks with the minimum possible
+        // timestamp, which can be an indicator of selfish mining or network
+        // manipulation attempts.
         let mut recent_blocks: Vec<_> = dag
             .blocks
             .iter()
@@ -2621,8 +2645,9 @@ impl SecurityMonitor {
         &self,
         recent_blocks: &[QantoBlock],
     ) -> (HashMap<String, Vec<String>>, HashMap<String, u32>) {
-        use rayon::prelude::*;
         use std::sync::Mutex;
+
+        use rayon::prelude::*;
 
         let tx_graph = Arc::new(Mutex::new(HashMap::<String, Vec<String>>::new()));
         let address_tx_counts = Arc::new(Mutex::new(HashMap::<String, u32>::new()));
@@ -2794,7 +2819,8 @@ impl SecurityMonitor {
 
         let risk = (suspicious_cycles as f64 / total_txs as f64).clamp(0.0, 1.0);
         debug!(
-            "Wash trading analysis complete. Suspicious cycles: {suspicious_cycles}, Risk Score: {risk:.4}",
+            "Wash trading analysis complete. Suspicious cycles: {suspicious_cycles}, Risk Score: \
+             {risk:.4}",
         );
 
         SecurityFinding {
@@ -2815,8 +2841,9 @@ impl SecurityMonitor {
         dag: &QantoDAG,
         reputation: &ReputationState,
     ) -> SecurityFinding {
-        // Detects when a group of miners with mediocre scores exclusively build on each other's blocks,
-        // potentially to amplify their rewards or censor others.
+        // Detects when a group of miners with mediocre scores exclusively build on each
+        // other's blocks, potentially to amplify their rewards or censor
+        // others.
         let blocks = &dag.blocks;
         if blocks.len() < 200 {
             return self.create_insufficient_blocks_finding();
@@ -2846,7 +2873,8 @@ impl SecurityMonitor {
         &self,
         blocks: &dashmap::DashMap<String, QantoBlock>,
     ) -> Vec<QantoBlock> {
-        // FIX: HashMap::values() is not a DoubleEndedIterator, so we must collect and sort first.
+        // FIX: HashMap::values() is not a DoubleEndedIterator, so we must collect and
+        // sort first.
         let mut all_blocks: Vec<_> = blocks.iter().map(|entry| entry.value().clone()).collect();
         all_blocks.sort_by_key(|b| b.timestamp);
         all_blocks.iter().rev().take(200).cloned().collect()
@@ -2929,7 +2957,8 @@ impl SecurityMonitor {
         total_parents: usize,
         reputation: &ReputationState,
     ) -> Option<bool> {
-        // Check if this miner is overwhelmingly building on a small set of other low-score miners
+        // Check if this miner is overwhelmingly building on a small set of other
+        // low-score miners
         let top_parent = parent_counts.iter().max_by_key(|&(_, count)| count)?;
 
         let (p_miner, &count) = top_parent;
@@ -3038,7 +3067,8 @@ impl SecurityMonitor {
 
     /// Check if economic manipulation is detected
     fn is_economic_manipulation(&self, avg_fee_per_tx: f64, congestion_level: f64) -> bool {
-        // Condition: Average fee is very high (>50), but network is not congested (<30% capacity)
+        // Condition: Average fee is very high (>50), but network is not congested (<30%
+        // capacity)
         avg_fee_per_tx > 50.0 && congestion_level < 0.3
     }
 
@@ -3326,9 +3356,11 @@ impl PalletSaga {
         );
 
         // --- Throughput/Rate limiting ---
-        // Allow higher rate limits during tests/performance runs to avoid capping at 32 BPS.
+        // Allow higher rate limits during tests/performance runs to avoid capping at 32
+        // BPS.
         let max_bpm_value: f64 = if cfg!(feature = "performance-test") || cfg!(test) {
-            64.0 * 60.0 // 64 BPS ceiling (higher than enhanced throughput test target)
+            64.0 * 60.0 // 64 BPS ceiling (higher than enhanced throughput test
+                        // target)
         } else {
             32.0 * 60.0 // Production default rate limit
         };
@@ -3559,9 +3591,9 @@ impl PalletSaga {
             "ai_cred_verify_threshold".to_string(),
             EpochRule {
                 value: 0.75,
-                description:
-                    "The AI confidence score required to verify a Carbon Offset Credential."
-                        .to_string(),
+                description: "The AI confidence score required to verify a Carbon Offset \
+                              Credential."
+                    .to_string(),
             },
         );
 
@@ -3608,13 +3640,15 @@ impl PalletSaga {
     }
 
     /// Calculates the transaction fee based on a simple minimum.
-    /// The tiered fee structure has been removed in favor of a simpler, more predictable model
-    /// that is easier for SAGA to reason about autonomously.
+    /// The tiered fee structure has been removed in favor of a simpler, more
+    /// predictable model that is easier for SAGA to reason about
+    /// autonomously.
     pub async fn calculate_dynamic_fee(&self, _amount: u64) -> u64 {
         let rules = self.economy.epoch_rules.read().await;
         let min_fee = rules.get("base_tx_fee_min").map_or(1.0, |r| r.value) as u64;
 
-        // The fee can be further modified by active edicts, for example during spam attacks.
+        // The fee can be further modified by active edicts, for example during spam
+        // attacks.
         let edict_multiplier = if let Some(edict) = self.economy.active_edict.read().await.as_ref()
         {
             if let EdictAction::Economic { fee_multiplier, .. } = edict.action {
@@ -3875,7 +3909,8 @@ impl PalletSaga {
             "SAGA reward breakdown: base, multiplier, subtotal, dev fee, miner payout"
         );
 
-        // Return base reward without fees - QantoDAG will add fees and handle dev_fee calculation
+        // Return base reward without fees - QantoDAG will add fees and handle dev_fee
+        // calculation
         let final_reward = final_reward_float as u128;
         Ok(final_reward)
     }
@@ -3909,7 +3944,8 @@ impl PalletSaga {
             }
         }
 
-        // ACT: Execute decisions, whether through edicts or autonomous governance proposals.
+        // ACT: Execute decisions, whether through edicts or autonomous governance
+        // proposals.
         self.issue_new_edict(current_epoch, dag).await;
         self.perform_autonomous_governance(current_epoch, dag).await;
     }
@@ -4126,7 +4162,9 @@ impl PalletSaga {
                 id: Uuid::new_v4().to_string(),
                 epoch: current_epoch,
                 title: "Network Congestion".to_string(),
-                detail: "The network is experiencing high transaction volume. Consider increasing your transaction fees for faster confirmation.".to_string(),
+                detail: "The network is experiencing high transaction volume. Consider increasing \
+                         your transaction fees for faster confirmation."
+                    .to_string(),
                 severity: InsightSeverity::Warning,
             });
         }
@@ -4136,7 +4174,10 @@ impl PalletSaga {
                     id: Uuid::new_v4().to_string(),
                     epoch: current_epoch,
                     title: "Security Alert".to_string(),
-                    detail: format!("SAGA has detected a potential {attack_type:?} and has entered a defensive state. Network parameters have been adjusted."),
+                    detail: format!(
+                        "SAGA has detected a potential {attack_type:?} and has entered a \
+                         defensive state. Network parameters have been adjusted."
+                    ),
                     severity: InsightSeverity::Critical,
                 });
             }
@@ -4154,22 +4195,26 @@ impl PalletSaga {
                 id: Uuid::new_v4().to_string(),
                 epoch: current_epoch,
                 title: "Low Governance Activity".to_string(),
-                detail: "There have been few governance proposals recently. Consider proposing changes or participating in discussions to help evolve the network.".to_string(),
+                detail: "There have been few governance proposals recently. Consider proposing \
+                         changes or participating in discussions to help evolve the network."
+                    .to_string(),
                 severity: InsightSeverity::Tip,
             });
         }
     }
 
-    /// Whitelist of epoch rules that governance (or autonomous SAGA) may mutate,
-    /// together with safe `[min, max]` bounds expressed in the rule's own `f64`
-    /// units. Any `UpdateRule` proposal naming a rule outside this map, or
-    /// proposing a value outside the bounds, is **rejected at tally time** rather
-    /// than applied. This prevents an unbounded `f64` from rewriting critical
-    /// consensus / monetary-policy parameters (e.g. `base_block_subsidy`).
+    /// Whitelist of epoch rules that governance (or autonomous SAGA) may
+    /// mutate, together with safe `[min, max]` bounds expressed in the
+    /// rule's own `f64` units. Any `UpdateRule` proposal naming a rule
+    /// outside this map, or proposing a value outside the bounds, is
+    /// **rejected at tally time** rather than applied. This prevents an
+    /// unbounded `f64` from rewriting critical consensus / monetary-policy
+    /// parameters (e.g. `base_block_subsidy`).
     ///
-    /// Monetary-policy bounds are deliberately conservative: the subsidy may move
-    /// within one order of magnitude of its genesis value, but cannot be set to
-    /// zero (which would silently disable issuance) nor to an absurd multiple.
+    /// Monetary-policy bounds are deliberately conservative: the subsidy may
+    /// move within one order of magnitude of its genesis value, but cannot
+    /// be set to zero (which would silently disable issuance) nor to an
+    /// absurd multiple.
     fn mutable_rule_bounds() -> HashMap<String, (f64, f64)> {
         let mut m = HashMap::new();
         // Monetary policy
@@ -4377,8 +4422,13 @@ impl PalletSaga {
                             id: Uuid::new_v4().to_string(),
                             issued_epoch: current_epoch,
                             expiry_epoch: current_epoch + 5,
-                            description: "Sustained Network Congestion: Temporarily increasing block rewards to incentivize faster processing.".to_string(),
-                            action: EdictAction::Economic { reward_multiplier: 1.2, fee_multiplier: 1.1 },
+                            description: "Sustained Network Congestion: Temporarily increasing \
+                                          block rewards to incentivize faster processing."
+                                .to_string(),
+                            action: EdictAction::Economic {
+                                reward_multiplier: 1.2,
+                                fee_multiplier: 1.1,
+                            },
                         })
                     } else {
                         None
@@ -4394,19 +4444,25 @@ impl PalletSaga {
                             let mut desc = String::with_capacity(100);
                             desc.push_str("Network Degraded (");
                             desc.push_str(&validator_count.to_string());
-                            desc.push_str(" validators): Temporarily boosting rewards to attract more validators.");
+                            desc.push_str(
+                                " validators): Temporarily boosting rewards to attract more \
+                                 validators.",
+                            );
                             desc
                         },
-                        action: EdictAction::Economic { reward_multiplier: 1.5, fee_multiplier: 1.0 },
+                        action: EdictAction::Economic {
+                            reward_multiplier: 1.5,
+                            fee_multiplier: 1.0,
+                        },
                     })
                 }
                 NetworkState::UnderAttack(AttackType::Spam) => Some(SagaEdict {
                     id: Uuid::new_v4().to_string(),
                     issued_epoch: current_epoch,
                     expiry_epoch: current_epoch + 10,
-                    description:
-                        "Spam Attack Detected: Temporarily increasing minimum transaction fees and re-weighting trust scores."
-                            .to_string(),
+                    description: "Spam Attack Detected: Temporarily increasing minimum \
+                                  transaction fees and re-weighting trust scores."
+                        .to_string(),
                     action: EdictAction::Economic {
                         reward_multiplier: 1.0,
                         fee_multiplier: 5.0,
@@ -4513,7 +4569,8 @@ impl PalletSaga {
         metrics.failed_credential_verifications = 0;
     }
 
-    /// Autonomously proposes adjusting validator incentives to scale the network.
+    /// Autonomously proposes adjusting validator incentives to scale the
+    /// network.
     async fn propose_validator_scaling(&self, current_epoch: u64, dag: &QantoDAG) -> bool {
         let rules = self.economy.epoch_rules.read().await;
         let validator_count = dag.validators.len();
@@ -4585,7 +4642,9 @@ impl PalletSaga {
     ) -> bool {
         let new_stake_req = (current_min_stake * 0.9).round();
         let justification = format!(
-            "Network conditions (validators: {validator_count}, avg_congestion: {avg_congestion:.2}) suggest a need for more validators. Lowering the minimum stake from {current_min_stake} to {new_stake_req} should increase incentive to participate."
+            "Network conditions (validators: {validator_count}, avg_congestion: \
+             {avg_congestion:.2}) suggest a need for more validators. Lowering the minimum stake \
+             from {current_min_stake} to {new_stake_req} should increase incentive to participate."
         );
 
         let proposal = GovernanceProposal {
@@ -4755,13 +4814,15 @@ impl PalletSaga {
         false
     }
 
-    /// Autonomously proposes adjusting security parameters based on observed events.
+    /// Autonomously proposes adjusting security parameters based on observed
+    /// events.
     async fn propose_security_parameter_tuning(&self, current_epoch: u64) -> bool {
         let metrics = self.economy.environmental_metrics.read().await;
         let total_submissions =
             metrics.verified_credentials.len() as u64 + metrics.failed_credential_verifications;
 
-        // Condition: if more than 15% of credential submissions in an epoch fail, the AI might be too strict.
+        // Condition: if more than 15% of credential submissions in an epoch fail, the
+        // AI might be too strict.
         if total_submissions > 10
             && (metrics.failed_credential_verifications as f64 / total_submissions as f64) > 0.15
         {

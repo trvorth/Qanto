@@ -17,11 +17,16 @@
 )]
 #![allow(clippy::manual_checked_ops)]
 
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
 use ahash::AHashMap as HashMap;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 use tokio::sync::RwLock;
 
@@ -669,10 +674,12 @@ impl QantoMetrics {
     /// Record system resource metrics
     pub fn record_system_metrics(&self) {
         // Update CPU utilization (would be populated by system monitoring)
-        // This is a placeholder - in production, this would read from /proc/stat or similar
+        // This is a placeholder - in production, this would read from /proc/stat or
+        // similar
 
         // Update memory usage (would be populated by system monitoring)
-        // This is a placeholder - in production, this would read from /proc/meminfo or similar
+        // This is a placeholder - in production, this would read from /proc/meminfo or
+        // similar
 
         self.touch();
     }
@@ -770,7 +777,8 @@ impl QantoMetrics {
                     .hash_rate_last_sample_ms
                     .swap(now_ms, Ordering::Relaxed);
                 let interval_ms = if prev_ms == 0 {
-                    1000 // bootstrap interval for the first sample to avoid epoch-based duration
+                    1000 // bootstrap interval for the first sample to avoid
+                         // epoch-based duration
                 } else {
                     now_ms.saturating_sub(prev_ms)
                 };
@@ -814,8 +822,9 @@ impl QantoMetrics {
 
     /// Export metrics in Prometheus format.
     ///
-    /// The lock-backed gauges are read asynchronously so callers can safely invoke
-    /// this method from a Tokio runtime without blocking an executor thread.
+    /// The lock-backed gauges are read asynchronously so callers can safely
+    /// invoke this method from a Tokio runtime without blocking an executor
+    /// thread.
     pub async fn export_prometheus(&self) -> String {
         let total_value_locked = *self.total_value_locked.read().await;
         let validator_rewards_24h = *self.validator_rewards_24h.read().await;
@@ -994,8 +1003,9 @@ impl QantoMetrics {
     }
 
     /// Add hash rate getter/setter and computation helpers
-    /// Compute hash rate in H/s given the number of attempts over an interval in milliseconds
-    /// Compute hash rate from attempts and interval - Scaled by 1e9
+    /// Compute hash rate in H/s given the number of attempts over an interval
+    /// in milliseconds Compute hash rate from attempts and interval -
+    /// Scaled by 1e9
     pub fn compute_hash_rate(attempts_delta: u64, interval_ms: u64) -> u128 {
         if interval_ms == 0 {
             return 0;
@@ -1003,7 +1013,8 @@ impl QantoMetrics {
         (attempts_delta as u128 * crate::QANTO_SCALE * 1000) / interval_ms as u128
     }
 
-    /// Format hash rate into human-friendly units (H/s, kH/s, MH/s, GH/s, TH/s, PH/s) - Input scaled by 1e9
+    /// Format hash rate into human-friendly units (H/s, kH/s, MH/s, GH/s, TH/s,
+    /// PH/s) - Input scaled by 1e9
     pub fn format_hash_rate(hps_scaled: u128) -> String {
         let units = ["H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s"];
         let mut unit_idx = 0;
@@ -1546,8 +1557,9 @@ macro_rules! set_metric {
 }
 
 mod rwlock_u128_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
     use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
     use tokio::sync::RwLock;
 
     pub fn serialize<S>(val: &Arc<RwLock<u128>>, serializer: S) -> Result<S::Ok, S::Error>
@@ -1576,8 +1588,9 @@ mod rwlock_u128_serde {
 }
 
 mod rwlock_vec_u64_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
     use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
     use tokio::sync::RwLock;
 
     pub fn serialize<S>(val: &Arc<RwLock<Vec<u64>>>, serializer: S) -> Result<S::Ok, S::Error>
@@ -1601,8 +1614,9 @@ mod rwlock_vec_u64_serde {
 }
 
 mod rwlock_vec_tuple_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
     use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
     use tokio::sync::RwLock;
 
     pub fn serialize<S>(
@@ -1629,8 +1643,9 @@ mod rwlock_vec_tuple_serde {
 }
 
 mod atomic_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S>(atomic: &AtomicU64, serializer: S) -> Result<S::Ok, S::Error>
     where

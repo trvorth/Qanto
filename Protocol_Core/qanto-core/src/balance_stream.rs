@@ -7,9 +7,10 @@
 //! - Coalesces per-address updates and emits only changed balances.
 //! - Thread-safe storage via `dashmap::DashMap` for high update throughput.
 
+use std::sync::Arc;
+
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use tokio::sync::broadcast;
 
 /// Balance update event emitted to subscribers.

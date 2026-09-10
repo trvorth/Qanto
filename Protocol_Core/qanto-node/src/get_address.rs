@@ -1,8 +1,9 @@
 // src/get_address.rs
 
-use crate::{config::Config, wallet::Wallet};
 use clap::{Arg, Command};
 use secrecy::SecretString;
+
+use crate::{config::Config, wallet::Wallet};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Command::new("get_address")
@@ -34,7 +35,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map(|s| s.to_string())
         .unwrap_or_else(|| config.wallet_path.clone());
 
-    // Frictionless: use environment variable if set, otherwise default to empty password.
+    // Frictionless: use environment variable if set, otherwise default to empty
+    // password.
     let pass = std::env::var("WALLET_PASSWORD").unwrap_or_default();
 
     let password = SecretString::new(pass);

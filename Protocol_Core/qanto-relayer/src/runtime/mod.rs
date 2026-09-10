@@ -1,16 +1,19 @@
 //! Relayer runtime - daemon loop and orchestration.
 
 use std::time::Instant;
+
 use tokio::time::sleep;
 
-use crate::adapters::qanto_claim_factory::K256Signer;
-use crate::adapters::{
-    EvmRpcGateway, FileDeliveryStateRepo, QantoClaimFactory, QantoRpcDispatcher,
+use crate::{
+    adapters::{
+        qanto_claim_factory::K256Signer, EvmRpcGateway, FileDeliveryStateRepo, QantoClaimFactory,
+        QantoRpcDispatcher,
+    },
+    config::RelayerConfig,
+    coordinator::RelayerCoordinator,
+    error::RelayerResult,
+    ports::{DeliveryStateRepository, RelayerSigner},
 };
-use crate::config::RelayerConfig;
-use crate::coordinator::RelayerCoordinator;
-use crate::error::RelayerResult;
-use crate::ports::{DeliveryStateRepository, RelayerSigner};
 
 /// Relayer runtime configuration and main loop.
 pub struct RelayerRuntime<

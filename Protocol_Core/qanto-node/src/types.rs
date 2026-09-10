@@ -5,9 +5,10 @@
 //!
 //! This version defines basic types used throughout the Qanto system, including
 //! addresses, hashes, UTXOs, and post-quantum signatures.
-use crate::post_quantum_crypto::{pq_sign, pq_verify};
 use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature};
 use serde::{Deserialize, Serialize};
+
+use crate::post_quantum_crypto::{pq_sign, pq_verify};
 
 // GraphQL types
 pub type Address = String;

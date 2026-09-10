@@ -1,11 +1,12 @@
+use std::{sync::Arc, time::Duration};
+
 use ahash::AHashMap as HashMap;
-use qanto::decentralization::PeerDiscoveryService;
-use qanto::qanto_net::{PeerId, PeerInfo};
-use qanto::qanto_p2p::QantoP2P;
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::RwLock;
-use tokio::time;
+use qanto::{
+    decentralization::PeerDiscoveryService,
+    qanto_net::{PeerId, PeerInfo},
+    qanto_p2p::QantoP2P,
+};
+use tokio::{sync::RwLock, time};
 
 /// Represents a discovered node to be monitored
 struct DiscoveredNode {

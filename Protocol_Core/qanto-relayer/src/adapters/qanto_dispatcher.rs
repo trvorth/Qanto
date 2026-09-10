@@ -4,8 +4,10 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 
-use crate::error::{RelayerError, RelayerResult};
-use crate::ports::{BridgeClaimRequest, ClaimDispatcher};
+use crate::{
+    error::{RelayerError, RelayerResult},
+    ports::{BridgeClaimRequest, ClaimDispatcher},
+};
 
 /// Adapter that dispatches bridge claims to Qanto via JSON-RPC.
 pub struct QantoRpcDispatcher {

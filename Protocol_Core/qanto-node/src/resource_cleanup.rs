@@ -1,11 +1,18 @@
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
 use anyhow::Result;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 use thiserror::Error;
-use tokio::sync::{RwLock, Semaphore};
-use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::{
+    sync::{RwLock, Semaphore},
+    task::JoinSet,
+    time::timeout,
+};
 use tokio_graceful_shutdown::{SubsystemBuilder, Toplevel};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -109,7 +116,8 @@ impl ResourceCleanup {
         }
     }
 
-    /// Create a new ResourceCleanup instance with tokio-graceful-shutdown integration
+    /// Create a new ResourceCleanup instance with tokio-graceful-shutdown
+    /// integration
     pub fn new_with_graceful_shutdown(cleanup_timeout: Duration) -> Self {
         let toplevel = Toplevel::new(|s| async move {
             s.start(SubsystemBuilder::new("resource_cleanup", |_| async {
@@ -532,7 +540,8 @@ impl ResourceCleanup {
     }
 
     /// Wait for all managed tasks to complete
-    /// Quick version of wait_for_managed_tasks with shorter timeout for graceful shutdown
+    /// Quick version of wait_for_managed_tasks with shorter timeout for
+    /// graceful shutdown
     async fn wait_for_managed_tasks_quick(&self) -> Result<()> {
         let mut registry = self.task_registry.write().await;
 

@@ -4,6 +4,8 @@
 //! This crate deliberately does not integrate with V1 block or transaction
 //! acceptance. It is the portable correctness oracle for QIP-002 vectors while
 //! the V2 activation and migration remain separate, reviewed protocol work.
+#![allow(clippy::incompatible_msrv)]
+
 
 #![forbid(unsafe_code)]
 

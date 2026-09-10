@@ -1,9 +1,11 @@
 use proptest::prelude::*;
 use qanto::interoperability::math::{montgomery_reduce, Q};
 
-/// SAGA Unoptimized, provably correct stack-allocated `u128` reference implementation
-/// for Montgomery reduction. This mathematically ensures the invariant:
-/// \forall x\in [0,2^{64}-1],\quad \text{MontgomeryReduction}(x)\equiv x\cdot R^{-1}\mathinner{\;\left(\mod \,Q\right)}
+/// SAGA Unoptimized, provably correct stack-allocated `u128` reference
+/// implementation for Montgomery reduction. This mathematically ensures the
+/// invariant: \forall x\in [0,2^{64}-1],\quad
+/// \text{MontgomeryReduction}(x)\equiv x\cdot R^{-1}\mathinner{\;\left(\mod
+/// \,Q\right)}
 fn reference_montgomery_reduce(a: u64) -> u32 {
     let a_u128 = a as u128;
     let q_u128 = Q as u128;

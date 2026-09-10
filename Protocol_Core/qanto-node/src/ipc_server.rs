@@ -1,10 +1,14 @@
-use crate::{config::Config, qantodag::QantoDAG};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::{debug, error, info, warn};
+
+use crate::{config::Config, qantodag::QantoDAG};
 
 const IPC_HTTP_ROUTE: &str = "/balance";
 const IPC_SOCKET_FILE: &str = "qanto.ipc.sock";
@@ -82,7 +86,8 @@ pub fn build_balance_http_request(address: &str) -> Result<Vec<u8>, serde_json::
         address: address.to_string(),
     })?;
     let header = format!(
-        "POST {IPC_HTTP_ROUTE} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {IPC_HTTP_ROUTE} HTTP/1.1\r\nHost: localhost\r\nContent-Type: \
+         application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
 
@@ -287,7 +292,8 @@ impl IpcServer {
                         let height = dag.get_block_count().await;
                         let response = IpcResponse { balance, height };
                         info!(
-                            "IPC_QUERY endpoint=/balance transport={} address={} balance={} height={}",
+                            "IPC_QUERY endpoint=/balance transport={} address={} balance={} \
+                             height={}",
                             endpoint, req.address, balance, height
                         );
                         if let Err(err) =
@@ -411,7 +417,8 @@ where
         )
     })?;
     let header = format!(
-        "HTTP/1.1 {status_code} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status_code} {status_text}\r\nContent-Type: \
+         application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;

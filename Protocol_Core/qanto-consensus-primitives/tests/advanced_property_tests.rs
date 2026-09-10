@@ -230,7 +230,8 @@ mod emission_properties {
     #[test]
     fn emission_total_supply_never_exceeds_cap() {
         // Simulate total supply over time (geometric series sum).
-        // Total = INITIAL_BLOCK_REWARD * HALVING_INTERVAL * 2 (infinite geometric series).
+        // Total = INITIAL_BLOCK_REWARD * HALVING_INTERVAL * 2 (infinite geometric
+        // series).
         //
         // Compute the expected total from the emission schedule parameters.
         let expected_total = (INITIAL_BLOCK_REWARD as u128)

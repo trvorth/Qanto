@@ -1,8 +1,9 @@
 // src/metrics_server.rs
 
+use std::sync::Arc;
+
 use axum::{extract::State, response::Json, routing::get, Router};
 use serde_json::json;
-use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 

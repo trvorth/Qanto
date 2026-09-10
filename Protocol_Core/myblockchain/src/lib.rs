@@ -1,20 +1,23 @@
 //! # Qanto Blockchain Core Library - Hyperscale Architecture
 //!
 //! This crate provides the core components for the Qanto blockchain, redesigned
-//! with a hyperscale architecture to support 10,000,000+ Transactions Per Second (TPS)
-//! and a consistent 32 Blocks Per Second (BPS).
+//! with a hyperscale architecture to support 10,000,000+ Transactions Per
+//! Second (TPS) and a consistent 32 Blocks Per Second (BPS).
 //!
 //! ## Architecture:
-//! - **Sharded State & Parallel Execution**: The blockchain state is partitioned
-//!   into multiple shards, allowing for massively parallel transaction execution.
-//! - **Pipelined Processing**: Block validation, state transition, and commitment
-//!   are broken into distinct stages that run concurrently in a pipeline, maximizing
-//!   throughput.
+//! - **Sharded State & Parallel Execution**: The blockchain state is
+//!   partitioned into multiple shards, allowing for massively parallel
+//!   transaction execution.
+//! - **Pipelined Processing**: Block validation, state transition, and
+//!   commitment are broken into distinct stages that run concurrently in a
+//!   pipeline, maximizing throughput.
 //! - **Decoupled Consensus and Execution**: The consensus mechanism (PoW) is
-//!   responsible for ordering transaction batches, while a dedicated, multi-threaded
-//!   Execution Layer applies the state changes.
+//!   responsible for ordering transaction batches, while a dedicated,
+//!   multi-threaded Execution Layer applies the state changes.
 //! - **Standalone by Design**: All core utilities are self-contained in the
 //!   `qanto_standalone` module for portability and security.
+#![allow(clippy::incompatible_msrv)]
+
 
 // --- Module Declarations ---
 pub mod cuda_gpu;
@@ -24,9 +27,6 @@ pub mod metal_gpu;
 pub mod qanhash;
 pub mod qanhash32x;
 pub use error::QanhashError;
-
-// --- Re-exports for Crate Root ---
-pub use crate::qanhash::{difficulty_to_target, is_solution_valid, Difficulty};
 pub use qanto_standalone::{
     collections::ConcurrentHashMap,
     db::KeyValueStore,
@@ -37,13 +37,18 @@ pub use qanto_standalone::{
     time::SystemTime,
 };
 
+// --- Re-exports for Crate Root ---
+pub use crate::qanhash::{difficulty_to_target, is_solution_valid, Difficulty};
+
 // --- Standalone Qanto Utilities ---
 pub mod qanto_standalone {
     // Custom, high-performance hash function using internal QanHash algorithm.
     pub mod hash {
-        use crate::qanhash32x::qanhash32x;
-        use serde::{Deserialize, Serialize};
         use std::fmt;
+
+        use serde::{Deserialize, Serialize};
+
+        use crate::qanhash32x::qanhash32x;
 
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         pub struct QantoHash([u8; 32]);
@@ -76,6 +81,7 @@ pub mod qanto_standalone {
             pub fn new(bytes: [u8; 32]) -> Self {
                 Self(bytes)
             }
+
             pub fn as_bytes(&self) -> &[u8; 32] {
                 &self.0
             }
@@ -122,9 +128,9 @@ pub mod qanto_standalone {
 
     // Concurrent data structures.
     pub mod collections {
+        use std::{hash::Hash, sync::Arc};
+
         use dashmap::DashMap;
-        use std::hash::Hash;
-        use std::sync::Arc;
 
         #[derive(Clone)]
         pub struct ConcurrentHashMap<K, V>(Arc<DashMap<K, V>>, Option<usize>);
@@ -199,8 +205,9 @@ pub mod qanto_standalone {
 
     // Custom thread pool for parallel processing.
     pub mod parallel {
-        use crossbeam_channel::{unbounded, Sender};
         use std::{sync::Arc, thread};
+
+        use crossbeam_channel::{unbounded, Sender};
 
         type Job = Box<dyn FnOnce() + Send + 'static>;
         pub struct ThreadPool {
@@ -232,6 +239,7 @@ pub mod qanto_standalone {
                     workers,
                 }
             }
+
             pub fn execute<F>(&self, f: F)
             where
                 F: FnOnce() + Send + 'static,
@@ -254,8 +262,9 @@ pub mod qanto_standalone {
 
     // Key-value database abstraction using RocksDB with optimized storage settings.
     pub mod db {
-        use rocksdb::{BlockBasedOptions, Cache, DBCompressionType, Options, DB};
         use std::path::Path;
+
+        use rocksdb::{BlockBasedOptions, Cache, DBCompressionType, Options, DB};
         use thiserror::Error;
 
         #[derive(Error, Debug)]
@@ -313,10 +322,12 @@ pub mod qanto_standalone {
 
                 Ok(Self(DB::open(&opts, Path::new(path))?))
             }
+
             pub fn put(&self, key: &[u8], value: &[u8]) -> Result<(), DbError> {
                 self.0.put(key, value)?;
                 Ok(())
             }
+
             pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
                 Ok(self.0.get(key)?)
             }
@@ -381,13 +392,14 @@ pub mod qanto_standalone {
 }
 
 // --- Core Data Structures ---
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
 };
+
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot; // Import the async-friendly oneshot channel.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,6 +457,7 @@ impl Block {
             transaction_batches,
         }
     }
+
     pub fn get_hash(&self) -> QantoHash {
         qanto_hash(&QantoSerialize::serialize(&self.header))
     }
@@ -454,7 +467,8 @@ impl Block {
 // Optimized system resource constants for reduced overhead
 const NUM_EXECUTION_SHARDS: usize = 8; // Reduced from 16 to minimize thread contention and memory usage
 
-// Maximum number of transaction batches in mempool - reduced for tighter memory bounds
+// Maximum number of transaction batches in mempool - reduced for tighter memory
+// bounds
 const MAX_MEMPOOL_SIZE: usize = 5_000;
 
 pub mod execution_shard {
@@ -544,7 +558,8 @@ impl ExecutionLayer {
         }
     }
 
-    /// Creates a block payload by selecting batches of transactions from the mempool.
+    /// Creates a block payload by selecting batches of transactions from the
+    /// mempool.
     pub fn create_block_payload(&self) -> (QantoHash, Vec<Vec<Transaction>>) {
         let batches_with_hashes = self.mempool.get_n_and_remove(NUM_EXECUTION_SHARDS);
         if batches_with_hashes.is_empty() {
@@ -608,12 +623,17 @@ pub struct Blockchain {
 }
 
 impl Blockchain {
+    const MAX_IN_MEMORY_BLOCKS: usize = 1_000;
+    // Keep last 1000 blocks in memory for fast access
+    const PRUNING_THRESHOLD: usize = 1_200;
+
     pub fn start_jsonrpc(
         self: std::sync::Arc<Self>,
         port: u16,
         _chain_id: u64,
     ) -> tokio::task::JoinHandle<()> {
-        // Use the jsonrpc_server module to run the HTTP server with actual blockchain instance.
+        // Use the jsonrpc_server module to run the HTTP server with actual blockchain
+        // instance.
         tokio::spawn(async move {
             let server = jsonrpc_server::JsonRpcServer::new(self);
             let addr = format!("127.0.0.1:{port}");
@@ -622,6 +642,7 @@ impl Blockchain {
             }
         })
     }
+
     pub fn new(db_path: &str) -> anyhow::Result<Self> {
         let db = Arc::new(KeyValueStore::open(db_path)?);
 
@@ -684,8 +705,8 @@ impl Blockchain {
     ///
     /// # Panics
     ///
-    /// Panics if the chain is empty, though this should never happen as the chain
-    /// is initialized with a genesis block in the constructor.
+    /// Panics if the chain is empty, though this should never happen as the
+    /// chain is initialized with a genesis block in the constructor.
     pub async fn get_last_block(&self) -> Block {
         let chain = self.chain.lock().await;
         chain
@@ -700,9 +721,11 @@ impl Blockchain {
     ///
     /// This function will return an error if:
     /// - The block index is not sequential (not exactly last_block.index + 1)
-    /// - The previous hash doesn't match the hash of the last block in the chain
+    /// - The previous hash doesn't match the hash of the last block in the
+    ///   chain
     /// - The block signature is invalid (fails cryptographic verification)
-    /// - The state root doesn't match the computed state after executing the block
+    /// - The state root doesn't match the computed state after executing the
+    ///   block
     /// - Database operations fail when persisting the block
     ///
     /// # Parameters
@@ -799,10 +822,10 @@ impl Blockchain {
         })
     }
 
-    const MAX_IN_MEMORY_BLOCKS: usize = 1_000; // Keep last 1000 blocks in memory for fast access
-    const PRUNING_THRESHOLD: usize = 1_200; // Start pruning when exceeding this number
+    // Start pruning when exceeding this number
 
-    /// Prunes in-memory chain to maintain memory bounds while keeping recent blocks
+    /// Prunes in-memory chain to maintain memory bounds while keeping recent
+    /// blocks
     async fn prune_in_memory_chain(&self) {
         let mut chain = self.chain.lock().await;
         if chain.len() > Self::PRUNING_THRESHOLD {
@@ -834,7 +857,8 @@ impl Blockchain {
     /// Get current hash rate (simplified implementation)
     pub fn get_hash_rate(&self) -> u64 {
         // For now, return a mock hash rate
-        // In a real implementation, this would calculate based on recent mining performance
+        // In a real implementation, this would calculate based on recent mining
+        // performance
         1_000_000 // 1 MH/s
     }
 }

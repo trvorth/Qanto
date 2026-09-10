@@ -1,21 +1,26 @@
 //! # Optimized Q-DAG Generation Module
 //!
-//! This module provides enhanced Q-DAG generation with performance optimizations:
+//! This module provides enhanced Q-DAG generation with performance
+//! optimizations:
 //! - Parallel generation with SIMD acceleration
 //! - Memory-aware caching and batch processing
 //! - Predictive DAG generation for future epochs
 //! - Adaptive generation strategies based on system resources
 
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, RwLock,
+    },
+    time::{Duration, Instant},
+};
+
 use ahash::AHashMap as HashMap;
 use lru::LruCache;
-use my_blockchain::qanto_standalone::hash::qanto_hash;
-use my_blockchain::qanto_standalone::parallel::ThreadPool;
+use my_blockchain::qanto_standalone::{hash::qanto_hash, parallel::ThreadPool};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
 use sysinfo::System;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info, warn};
@@ -62,7 +67,8 @@ impl Default for OptimizedQDagConfig {
             predictive_generation: true,
             memory_threshold: MEMORY_PRESSURE_THRESHOLD,
             max_threads: num_cpus::get().saturating_sub(1).max(1), // Leave one core for system
-            cache_size: MAX_CACHED_DAGS * 2, // Increased cache size for better hit rate
+            cache_size: MAX_CACHED_DAGS * 2,                       /* Increased cache size for
+                                                                    * better hit rate */
             adaptive_batching: true,
         }
     }
@@ -157,7 +163,8 @@ impl QDagPerformanceMetrics {
     }
 }
 
-/// Optimized Q-DAG generator with advanced caching and performance optimizations
+/// Optimized Q-DAG generator with advanced caching and performance
+/// optimizations
 pub struct OptimizedQDagGenerator {
     config: OptimizedQDagConfig,
     cache: Arc<AsyncMutex<LruCache<u64, OptimizedDagEntry>>>,
@@ -617,8 +624,9 @@ pub fn get_qdag_metrics() -> QDagPerformanceMetrics {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio;
+
+    use super::*;
 
     #[tokio::test]
     async fn test_optimized_qdag_generation() {

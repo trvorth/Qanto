@@ -1,12 +1,10 @@
+use std::{io::Read, sync::Arc, time::Duration};
+
 use bumpalo::Bump;
-use std::io::Read;
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{mpsc, RwLock};
 use zstd::stream::read::Decoder;
 
-use crate::interoperability::CompressedRecursiveProof;
-use crate::qantodag::QantoDAG;
+use crate::{interoperability::CompressedRecursiveProof, qantodag::QantoDAG};
 
 /// Represents a severing token to disconnect malicious or corrupted peers
 #[derive(Debug)]

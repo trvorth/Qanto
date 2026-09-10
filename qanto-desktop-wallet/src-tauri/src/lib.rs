@@ -1,3 +1,5 @@
+#![allow(clippy::incompatible_msrv)]
+
 mod app;
 mod keystore;
 mod tx;

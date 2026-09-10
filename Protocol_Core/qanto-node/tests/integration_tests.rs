@@ -2,11 +2,13 @@
 //!
 //! Tests the full system integration using existing public APIs.
 
-use qanto::emission;
-use qanto::emission::Emission;
-use qanto::gas_fee_model::GasFeeModel;
-use qanto::transaction::{Transaction, TransactionKind};
-use qanto::treasury::{Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE};
+use qanto::{
+    emission,
+    emission::Emission,
+    gas_fee_model::GasFeeModel,
+    transaction::{Transaction, TransactionKind},
+    treasury::{Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE},
+};
 
 // ─── Transaction Lifecycle ────────────────────────────────────────────────
 

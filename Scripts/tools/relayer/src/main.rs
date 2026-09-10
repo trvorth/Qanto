@@ -3,6 +3,14 @@
 //! A production-ready cross-chain packet relayer for the Qanto Protocol.
 //! Provides secure, efficient, and monitored packet relaying between chains
 //! with OMEGA integration, quantum verification, and comprehensive metrics.
+#![allow(clippy::incompatible_msrv)]
+
+
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
 use clap::{Arg, Command};
@@ -10,11 +18,10 @@ use my_blockchain::qanto_hash;
 use qanto::qanto_compat::sp_core::H256;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::RwLock;
-use tokio::time::{sleep, Duration, Instant};
+use tokio::{
+    sync::RwLock,
+    time::{sleep, Duration, Instant},
+};
 use tracing::{debug, error, info, warn};
 
 /// Configuration for the Qanto relayer
@@ -147,7 +154,8 @@ pub struct QantoRelayer {
     shutdown_signal: Arc<RwLock<bool>>,
     packet_queue: Arc<RwLock<Vec<PacketEvent>>>,
     processing_packets: Arc<RwLock<HashMap<String, Instant>>>,
-    failed_packets: Arc<RwLock<HashMap<String, (PacketEvent, u32)>>>, // packet_id -> (packet, retry_count)
+    failed_packets: Arc<RwLock<HashMap<String, (PacketEvent, u32)>>>, /* packet_id -> (packet,
+                                                                       * retry_count) */
     quantum_entropy_pool: Vec<u8>,
     start_time: Instant,
 }
@@ -568,7 +576,8 @@ impl QantoRelayer {
                         {
                             let mut health_guard = health_clone.write().await;
                             let queue_len = {
-                                // This is a simplified approach; in production you'd want better queue monitoring
+                                // This is a simplified approach; in production you'd want better
+                                // queue monitoring
                                 0 // Reference
                             };
                             health_guard.pending_packets = queue_len;

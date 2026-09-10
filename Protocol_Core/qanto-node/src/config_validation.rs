@@ -199,10 +199,15 @@ impl ConfigValidator {
         // Check for potential precision loss in seconds conversion
         if config.dummy_tx_interval_ms < 1000 {
             warnings.push(format!(
-                "dummy_tx_interval_ms ({}) < 1000ms may cause precision loss when converted to seconds",
+                "dummy_tx_interval_ms ({}) < 1000ms may cause precision loss when converted to \
+                 seconds",
                 config.dummy_tx_interval_ms
             ));
-            recommendations.push("Consider using values >= 1000ms for dummy_tx_interval_ms to avoid integer division precision loss".to_string());
+            recommendations.push(
+                "Consider using values >= 1000ms for dummy_tx_interval_ms to avoid integer \
+                 division precision loss"
+                    .to_string(),
+            );
         }
 
         // Check timing relationships
@@ -216,8 +221,10 @@ impl ConfigValidator {
         // Check validation timeout
         if config.validation_timeout_ms > config.target_block_time / 2 {
             warnings.push(format!(
-                "validation_timeout_ms ({}) > target_block_time/2 ({}), may cause block production delays",
-                config.validation_timeout_ms, config.target_block_time / 2
+                "validation_timeout_ms ({}) > target_block_time/2 ({}), may cause block \
+                 production delays",
+                config.validation_timeout_ms,
+                config.target_block_time / 2
             ));
         }
     }
@@ -244,7 +251,8 @@ impl ConfigValidator {
         if config.mempool_backpressure_threshold >= config.mempool_max_size_bytes {
             errors.push(ConfigValidationError::InvalidMemory {
                 message: format!(
-                    "mempool_backpressure_threshold ({}) must be less than mempool_max_size_bytes ({})",
+                    "mempool_backpressure_threshold ({}) must be less than mempool_max_size_bytes \
+                     ({})",
                     config.mempool_backpressure_threshold, config.mempool_max_size_bytes
                 ),
             });
@@ -252,8 +260,10 @@ impl ConfigValidator {
 
         if config.mempool_batch_size > config.mempool_max_size_bytes / 10 {
             warnings.push(format!(
-                "mempool_batch_size ({}) > 10% of mempool_max_size_bytes ({}), may cause memory spikes",
-                config.mempool_batch_size, config.mempool_max_size_bytes / 10
+                "mempool_batch_size ({}) > 10% of mempool_max_size_bytes ({}), may cause memory \
+                 spikes",
+                config.mempool_batch_size,
+                config.mempool_max_size_bytes / 10
             ));
         }
 
@@ -304,15 +314,19 @@ impl ConfigValidator {
         let cpu_count = num_cpus::get();
         if config.block_processing_workers > cpu_count * 4 {
             warnings.push(format!(
-                "block_processing_workers ({}) > 4x CPU count ({}), may cause context switching overhead",
-                config.block_processing_workers, cpu_count * 4
+                "block_processing_workers ({}) > 4x CPU count ({}), may cause context switching \
+                 overhead",
+                config.block_processing_workers,
+                cpu_count * 4
             ));
         }
 
         if config.transaction_validation_workers > cpu_count * 2 {
             warnings.push(format!(
-                "transaction_validation_workers ({}) > 2x CPU count ({}), may cause context switching overhead",
-                config.transaction_validation_workers, cpu_count * 2
+                "transaction_validation_workers ({}) > 2x CPU count ({}), may cause context \
+                 switching overhead",
+                config.transaction_validation_workers,
+                cpu_count * 2
             ));
         }
 

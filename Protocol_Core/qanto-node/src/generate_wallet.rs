@@ -1,7 +1,8 @@
 // src/generate_wallet.rs
 
-use crate::{password_utils::prompt_for_password, wallet::Wallet};
 use clap::{Arg, Command};
+
+use crate::{password_utils::prompt_for_password, wallet::Wallet};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Command::new("generate_wallet")

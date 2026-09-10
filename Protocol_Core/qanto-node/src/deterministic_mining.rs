@@ -1,7 +1,10 @@
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 /// Deterministic nonce generator for testing purposes
 pub struct DeterministicNonceGenerator {
@@ -21,7 +24,8 @@ impl DeterministicNonceGenerator {
     /// Generate the next deterministic nonce
     pub fn next_nonce(&mut self) -> u64 {
         let counter = self.counter.fetch_add(1, Ordering::SeqCst);
-        // Combine seed-based randomness with counter for deterministic but varied nonces
+        // Combine seed-based randomness with counter for deterministic but varied
+        // nonces
         self.rng.gen::<u64>().wrapping_add(counter)
     }
 

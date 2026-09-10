@@ -4,9 +4,10 @@
 //! This module implements the consensus logic required for nodes with
 //! extreme latency delays (e.g., Earth-to-Mars, 3-22 minutes).
 
+use std::time::{Duration, Instant};
+
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,7 +144,8 @@ impl DitaInferenceBridge {
             }
             Ok(res) => {
                 warn!(
-                    "⚠️ DITA-2: HF inference failed with status {}. Falling back to Local Fallback.",
+                    "⚠️ DITA-2: HF inference failed with status {}. Falling back to Local \
+                     Fallback.",
                     res.status()
                 );
                 self.local_mock_inference(payload)

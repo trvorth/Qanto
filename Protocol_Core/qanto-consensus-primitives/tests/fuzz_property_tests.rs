@@ -402,9 +402,9 @@ mod canonical_record_roundtrip_fuzz {
         // Truncated input should fail gracefully
         let truncated_inputs: Vec<Vec<u8>> = vec![
             vec![],
-            vec![0x00],                                           // Incomplete field count
-            vec![0x00, 0x01],                                     /* Field count says 1 but no
-                                                                   * fields */
+            vec![0x00], // Incomplete field count
+            vec![0x00, 0x01], /* Field count says 1 but no
+                         * fields */
             vec![0x00, 0x01, 0x00],                   // Incomplete field ID
             vec![0x00, 0x01, 0x00, 0x01],             // Field ID but no wire type
             vec![0x00, 0x01, 0x00, 0x01, 0x04],       // Wire type but no length

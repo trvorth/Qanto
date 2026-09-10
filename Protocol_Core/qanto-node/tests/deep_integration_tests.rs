@@ -8,25 +8,28 @@
 //! 4. RPC/API integration
 //! 5. State management
 //!
-//! All tests use existing public APIs only and must pass with `cargo test --workspace`.
-//! No consensus-critical code is modified and no new dependencies are added.
+//! All tests use existing public APIs only and must pass with `cargo test
+//! --workspace`. No consensus-critical code is modified and no new dependencies
+//! are added.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use qanto::emission;
-use qanto::emission::Emission;
-use qanto::gas_fee_model::{
-    FeeBreakdown, GasFeeModel, StorageDuration, TransactionComplexity, BASE_FEE_QANTO,
-    CONGESTION_ADJUSTMENT_FACTOR_FIXED, CONGESTION_MULT_CEILING, CONGESTION_MULT_FLOOR,
-    OVERLOAD_BASE_FIXED, TARGET_TPS, UTILIZATION_RAMP_FIXED, UTILIZATION_THRESHOLD_FIXED,
+use qanto::{
+    emission,
+    emission::Emission,
+    gas_fee_model::{
+        FeeBreakdown, GasFeeModel, StorageDuration, TransactionComplexity, BASE_FEE_QANTO,
+        CONGESTION_ADJUSTMENT_FACTOR_FIXED, CONGESTION_MULT_CEILING, CONGESTION_MULT_FLOOR,
+        OVERLOAD_BASE_FIXED, TARGET_TPS, UTILIZATION_RAMP_FIXED, UTILIZATION_THRESHOLD_FIXED,
+    },
+    transaction::{calculate_dynamic_fee, Input, Output, Transaction, TransactionKind},
+    treasury::{ProposalStatus, Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE},
+    types::{HomomorphicEncrypted, QuantumResistantSignature},
 };
-use qanto::transaction::{
-    Input, Output, Transaction, TransactionKind, calculate_dynamic_fee,
-};
-use qanto::types::{HomomorphicEncrypted, QuantumResistantSignature};
-use qanto::treasury::{Treasury, ProposalStatus, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE};
 
 // ============================================================================
 // Section 1: End-to-End Transaction Lifecycle
@@ -42,13 +45,17 @@ fn test_wallet_to_signature_roundtrip() {
     let tx = Transaction::new_dummy_signed(&sk, &pk).expect("signed dummy tx");
 
     assert!(!tx.signature.signature.is_empty(), "signature non-empty");
-    assert!(!tx.signature.signer_public_key.is_empty(), "pubkey non-empty");
+    assert!(
+        !tx.signature.signer_public_key.is_empty(),
+        "pubkey non-empty"
+    );
     assert_eq!(tx.signature.signer_public_key, pk.as_bytes());
     assert!(!tx.id.is_empty());
 }
 
 /// Test: Transaction with many inputs and outputs (max-size simulation).
-/// Property: Large multi-input/output transactions serialize and deserialize correctly.
+/// Property: Large multi-input/output transactions serialize and deserialize
+/// correctly.
 #[test]
 fn test_large_transaction_serialization_roundtrip() {
     let n_inputs = 50;
@@ -139,7 +146,8 @@ fn test_utxo_generation_from_transaction() {
 }
 
 /// Test: Transaction gas parameter validation.
-/// Property: Non-coinbase txs reject zero gas limit or price (unless authorized).
+/// Property: Non-coinbase txs reject zero gas limit or price (unless
+/// authorized).
 #[test]
 fn test_gas_parameter_validation() {
     let mut tx = Transaction::new_dummy();
@@ -249,7 +257,10 @@ fn test_genesis_block_properties() {
 
     assert!(block.height >= 1, "test block has positive height");
     assert!(!block.id.is_empty(), "block has ID");
-    assert!(!block.transactions.is_empty(), "test block has at least one tx");
+    assert!(
+        !block.transactions.is_empty(),
+        "test block has at least one tx"
+    );
 }
 
 /// Test: Block hash determinism.
@@ -291,8 +302,7 @@ fn test_merkle_root_uniqueness() {
 
     let mut tx2 = Transaction::new_dummy();
     tx2.amount = 999;
-    let root2 =
-        qanto::qantodag::QantoBlock::compute_merkle_root(&[tx1, tx2]).expect("root2");
+    let root2 = qanto::qantodag::QantoBlock::compute_merkle_root(&[tx1, tx2]).expect("root2");
 
     assert_ne!(root1, root2, "different tx sets → different roots");
 }
@@ -302,8 +312,7 @@ fn test_merkle_root_uniqueness() {
 #[test]
 fn test_merkle_root_scales_to_500_transactions() {
     let txs: Vec<Transaction> = (0..500).map(|_| Transaction::new_dummy()).collect();
-    let root =
-        qanto::qantodag::QantoBlock::compute_merkle_root(&txs).expect("500-tx merkle root");
+    let root = qanto::qantodag::QantoBlock::compute_merkle_root(&txs).expect("500-tx merkle root");
     assert_eq!(root.len(), 64, "root must be 32 bytes");
 }
 
@@ -381,7 +390,10 @@ fn test_network_message_block_roundtrip() {
                 block.transactions.len(),
                 "tx count survives"
             );
-            assert_eq!(dblock.merkle_root, block.merkle_root, "merkle root survives");
+            assert_eq!(
+                dblock.merkle_root, block.merkle_root,
+                "merkle root survives"
+            );
         }
         _ => panic!("expected Block variant"),
     }
@@ -419,7 +431,9 @@ fn test_peer_authentication_via_signatures() {
 /// Property: Different wallets produce different network identities.
 #[test]
 fn test_peer_identity_uniqueness() {
-    let wallets: Vec<_> = (0..5).map(|_| qanto::wallet::Wallet::new().unwrap()).collect();
+    let wallets: Vec<_> = (0..5)
+        .map(|_| qanto::wallet::Wallet::new().unwrap())
+        .collect();
     let mut addresses = std::collections::HashSet::new();
 
     for w in &wallets {
@@ -456,7 +470,10 @@ fn test_transaction_gossip_integrity() {
     match received {
         NetworkMessageData::Transaction(rtx) => {
             assert_eq!(rtx.id, tx.id, "tx ID survives 3-hop gossip");
-            assert_eq!(rtx.signature.signature, tx.signature.signature, "signature survives");
+            assert_eq!(
+                rtx.signature.signature, tx.signature.signature,
+                "signature survives"
+            );
         }
         _ => panic!("expected Transaction"),
     }
@@ -581,8 +598,14 @@ fn test_graphql_response_serialization() {
 
     let json = serde_json::to_string(&gql).expect("serialize");
     assert!(json.contains("\"id\""), "response contains id field");
-    assert!(json.contains("\"height\""), "response contains height field");
-    assert!(json.contains("\"tx_count\""), "response contains tx_count field");
+    assert!(
+        json.contains("\"height\""),
+        "response contains height field"
+    );
+    assert!(
+        json.contains("\"tx_count\""),
+        "response contains tx_count field"
+    );
 }
 
 // ============================================================================
@@ -637,7 +660,8 @@ fn test_state_get_after_put() {
 }
 
 /// Test: State clear and re-populate (pruning simulation).
-/// Property: After clear() and re-insertion of same data, root matches original.
+/// Property: After clear() and re-insertion of same data, root matches
+/// original.
 #[test]
 fn test_state_pruning_and_recovery() {
     let mut state = qanto_consensus_primitives::state::StateTrie::new();
@@ -678,7 +702,10 @@ fn test_state_pruning_and_recovery() {
     }
 
     let recovered_root = state.root_hash();
-    assert_eq!(original_root, recovered_root, "recovery must match original");
+    assert_eq!(
+        original_root, recovered_root,
+        "recovery must match original"
+    );
 }
 
 /// Test: Parallel state access from multiple threads.
@@ -718,7 +745,8 @@ fn test_concurrent_state_operations() {
 }
 
 /// Test: State migration between schema versions.
-/// Property: Same data under different schema versions produces different roots.
+/// Property: Same data under different schema versions produces different
+/// roots.
 #[test]
 fn test_state_schema_migration() {
     let mut v1 = qanto_consensus_primitives::state::StateTrie::new();
@@ -795,8 +823,16 @@ fn test_full_economic_cycle_split() {
 
     treasury.deposit(treasury_share);
 
-    assert_eq!(treasury_share + validator_share, reward, "split preserves total");
-    assert_eq!(treasury.balance_u128(), treasury_share, "treasury balance matches");
+    assert_eq!(
+        treasury_share + validator_share,
+        reward,
+        "split preserves total"
+    );
+    assert_eq!(
+        treasury.balance_u128(),
+        treasury_share,
+        "treasury balance matches"
+    );
     assert!(validator_share > 0, "validator gets positive share");
 }
 
@@ -820,7 +856,9 @@ fn test_treasury_is_exactly_10_percent() {
 fn test_treasury_proposal_lifecycle() {
     let treasury = Treasury::new();
     treasury.deposit(10_000_000_000_000u128); // 10000 QAN
-    treasury.total_stake.store(10_000, std::sync::atomic::Ordering::Relaxed);
+    treasury
+        .total_stake
+        .store(10_000, std::sync::atomic::Ordering::Relaxed);
 
     let proposal_id = treasury
         .submit_proposal(
@@ -863,9 +901,18 @@ fn test_gas_fee_model_statistics_api() {
 /// Property: Floor < Overload base < Ceiling.
 #[test]
 fn test_congestion_multiplier_invariant() {
-    assert!(CONGESTION_MULT_FLOOR < CONGESTION_MULT_CEILING, "floor < ceiling");
-    assert!(CONGESTION_MULT_FLOOR < OVERLOAD_BASE_FIXED, "floor < overload");
-    assert!(OVERLOAD_BASE_FIXED < CONGESTION_MULT_CEILING, "overload < ceiling");
+    assert!(
+        CONGESTION_MULT_FLOOR < CONGESTION_MULT_CEILING,
+        "floor < ceiling"
+    );
+    assert!(
+        CONGESTION_MULT_FLOOR < OVERLOAD_BASE_FIXED,
+        "floor < overload"
+    );
+    assert!(
+        OVERLOAD_BASE_FIXED < CONGESTION_MULT_CEILING,
+        "overload < ceiling"
+    );
 
     assert_eq!(CONGESTION_MULT_FLOOR, 1_000_000_000, "floor = 1.0");
     assert_eq!(CONGESTION_MULT_CEILING, 2_500_000_000, "ceiling = 2.5");
@@ -1066,8 +1113,9 @@ fn test_validator_id_idempotency() {
 /// Property: Mempool can store and retrieve transactions.
 #[tokio::test]
 async fn test_mempool_add_and_get() {
-    use qanto::mempool::OptimizedMempool;
     use std::time::Duration;
+
+    use qanto::mempool::OptimizedMempool;
 
     let mempool = OptimizedMempool::new(Duration::from_secs(3600), 100_000_000);
 
@@ -1090,8 +1138,9 @@ async fn test_mempool_add_and_get() {
 /// Property: Adding the same transaction twice results in only one entry.
 #[tokio::test]
 async fn test_mempool_deduplication() {
-    use qanto::mempool::OptimizedMempool;
     use std::time::Duration;
+
+    use qanto::mempool::OptimizedMempool;
 
     let mempool = OptimizedMempool::new(Duration::from_secs(3600), 100_000_000);
 
@@ -1103,8 +1152,14 @@ async fn test_mempool_deduplication() {
     tx.fee = 1_000_000;
     tx.nonce = 42;
 
-    mempool.add_transaction(tx.clone()).await.expect("first add");
-    mempool.add_transaction(tx.clone()).await.expect("second add (dedup)");
+    mempool
+        .add_transaction(tx.clone())
+        .await
+        .expect("first add");
+    mempool
+        .add_transaction(tx.clone())
+        .await
+        .expect("second add (dedup)");
 
     assert_eq!(mempool.size(), 1, "duplicate tx should be deduplicated");
 }
@@ -1113,8 +1168,9 @@ async fn test_mempool_deduplication() {
 /// Property: Mempool handles 100+ transactions without panicking.
 #[tokio::test]
 async fn test_mempool_stress_100_transactions() {
-    use qanto::mempool::OptimizedMempool;
     use std::time::Duration;
+
+    use qanto::mempool::OptimizedMempool;
 
     let mempool = OptimizedMempool::new(Duration::from_secs(3600), 100_000_000);
 
@@ -1138,8 +1194,9 @@ async fn test_mempool_stress_100_transactions() {
 /// Property: Lower fee transactions appear first in the eviction queue.
 #[tokio::test]
 async fn test_mempool_fee_prioritization() {
-    use qanto::mempool::OptimizedMempool;
     use std::time::Duration;
+
+    use qanto::mempool::OptimizedMempool;
 
     let mempool = OptimizedMempool::new(Duration::from_secs(3600), 100_000_000);
 
@@ -1161,7 +1218,10 @@ async fn test_mempool_fee_prioritization() {
         output_index: 0,
     }];
     tx_high.fee = 10_000_000;
-    mempool.add_transaction(tx_high).await.expect("add high-fee");
+    mempool
+        .add_transaction(tx_high)
+        .await
+        .expect("add high-fee");
 
     let txs = mempool.get_transactions();
     assert!(txs.len() >= 2, "should have at least 2 txs");
@@ -1180,8 +1240,8 @@ async fn test_mempool_fee_prioritization() {
 fn test_block_merkle_root_integrity() {
     let block = qanto::qantodag::QantoBlock::new_test_block("merkle_check".to_string());
 
-    let computed =
-        qanto::qantodag::QantoBlock::compute_merkle_root(&block.transactions).expect("compute merkle");
+    let computed = qanto::qantodag::QantoBlock::compute_merkle_root(&block.transactions)
+        .expect("compute merkle");
     assert_eq!(
         block.merkle_root, computed,
         "stored merkle root must match computed"
@@ -1194,8 +1254,7 @@ fn test_block_merkle_root_integrity() {
 fn test_blocks_at_same_height_differ() {
     let mut hashes = std::collections::HashSet::new();
     for i in 0..5 {
-        let block =
-            qanto::qantodag::QantoBlock::new_test_block(format!("height_block_{}", i));
+        let block = qanto::qantodag::QantoBlock::new_test_block(format!("height_block_{}", i));
         let hash = block.hash();
         assert!(hashes.insert(hash), "block hash must be unique");
     }
@@ -1224,7 +1283,8 @@ fn test_block_serde_roundtrip() {
 // ============================================================================
 
 /// Test: Different transaction data produces different compute_fast_hash.
-/// Property: compute_fast_hash is injective for different sender/amount/timestamp.
+/// Property: compute_fast_hash is injective for different
+/// sender/amount/timestamp.
 #[test]
 fn test_transaction_id_uniqueness() {
     let mut ids = std::collections::HashSet::new();
@@ -1243,8 +1303,10 @@ fn test_transaction_id_uniqueness() {
 /// Property: Changing metadata does not alter compute_fast_hash.
 #[test]
 fn test_hash_independent_of_metadata_order() {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+    };
 
     let mut tx1 = Transaction::new_dummy();
     let mut tx2 = tx1.clone();

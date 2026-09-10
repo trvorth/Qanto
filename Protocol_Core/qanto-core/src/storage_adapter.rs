@@ -1,11 +1,15 @@
 //! Storage adapter implementations
-//! This module provides an adapter that implements the storage traits for QantoStorage
+//! This module provides an adapter that implements the storage traits for
+//! QantoStorage
 
-use crate::qanto_native_crypto::{QantoNativeCrypto, QantoSignatureAlgorithm};
-use crate::qanto_storage::{QantoStorage, QantoStorageError, StorageStats, WriteBatch};
-use crate::storage_traits::{CryptoOperations, NetworkOperations, StorageOperations};
 use async_trait::async_trait;
 use rand::thread_rng;
+
+use crate::{
+    qanto_native_crypto::{QantoNativeCrypto, QantoSignatureAlgorithm},
+    qanto_storage::{QantoStorage, QantoStorageError, StorageStats, WriteBatch},
+    storage_traits::{CryptoOperations, NetworkOperations, StorageOperations},
+};
 
 /// Adapter for QantoStorage to implement StorageOperations trait
 pub struct QantoStorageAdapter {
@@ -82,7 +86,8 @@ impl QantoCryptoAdapter {
     }
 }
 
-// Default implementation for QantoCryptoAdapter - calls Self::new() for consistent initialization
+// Default implementation for QantoCryptoAdapter - calls Self::new() for
+// consistent initialization
 impl Default for QantoCryptoAdapter {
     fn default() -> Self {
         Self::new()
@@ -130,8 +135,10 @@ impl CryptoOperations for QantoCryptoAdapter {
     }
 
     async fn derive_key(&self, password: &str, salt: &[u8]) -> Result<Vec<u8>, String> {
-        use argon2::password_hash::{PasswordHasher, SaltString};
-        use argon2::Argon2;
+        use argon2::{
+            password_hash::{PasswordHasher, SaltString},
+            Argon2,
+        };
 
         let salt_string = SaltString::encode_b64(salt).map_err(|e| e.to_string())?;
         let argon2 = Argon2::default();
@@ -171,7 +178,8 @@ impl QantoNetworkAdapter {
     }
 }
 
-// Default implementation for QantoNetworkAdapter - calls Self::new() for consistent initialization
+// Default implementation for QantoNetworkAdapter - calls Self::new() for
+// consistent initialization
 impl Default for QantoNetworkAdapter {
     fn default() -> Self {
         Self::new()

@@ -3,9 +3,14 @@
 //! Provides centralized shutdown coordination to prevent re-entrant shutdowns
 //! and ensure graceful termination of all system components.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
 use thiserror::Error;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -165,7 +170,8 @@ impl ShutdownController {
         // Send shutdown signal - with guard receiver, this should never fail
         if let Err(e) = self.shutdown_sender.send(ShutdownSignal::Graceful) {
             error!("Failed to broadcast shutdown signal: {e}");
-            // Don't return error for broadcast failure as shutdown is still initiated via cancellation token
+            // Don't return error for broadcast failure as shutdown is still initiated via
+            // cancellation token
             warn!("Continuing shutdown despite broadcast failure");
         } else {
             info!("Shutdown signal broadcasted successfully");
@@ -183,7 +189,8 @@ impl ShutdownController {
 
         if let Err(e) = self.shutdown_sender.send(ShutdownSignal::Force) {
             error!("Failed to broadcast force shutdown signal: {e}");
-            // Don't return error for broadcast failure as shutdown is still initiated via cancellation token
+            // Don't return error for broadcast failure as shutdown is still initiated via
+            // cancellation token
             warn!("Continuing force shutdown despite broadcast failure");
         }
 
@@ -205,7 +212,8 @@ impl ShutdownController {
         self.cancellation_token.clone()
     }
 
-    /// Execute graceful shutdown with timeout and proper multi-task coordination
+    /// Execute graceful shutdown with timeout and proper multi-task
+    /// coordination
     pub async fn graceful_shutdown(&self) -> Result<(), ShutdownError> {
         if !self.is_shutdown_requested() {
             // If shutdown wasn't requested, request it now
@@ -357,10 +365,14 @@ pub struct ShutdownStats {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Arc;
+    use std::sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    };
+
     use tokio::time::timeout;
+
+    use super::*;
 
     // Type alias to reduce test type complexity
     type ShutdownTask = Box<
@@ -473,7 +485,8 @@ mod tests {
 
         // Test graceful shutdown completes within timeout
         let result = controller.graceful_shutdown().await;
-        // Note: This may timeout due to the phases taking time, which is expected behavior
+        // Note: This may timeout due to the phases taking time, which is expected
+        // behavior
         match result {
             Ok(_) => {
                 // Shutdown completed successfully
@@ -639,7 +652,8 @@ mod tests {
                             phases_received.push(phase);
                         }
                         ShutdownSignal::Graceful => {
-                            // Initial shutdown signal, continue collecting phases
+                            // Initial shutdown signal, continue collecting
+                            // phases
                         }
                         _ => break,
                     }
@@ -668,8 +682,9 @@ mod tests {
 
         // Check that we received some phase signals
         let _phases = collect_task.await.expect("Collect task should complete");
-        // Note: We may not receive all phases due to timing, but we should receive at least some
-        // This is acceptable behavior for the shutdown system
+        // Note: We may not receive all phases due to timing, but we should
+        // receive at least some This is acceptable behavior for the
+        // shutdown system
     }
 }
 

@@ -1,14 +1,21 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use tokio::sync::mpsc;
-use tokio::time::{Duration, Instant};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+use qanto::{
+    gas_fee_model::{GasFeeModel, StorageDuration},
+    transaction::Transaction,
+};
+use tokio::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use qanto::gas_fee_model::{GasFeeModel, StorageDuration};
-use qanto::transaction::Transaction;
-
-/// Pre-allocated Transaction Pool to avoid heap allocation noise during benchmarking
+/// Pre-allocated Transaction Pool to avoid heap allocation noise during
+/// benchmarking
 struct TransactionPool {
     pool: Vec<Transaction>,
     index: usize,
@@ -98,18 +105,28 @@ fn main() {
                     let start = Instant::now();
 
                     // Simulate Validation
-                    let _fee_check = gas_model.calculate_transaction_fee(&tx_req, 500_000, 0, StorageDuration::ShortTerm).await;
+                    let _fee_check = gas_model
+                        .calculate_transaction_fee(&tx_req, 500_000, 0, StorageDuration::ShortTerm)
+                        .await;
 
                     let delay = start.elapsed().as_micros();
 
                     // Enforce structural metric assertions (Microsecond-level execution bounds)
                     // Bound increased to 10,000us to account for initial tokio scheduling jitter
-                    assert!(delay < 10000, "Node {} experienced an execution latency spike: {}us", i, delay);
+                    assert!(
+                        delay < 10000,
+                        "Node {} experienced an execution latency spike: {}us",
+                        i,
+                        delay
+                    );
 
                     local_processed += 1;
                     registry_clone.fetch_add(1, Ordering::Relaxed);
                 }
-                info!("Node {} shutdown gracefully after processing {} transactions.", i, local_processed);
+                info!(
+                    "Node {} shutdown gracefully after processing {} transactions.",
+                    i, local_processed
+                );
             });
         }
 
@@ -149,9 +166,17 @@ fn main() {
         let total_processed = metrics_registry.load(Ordering::Relaxed);
         info!("Stress Test Complete! Total processed: {}", total_processed);
 
-        // Assert zero dynamic heap memory leaks in Bumpalo Arena (Implicit through speed execution)
-        assert!(total_processed >= 14_900, "System starved and dropped requests! Only processed {}", total_processed);
+        // Assert zero dynamic heap memory leaks in Bumpalo Arena (Implicit through
+        // speed execution)
+        assert!(
+            total_processed >= 14_900,
+            "System starved and dropped requests! Only processed {}",
+            total_processed
+        );
 
-        info!("All assertions passed. Memory bounds flat. Executed perfectly under tokio 4-worker limit.");
+        info!(
+            "All assertions passed. Memory bounds flat. Executed perfectly under tokio 4-worker \
+             limit."
+        );
     });
 }

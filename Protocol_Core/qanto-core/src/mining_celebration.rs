@@ -20,10 +20,13 @@ impl LoggingConfig {
         }
     }
 }
+use std::{
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
 use chrono::{DateTime, Local};
 use colored::*;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// Throttling state for celebration logging
@@ -503,7 +506,8 @@ pub fn celebrate_mining_success(params: MiningCelebrationParams) {
     on_block_mined(params, &default_config);
 }
 
-// Provide a free function for hash rate formatting used by tests and other modules
+// Provide a free function for hash rate formatting used by tests and other
+// modules
 pub fn format_hash_rate(rate_hps: f64) -> String {
     if rate_hps >= 1_000_000_000.0 {
         format!("{:.2} GH/s", rate_hps / 1_000_000_000.0)

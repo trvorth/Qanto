@@ -1,17 +1,18 @@
 //! # Qanhash32x: A Standalone, Production-Grade Post-Quantum Cryptographic Kernel
 //!
-//! This module provides a completely self-contained, high-performance cryptographic
-//! suite designed for the Qanto network. It has no external dependencies for its
-//! core logic, making it highly portable.
+//! This module provides a completely self-contained, high-performance
+//! cryptographic suite designed for the Qanto network. It has no external
+//! dependencies for its core logic, making it highly portable.
 //!
 //! ## Features:
-//! - **`qanto_kem`**: A custom, lightweight Post-Quantum Key Encapsulation Mechanism
-//!   based on lattice cryptography principles.
-//! - **`qanhash32x`**: A high-throughput, quantum-resistant hashing algorithm using
-//!   a Keccak-f[1600] permutation and a folding input stage.
+//! - **`qanto_kem`**: A custom, lightweight Post-Quantum Key Encapsulation
+//!   Mechanism based on lattice cryptography principles.
+//! - **`qanhash32x`**: A high-throughput, quantum-resistant hashing algorithm
+//!   using a Keccak-f[1600] permutation and a folding input stage.
 //! - **`generate_identity`**: A quantum-hardened identity generation function
 //!   using a memory-hard key derivation function (KDF).
-//! - **`secure_boot`**: An integrity check to detect tampering of the kernel itself.
+//! - **`secure_boot`**: An integrity check to detect tampering of the kernel
+//!   itself.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -151,7 +152,8 @@ fn keccak_f(st: &mut [u64; 25]) {
 const KDF_MEMORY_KB: usize = 256;
 const KDF_ITER: usize = 4;
 
-/// Generates a secure NodeID from a seed using a memory-hard key derivation function.
+/// Generates a secure NodeID from a seed using a memory-hard key derivation
+/// function.
 pub fn generate_identity(seed: &[u8]) -> NodeID {
     let mut mem = vec![0u8; KDF_MEMORY_KB * 1024];
     let mem_len = mem.len();

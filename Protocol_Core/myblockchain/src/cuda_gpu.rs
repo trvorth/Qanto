@@ -1,11 +1,10 @@
-use crate::qanhash::Target;
-use crate::qanto_standalone::hash::QantoHash;
-use log::{info, warn};
-
 #[cfg(feature = "cuda")]
 use cudarc::driver::{CudaDevice, DriverError, LaunchAsync, LaunchConfig};
 #[cfg(feature = "cuda")]
 use cudarc::nvrtc::compile_ptx;
+use log::{info, warn};
+
+use crate::{qanhash::Target, qanto_standalone::hash::QantoHash};
 
 #[cfg(feature = "cuda")]
 pub struct CudaGpuContext {
@@ -145,8 +144,9 @@ impl CudaGpuContext {
 }
 
 // Lazy static for CUDA GPU context
-use lazy_static::lazy_static;
 use std::sync::Mutex;
+
+use lazy_static::lazy_static;
 
 lazy_static! {
     pub static ref CUDA_GPU_CONTEXT: Mutex<Option<CudaGpuContext>> = {

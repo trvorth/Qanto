@@ -1,21 +1,27 @@
-use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
+use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use async_trait::async_trait;
-use tokio::sync::{mpsc, watch, RwLock};
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::{
+    sync::{mpsc, watch, RwLock},
+    time::{interval, MissedTickBehavior},
+};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
-use crate::block_producer::BlockProducer;
-use crate::config::LoggingConfig;
-use crate::mempool::Mempool;
-use crate::miner::Miner;
-use crate::p2p::P2PCommand;
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
-use crate::types::UTXO;
-use crate::wallet::Wallet;
+use crate::{
+    block_producer::BlockProducer,
+    config::LoggingConfig,
+    mempool::Mempool,
+    miner::Miner,
+    p2p::P2PCommand,
+    qantodag::{QantoBlock, QantoDAG, QantoDAGError},
+    types::UTXO,
+    wallet::Wallet,
+};
 
 /// High-throughput block producer that decouples block creation from mining
 /// Targets 32+ blocks per second by pipelining operations
@@ -123,7 +129,8 @@ impl DecoupledProducer {
     /// Main orchestration method that starts all pipeline stages
     pub async fn run(&self) -> Result<(), QantoDAGError> {
         info!(
-            "DECOUPLED PRODUCER: Starting high-throughput pipeline - {}ms intervals, {} mining workers",
+            "DECOUPLED PRODUCER: Starting high-throughput pipeline - {}ms intervals, {} mining \
+             workers",
             self.block_creation_interval_ms, self.mining_workers
         );
 
@@ -227,7 +234,8 @@ impl DecoupledProducer {
 
             let mut sequence_id = 0u64;
             let mut blocks_created = 0u64;
-            // Enforce a minimum interval between any candidate creations (including generation-triggered)
+            // Enforce a minimum interval between any candidate creations (including
+            // generation-triggered)
             let min_gap = Duration::from_millis(interval_ms);
             let mut last_creation_at = Instant::now();
 
@@ -642,7 +650,8 @@ impl DecoupledProducer {
                     .await
                 {
                     Ok(true) => {
-                        // Block accepted — log a clean acceptance line, then preformatted block on its own lines
+                        // Block accepted — log a clean acceptance line, then preformatted block on
+                        // its own lines
                         info!("✅ QANTOBLOCK ACCEPTED");
                         let block_str = format!("{}", block_to_add);
                         info!("\n{}", block_str);
@@ -684,7 +693,8 @@ impl DecoupledProducer {
                                 .await;
                             if evicted > 0 {
                                 info!(
-                                    "BLOCK PROCESSOR: Evicted {} conflicting transactions (spent-UTXO sweep)",
+                                    "BLOCK PROCESSOR: Evicted {} conflicting transactions \
+                                     (spent-UTXO sweep)",
                                     evicted
                                 );
                             }
@@ -695,7 +705,8 @@ impl DecoupledProducer {
                             let mempool_guard = mempool.read().await;
                             mempool_guard.release_reserved_transactions(miner_id);
                             info!(
-                                "BLOCK PROCESSOR: Released reserved transactions for miner {} after success",
+                                "BLOCK PROCESSOR: Released reserved transactions for miner {} \
+                                 after success",
                                 miner_id
                             );
                         }
@@ -745,7 +756,8 @@ impl DecoupledProducer {
                             let mempool_guard = mempool.read().await;
                             mempool_guard.release_reserved_transactions(miner_id);
                             info!(
-                                "BLOCK PROCESSOR: Released reserved transactions for miner {} after rejection",
+                                "BLOCK PROCESSOR: Released reserved transactions for miner {} \
+                                 after rejection",
                                 miner_id
                             );
                         }

@@ -2,12 +2,16 @@
 //!
 //! Run with: `cargo bench --bench state_trie_bench`
 //!
-//! Measures insert, get, and root hash computation throughput for the state trie.
+//! Measures insert, get, and root hash computation throughput for the state
+//! trie.
+
+use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
-use qanto_consensus_primitives::hash::{hash_v2, DomainV2, HashV2};
-use qanto_consensus_primitives::state::StateTrie;
-use std::hint::black_box;
+use qanto_consensus_primitives::{
+    hash::{hash_v2, DomainV2, HashV2},
+    state::StateTrie,
+};
 
 /// Generate a deterministic 32-byte key from an index
 fn generate_key(index: u64) -> [u8; 32] {

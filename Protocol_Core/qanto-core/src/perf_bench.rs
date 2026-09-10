@@ -37,7 +37,8 @@ mod benches {
             "[bench] Display throughput: {:.2} ops/sec (sink={})",
             ops_per_sec, sink
         );
-        // No hard assertion; environment-dependent. This prints a useful metric.
+        // No hard assertion; environment-dependent. This prints a useful
+        // metric.
     }
 
     #[test]

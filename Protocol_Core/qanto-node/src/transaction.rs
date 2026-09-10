@@ -19,37 +19,27 @@
 //! This module defines the transaction data structure and related operations.
 //!
 //! # Features
-//! - **Quantum-Resistant Signatures**: Utilizes quantum-resistant signature algorithms
-//!   for secure transaction authentication.
-//! - **Homomorphic Encryption**: Supports homomorphic encryption to enable secure
-//!   computation on encrypted data.
-//! - **Dynamic Fee Structure**: Implements a dynamic fee structure based on transaction
-//!   complexity and network congestion.
-//! - **Scalability**: Designed to handle a high volume of transactions per second (TPS)
-//!   while maintaining low latency.
-//! - **Privacy**: Ensures user privacy by keeping transaction details confidential.
+//! - **Quantum-Resistant Signatures**: Utilizes quantum-resistant signature
+//!   algorithms for secure transaction authentication.
+//! - **Homomorphic Encryption**: Supports homomorphic encryption to enable
+//!   secure computation on encrypted data.
+//! - **Dynamic Fee Structure**: Implements a dynamic fee structure based on
+//!   transaction complexity and network congestion.
+//! - **Scalability**: Designed to handle a high volume of transactions per
+//!   second (TPS) while maintaining low latency.
+//! - **Privacy**: Ensures user privacy by keeping transaction details
+//!   confidential.
 
-use crate::gas_fee_model::{FeeBreakdown, GasFeeError, GasFeeModel, StorageDuration};
-use crate::omega;
-use crate::qantodag::QantoDAG;
-use crate::types::{HomomorphicEncrypted, QuantumResistantSignature, UTXO};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use bincode::Options;
-use my_blockchain::qanto_hash;
-use rayon::prelude::*;
-
-use ahash::AHashMap as HashMap;
-use ahash::AHashSet as HashSet;
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use thiserror::Error;
-use tokio::sync::{RwLock, Semaphore};
-use zeroize::Zeroize;
-
 use k256::ecdsa::{RecoveryId, Signature as K256Signature, VerifyingKey};
-use sha3::{Digest, Keccak256};
-
+use my_blockchain::qanto_hash;
 // V2 imports
 use qanto_consensus_primitives::{
     consensus_parameters::{is_v2_active, ConsensusParametersV2, ProtocolVersion},
@@ -58,11 +48,26 @@ use qanto_consensus_primitives::{
     transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
 };
 use qanto_core::qanto_native_crypto::{QantoKeyPair, QantoPQPublicKey};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use sha3::{Digest, Keccak256};
+use thiserror::Error;
+use tokio::sync::{RwLock, Semaphore};
+use zeroize::Zeroize;
+
+use crate::{
+    gas_fee_model::{FeeBreakdown, GasFeeError, GasFeeModel, StorageDuration},
+    omega,
+    qantodag::QantoDAG,
+    types::{HomomorphicEncrypted, QuantumResistantSignature, UTXO},
+};
 
 // --- Performance & Fee Constants ---
-/// The maximum number of transactions allowed per minute to align with the 10M+ TPS goal.
+/// The maximum number of transactions allowed per minute to align with the 10M+
+/// TPS goal.
 const MAX_TRANSACTIONS_PER_MINUTE: u64 = 600_000_000;
-/// The minimum gas limit required for any transaction to prevent dust spam (C-H1).
+/// The minimum gas limit required for any transaction to prevent dust spam
+/// (C-H1).
 pub const MIN_TX_GAS: u128 = 21_000;
 /// The minimum fee required for any transaction to prevent dust spam (C-H1).
 pub const MIN_TX_FEE: u128 = 100;
@@ -105,8 +110,16 @@ pub const FEE_RATE_TIER4_FIXED: u128 = 30_000_000;
 ///
 /// This floor does NOT apply to:
 /// - Coinbase transactions (protocol-created, identified by `is_coinbase()`)
-/// - Internal transfers (identified by `metadata["internal_transfer"] = "true"`)
+/// - Internal transfers (identified by `metadata["internal_transfer"] =
+///   "true"`)
 pub const MIN_FEE_FLOOR: u128 = 1; // 0.000000001 QAN in base units — prevents zero-fee spam
+
+// Compile-time assertions for transaction constants
+const _: () = assert!(SMALLEST_UNITS_PER_QAN == 1_000_000_000);
+const _: () = assert!(MIN_TX_GAS >= 21_000);
+const _: () = assert!(MIN_TX_FEE > 0);
+const _: () = assert!(FEE_TIER1_THRESHOLD < FEE_TIER2_THRESHOLD);
+const _: () = assert!(FEE_TIER2_THRESHOLD < FEE_TIER3_THRESHOLD);
 
 /// Canonical sender used only by protocol-created coinbase transactions.
 pub const COINBASE_SENDER: &str =
@@ -298,7 +311,8 @@ impl Transaction {
             .map_err(|_| TransactionError::SignerAddressMismatch)
     }
 
-    /// Derive the canonical post-quantum account address for the active network.
+    /// Derive the canonical post-quantum account address for the active
+    /// network.
     pub fn pq_address_from_public_key(public_key: &[u8]) -> Result<String, TransactionError> {
         Self::pq_address_from_public_key_for_chain(
             public_key,
@@ -641,7 +655,8 @@ impl Transaction {
             return self.verify_signature_v2(public_key, consensus_params);
         }
 
-        // V1 path - legacy verification (existing code without EVM bypass and ΩMEGA coupling)
+        // V1 path - legacy verification (existing code without EVM bypass and ΩMEGA
+        // coupling)
         let expected_chain_id = GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
         if self.chain_id != expected_chain_id {
             return Err(TransactionError::InvalidStructure(format!(
@@ -688,7 +703,8 @@ impl Transaction {
         }
 
         // In a full implementation, we would reconstruct the V2 transaction from self
-        // and validate it against the V2 canonical rules. For now, we do basic validation.
+        // and validate it against the V2 canonical rules. For now, we do basic
+        // validation.
 
         // Basic V2 validation: check that the transaction ID matches what we'd expect
         // from the canonical construction (simplified)
@@ -881,7 +897,8 @@ impl Transaction {
             AccountIdV2::from_hash(HashV2::from_bytes(hash_input))
         };
 
-        // Build V2 transaction body - AccountIdV2 wraps HashV2 so we extract the inner HashV2
+        // Build V2 transaction body - AccountIdV2 wraps HashV2 so we extract the inner
+        // HashV2
         let sender_hash_v2 = *sender_hash.as_hash();
         let receiver_hash_v2 = *receiver_hash.as_hash();
         let body = TransactionBodyV2::new(
@@ -926,8 +943,9 @@ impl Transaction {
 
         // Additional V2 validation would go here
 
-        // For compatibility with existing Transaction struct, we'll create a legacy transaction
-        // that contains the V2 data. In a full implementation, we would have a separate V2Transaction struct.
+        // For compatibility with existing Transaction struct, we'll create a legacy
+        // transaction that contains the V2 data. In a full implementation, we
+        // would have a separate V2Transaction struct.
         let tx = Self {
             id: hex::encode(body.tx_id.as_bytes()),
             sender: hex::encode(sender_hash.as_bytes()),
@@ -1338,7 +1356,8 @@ impl Transaction {
         Ok(())
     }
 
-    /// Optimized batch verification for multiple transactions using parallel processing.
+    /// Optimized batch verification for multiple transactions using parallel
+    /// processing.
     pub fn verify_batch_parallel(
         transactions: &[Transaction],
         utxos_map: &HashMap<String, UTXO>,
@@ -1454,7 +1473,8 @@ impl Transaction {
 
         if self.transaction_kind != TransactionKind::Transfer {
             return Err(TransactionError::InvalidStructure(
-                "Non-transfer transaction kinds are disabled until branch-scoped atomic state is activated"
+                "Non-transfer transaction kinds are disabled until branch-scoped atomic state is \
+                 activated"
                     .to_string(),
             ));
         }
@@ -1726,7 +1746,8 @@ pub fn pad_ethereum_address(eth_addr_hex: &str) -> String {
     if cleaned.len() < 64 {
         cleaned = format!("{:0<64}", cleaned);
     } else if cleaned.len() > 64 {
-        // FIX: reject oversized addresses instead of truncating (which silently corrupts them)
+        // FIX: reject oversized addresses instead of truncating (which silently
+        // corrupts them)
         cleaned = cleaned[..64].to_string();
     }
     cleaned.to_lowercase()
@@ -1825,12 +1846,15 @@ mod fee_floor_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::performance_optimizations::QantoDAGOptimizations;
-    use crate::post_quantum_crypto::generate_pq_keypair;
-    use ahash::AHashMap as HashMap;
     use std::sync::Arc;
+
+    use ahash::AHashMap as HashMap;
     use tokio::sync::RwLock;
+
+    use super::*;
+    use crate::{
+        performance_optimizations::QantoDAGOptimizations, post_quantum_crypto::generate_pq_keypair,
+    };
 
     fn sample_output() -> Output {
         Output {
@@ -2246,7 +2270,8 @@ impl Transaction {
                 }
                 rec_id = ((v - 35) % 2) as u8;
 
-                // Reconstruct signing payload: [nonce, gas_price, gas_limit, to, value, data, chain_id, 0, 0]
+                // Reconstruct signing payload: [nonce, gas_price, gas_limit, to, value, data,
+                // chain_id, 0, 0]
                 let mut stream = rlp::RlpStream::new_list(9);
                 stream.append(&nonce);
                 stream.append(&gas_price);

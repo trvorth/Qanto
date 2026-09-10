@@ -3,24 +3,30 @@
 //!
 //! Version: 0.1.0
 //! Status: Production Ready
-//! Change: Corrected cryptographic key generation in unit tests to resolve compilation errors.
+//! Change: Corrected cryptographic key generation in unit tests to resolve
+//! compilation errors.
 
-use crate::qanto_compat::QantoNativeCrypto as PostQuantumCrypto;
-use crate::qanto_storage::{QantoStorage, StorageConfig};
-use crate::qantodag::QantoDAG;
+use std::{
+    path::Path,
+    sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
+};
+
 use ahash::AHashMap as HashMap;
 use bumpalo::Bump;
 use my_blockchain::qanto_hash;
 use qanto_core::qanto_native_crypto::{QantoPQPublicKey, QantoPQSignature};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::sync::{atomic::Ordering, Arc};
-use std::time::Duration;
-use std::time::Instant;
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
+
+use crate::{
+    qanto_compat::QantoNativeCrypto as PostQuantumCrypto,
+    qanto_storage::{QantoStorage, StorageConfig},
+    qantodag::QantoDAG,
+};
 
 // ============================================================================
 // CUSTOM ERROR TYPES
@@ -515,7 +521,8 @@ impl Default for LatticeConstraintLayout {
     }
 }
 
-/// A compact, serialized recursive proof payload for cross-chain Layer 0 transmission
+/// A compact, serialized recursive proof payload for cross-chain Layer 0
+/// transmission
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompressedRecursiveProof {
     pub payload: Vec<u8>,
@@ -562,9 +569,10 @@ impl DilithiumZkAggregator {
         }
     }
 
-    /// Aggregates multiple Dilithium signatures into a simulated recursive ZK proof
-    /// using either accelerated GPU page-locked host streams or strict thread-local
-    /// memory arenas (`bumpalo::Bump`) with precise Montgomery reduction modulo Q=8380417.
+    /// Aggregates multiple Dilithium signatures into a simulated recursive ZK
+    /// proof using either accelerated GPU page-locked host streams or
+    /// strict thread-local memory arenas (`bumpalo::Bump`) with precise
+    /// Montgomery reduction modulo Q=8380417.
     pub fn aggregate_proofs(
         &self,
         signatures: &[Vec<u8>],
@@ -624,7 +632,8 @@ impl DilithiumZkAggregator {
                     "Executed CUDA hardware MSM/NTT pipeline via page-locked VRAM"
                 );
             } else {
-                // Hardware allocation failed, ensure the accumulator is explicitly assigned and read for side-effects
+                // Hardware allocation failed, ensure the accumulator is explicitly assigned and
+                // read for side-effects
                 let cpu_res = self.cpu_fallback_aggregate(signatures, public_keys, messages);
                 constraint_accumulator = constraint_accumulator.wrapping_add(cpu_res);
             }
@@ -657,7 +666,8 @@ impl DilithiumZkAggregator {
         })
     }
 
-    /// Thread-local CPU Fallback implementing exact modulo execution bounds matching the GPU kernel
+    /// Thread-local CPU Fallback implementing exact modulo execution bounds
+    /// matching the GPU kernel
     fn cpu_fallback_aggregate(
         &self,
         signatures: &[Vec<u8>],
@@ -932,7 +942,8 @@ impl InteroperabilityCoordinator {
         tx_id: &str,
         proof: &BridgeProof,
     ) -> InteroperabilityResult<()> {
-        // Enhanced proof verification with post-quantum cryptography and persistent storage
+        // Enhanced proof verification with post-quantum cryptography and persistent
+        // storage
         match proof.proof_type {
             ProofType::MerkleProof => {
                 return Err(InteroperabilityError::ProofVerificationFailed {
@@ -1007,9 +1018,12 @@ impl InteroperabilityCoordinator {
             ProofType::ZkSnarkProof => {
                 #[cfg(not(feature = "real-zk-verifier"))]
                 {
-                    // Note (Future Enhancement): Implement actual ZK-SNARK verifier circuit instead of dummy check
+                    // Note (Future Enhancement): Implement actual ZK-SNARK verifier circuit instead
+                    // of dummy check
                     return Err(InteroperabilityError::ProofVerificationFailed {
-                        reason: "ZK-SNARK verification disabled until real verifier implemented (requires feature 'real-zk-verifier')".to_string(),
+                        reason: "ZK-SNARK verification disabled until real verifier implemented \
+                                 (requires feature 'real-zk-verifier')"
+                            .to_string(),
                     });
                 }
                 #[cfg(feature = "real-zk-verifier")]
@@ -2090,7 +2104,7 @@ impl InteroperabilityCoordinator {
                     ExecutionError::ContractReverted(gas, _reason) => {
                         (MessageStatus::Reverted, gas)
                     }
-                    ExecutionError::InvalidContract => (MessageStatus::Failed, 21_000), // Base gas cost
+                    ExecutionError::InvalidContract => (MessageStatus::Failed, 21_000), /* Base gas cost */
                     ExecutionError::InsufficientBalance => (MessageStatus::Failed, 21_000),
                     ExecutionError::ExecutionTimeout => (MessageStatus::Failed, message.gas_limit),
                 };
@@ -2419,14 +2433,18 @@ pub use crate::metrics::QantoMetrics as InteroperabilityMetrics;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::performance_optimizations::QantoDAGOptimizations;
-    use crate::post_quantum_crypto::{generate_pq_keypair, pq_sign};
+    use std::sync::Arc;
+
     use ahash::AHashMap as HashMap;
     use my_blockchain::qanto_hash;
-    use std::sync::Arc;
     use tokio::sync::RwLock;
     use uuid::Uuid;
+
+    use super::*;
+    use crate::{
+        performance_optimizations::QantoDAGOptimizations,
+        post_quantum_crypto::{generate_pq_keypair, pq_sign},
+    };
 
     fn build_light_client(chain_id: &str, latest_height: Height, prev_ts: u64) -> LightClient {
         let mut consensus_states = HashMap::new();
@@ -2849,14 +2867,15 @@ mod tests {
         // Verify telemetry and compression
         assert_eq!(proof.num_signatures, batch_size);
         assert_eq!(proof.payload.len(), 32); // raw 32-byte hash
-        assert!(proof.generation_time_ms < 500); // Should be very fast (under 500ms) with bumpalo
+        assert!(proof.generation_time_ms < 500); // Should be very fast (under
+                                                 // 500ms) with bumpalo
     }
 }
 
 #[cfg(feature = "zk")]
 pub mod halo2_zk {
-    use halo2_proofs::arithmetic::Field;
     use halo2_proofs::{
+        arithmetic::Field,
         circuit::{Layouter, SimpleFloorPlanner, Value},
         plonk::{
             Advice, Circuit, Column, ConstraintSystem, Error, Fixed, Instance, Selector,
@@ -2865,7 +2884,8 @@ pub mod halo2_zk {
         poly::Rotation,
     };
 
-    /// Concrete Halo2 Plonk configuration for Dilithium3 Post-Quantum Signatures
+    /// Concrete Halo2 Plonk configuration for Dilithium3 Post-Quantum
+    /// Signatures
     ///
     /// Enforces non-native field arithmetic over the modulus $Q = 8380417$.
     /// Employs a 4-advice, 2-instance, 1-fixed column geometry with Range-Check
@@ -2915,7 +2935,8 @@ pub mod halo2_zk {
             }
             meta.enable_equality(fixed);
 
-            // LaTeX: \text{Gate}_0(X) = s_{\text{mul}}(X) \cdot \left( a(X) \cdot b(X) - c(X) - q(X) \cdot Q \right) = 0
+            // LaTeX: \text{Gate}_0(X) = s_{\text{mul}}(X) \cdot \left( a(X) \cdot b(X) -
+            // c(X) - q(X) \cdot Q \right) = 0
             meta.create_gate("modulo Q non-native reduction", |meta| {
                 let s = meta.query_selector(s_mul);
                 let a_expr = meta.query_advice(advice[0], Rotation::cur());
@@ -2929,7 +2950,8 @@ pub mod halo2_zk {
             });
 
             // Range-Check Lookup Table: bounds-check limb variables
-            // Verifies x \in [0, 2^16-1] to reconstruct 64-bit bounds without 2^64 row explosion
+            // Verifies x \in [0, 2^16-1] to reconstruct 64-bit bounds without 2^64 row
+            // explosion
             for (_i, &a) in advice.iter().enumerate().take(4) {
                 meta.lookup(|meta| {
                     let limb_expr = meta.query_advice(a, Rotation::cur());
@@ -2993,7 +3015,8 @@ pub mod halo2_zk {
         }
     }
 
-    /// Compresses finalized recursive halo2 verification bytes into strict 32-byte hash layout
+    /// Compresses finalized recursive halo2 verification bytes into strict
+    /// 32-byte hash layout
     pub fn squeeze_proof_payload(raw_proof: &[u8]) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
         hasher.update(raw_proof);

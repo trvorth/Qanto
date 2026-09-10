@@ -13,24 +13,28 @@
 //! - Confidential transactions with homomorphic encryption
 //! - Anonymous voting and governance participation
 
-use crate::transaction::{Input, Output};
-use crate::types::UTXO;
-use crate::zkp::{ZKProof, ZKProofSystem, ZKProofType};
-// use crate::qanto_net::{NetworkMessage, PeerId}; // Commented out as qanto_net module doesn't exist
+use std::{
+    sync::{atomic::AtomicU64, Arc},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+// use crate::qanto_net::{NetworkMessage, PeerId}; // Commented out as qanto_net module doesn't
+// exist
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use anyhow::Result;
 use my_blockchain::qanto_hash; // Replaced sha3 with internal QanHash
-use rand::seq::SliceRandom;
-use rand::{thread_rng, Rng};
+use rand::{seq::SliceRandom, thread_rng, Rng};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::info;
 use uuid::Uuid;
+
+use crate::{
+    transaction::{Input, Output},
+    types::UTXO,
+    zkp::{ZKProof, ZKProofSystem, ZKProofType},
+};
 
 // --- Privacy Constants ---
 const RING_SIZE_MIN: usize = 11;
@@ -479,7 +483,8 @@ impl PrivacyEngine {
 
         // Generate range proofs
         let range_proofs = self.generate_range_proofs(&outputs).await?;
-        // Snapshot UTXOs from the engine to use for balance proof, avoiding holding the lock across awaits
+        // Snapshot UTXOs from the engine to use for balance proof, avoiding holding the
+        // lock across awaits
         let utxos_snapshot = {
             let utxos_guard = self.utxos.read().await;
             utxos_guard.clone()
@@ -545,7 +550,8 @@ impl PrivacyEngine {
 
         // Add real public keys from inputs
         for input in inputs {
-            // In a real implementation, we would look up the UTXO to get the actual public key
+            // In a real implementation, we would look up the UTXO to get the actual public
+            // key
             let mut key_data_str = String::with_capacity(input.tx_id.len() + 20);
             key_data_str.push_str(&input.tx_id);
             key_data_str.push('-');
@@ -1481,7 +1487,8 @@ impl PrivacyEngine {
 
         let optimal_size =
             (base_size as f64 * network_load_factor * privacy_demand_factor) as usize;
-        optimal_size.clamp(base_size, base_size * 3) // Cap between 1x and 3x base size
+        optimal_size.clamp(base_size, base_size * 3) // Cap between 1x and 3x
+                                                     // base size
     }
 
     /// Generate quantum-resistant mixing tree root

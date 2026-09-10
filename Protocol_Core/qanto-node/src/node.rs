@@ -4,8 +4,8 @@
 //! This version implements a basic node with P2P networking, consensus,
 //! and transaction processing.
 //!
-//! - P2P Networking: Implements a basic P2P network using libp2p for peer discovery
-//!   and message exchange.
+//! - P2P Networking: Implements a basic P2P network using libp2p for peer
+//!   discovery and message exchange.
 //! - Consensus: Utilizes the Qanto Hybrid Consensus Engine for secure and
 //!   decentralized block validation.
 //! - Transaction Processing: Handles transaction creation, validation, and
@@ -17,8 +17,8 @@
 //!   interacting with the node.
 //! - WebSocket API: Provides a WebSocket API for real-time event subscription
 //!   and interaction.
-//! - Analytics Dashboard: Includes a real-time analytics dashboard for monitoring
-//!   node performance and network activity.
+//! - Analytics Dashboard: Includes a real-time analytics dashboard for
+//!   monitoring node performance and network activity.
 
 #![allow(
     dead_code,
@@ -33,71 +33,41 @@
     clippy::mutex_atomic,
     clippy::redundant_clone
 )]
-use crate::absolute_genesis::{
-    load_persisted_utxos, load_validated_genesis, persist_genesis_state,
-    verify_persisted_genesis_commitment, GenesisLoaderError,
+use std::{
+    collections::{BTreeSet, VecDeque},
+    net::SocketAddr,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use crate::adaptive_mining::AdaptiveMiningLoop;
-use crate::analytics_dashboard::{AnalyticsDashboard, DashboardConfig};
-use crate::block_producer::DecoupledProducer;
-use crate::config::{Config, ConfigError};
-use crate::elite_mempool::EliteMempool;
-use crate::graphql_server::{create_graphql_router, GraphQLContext};
-use crate::interplanetary::HLLDConsensus;
-use crate::ipc_server::IpcServer;
-use crate::mempool::Mempool;
-use crate::miner::{Miner, MinerConfig, MiningError};
-use crate::omega::reflect_on_action;
-use crate::p2p::{P2PCommand, P2PConfig, P2PError, P2PServer};
-use crate::performance_optimizations::{OptimizedBlockBuilder, OptimizedMempool};
-use crate::persistence::has_genesis_block;
-use crate::qanto_compat::sp_core::H256;
-use crate::qanto_net::QantoNetServer;
-use crate::qanto_storage::{QantoStorage, QantoStorageError, StorageConfig};
-use crate::qantodag::{
-    IndexedBridgeClaim, IndexedTransaction, QantoBlock, QantoDAG, QantoDAGError, QantoDagConfig,
-};
-use crate::resource_cleanup::ResourceCleanup;
-use crate::rpc_backend::{NodeRpcBackend, RpcTransactionUpdate};
-use crate::saga::PalletSaga;
-use crate::transaction::Transaction;
-use crate::types::UTXO;
-use crate::wallet::Wallet;
-use crate::websocket_server::{create_websocket_router, WebSocketServerState};
+
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-use axum::http::{
-    header::{ACCEPT, CONTENT_TYPE},
-    Method,
-};
 use axum::{
     body::Body,
     extract::{ConnectInfo, Path as AxumPath, Query, State, State as MiddlewareState},
-    http::{Request as HttpRequest, StatusCode},
+    http::{
+        header::{ACCEPT, CONTENT_TYPE},
+        Method, Request as HttpRequest, StatusCode,
+    },
     middleware::{self, Next},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
-use governor::clock::QuantaClock;
-use governor::state::keyed::DefaultKeyedStateStore;
-use governor::{Quota, RateLimiter};
+use governor::{clock::QuantaClock, state::keyed::DefaultKeyedStateStore, Quota, RateLimiter};
 use libp2p::{identity, PeerId};
 use nonzero_ext::nonzero;
 use qanto_core::balance_stream::BalanceBroadcaster;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha3::Digest;
-use std::collections::{BTreeSet, VecDeque};
-use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use tokio::fs;
-use tokio::signal;
-use tokio::sync::{mpsc, oneshot, RwLock};
-use tokio::task::{JoinError, JoinSet};
-use tokio::time::timeout;
+use tokio::{
+    fs, signal,
+    sync::{mpsc, oneshot, RwLock},
+    task::{JoinError, JoinSet},
+    time::timeout,
+};
 use tower_http::cors::{Any, CorsLayer};
 use tracing::{debug, error, info, warn};
 
@@ -105,6 +75,39 @@ use tracing::{debug, error, info, warn};
 use crate::infinite_strata_node::{
     DecentralizedOracleAggregator, InfiniteStrataNode, NodeConfig as IsnmNodeConfig,
     MIN_UPTIME_HEARTBEAT_SECS,
+};
+use crate::{
+    absolute_genesis::{
+        load_persisted_utxos, load_validated_genesis, persist_genesis_state,
+        verify_persisted_genesis_commitment, GenesisLoaderError,
+    },
+    adaptive_mining::AdaptiveMiningLoop,
+    analytics_dashboard::{AnalyticsDashboard, DashboardConfig},
+    block_producer::DecoupledProducer,
+    config::{Config, ConfigError},
+    elite_mempool::EliteMempool,
+    graphql_server::{create_graphql_router, GraphQLContext},
+    interplanetary::HLLDConsensus,
+    ipc_server::IpcServer,
+    mempool::Mempool,
+    miner::{Miner, MinerConfig, MiningError},
+    omega::reflect_on_action,
+    p2p::{P2PCommand, P2PConfig, P2PError, P2PServer},
+    performance_optimizations::{OptimizedBlockBuilder, OptimizedMempool},
+    persistence::has_genesis_block,
+    qanto_compat::sp_core::H256,
+    qanto_net::QantoNetServer,
+    qanto_storage::{QantoStorage, QantoStorageError, StorageConfig},
+    qantodag::{
+        IndexedBridgeClaim, IndexedTransaction, QantoBlock, QantoDAG, QantoDAGError, QantoDagConfig,
+    },
+    resource_cleanup::ResourceCleanup,
+    rpc_backend::{NodeRpcBackend, RpcTransactionUpdate},
+    saga::PalletSaga,
+    transaction::Transaction,
+    types::UTXO,
+    wallet::Wallet,
+    websocket_server::{create_websocket_router, WebSocketServerState},
 };
 
 // --- Constants ---
@@ -114,8 +117,8 @@ const ADDRESS_REGEX: &str = r"^[0-9a-fA-F]{64}$";
 const MAX_SYNC_AGE_SECONDS: u64 = 3600;
 
 // Performance-test mode: 32 BPS target (31ms per block)
-// Performance testing and default mining intervals are now configured via config.toml
-// These constants have been removed as they are unused
+// Performance testing and default mining intervals are now configured via
+// config.toml These constants have been removed as they are unused
 
 lazy_static::lazy_static! {
     static ref ADDRESS_REGEX_COMPILED: Regex = Regex::new(ADDRESS_REGEX).expect("Invalid address regex pattern");
@@ -184,7 +187,8 @@ struct DagInfo {
     latest_block_timestamp: u64,
 }
 
-/// A readiness probe for external systems, indicating if the node is synced and operational.
+/// A readiness probe for external systems, indicating if the node is synced and
+/// operational.
 #[derive(Serialize, Debug)]
 struct PublishReadiness {
     is_ready: bool,
@@ -271,8 +275,9 @@ struct PendingP2PBlock {
 
 impl Node {
     /// Creates a new `Node` instance, initializing all sub-components.
-    /// This function handles P2P identity loading/creation, DAG initialization from the database,
-    /// and setting up the SAGA pallet and other services.
+    /// This function handles P2P identity loading/creation, DAG initialization
+    /// from the database, and setting up the SAGA pallet and other
+    /// services.
     pub async fn new(
         mut config: Config,
         config_path: String,
@@ -329,7 +334,8 @@ impl Node {
         let full_local_p2p_address = format!("{}/p2p/{}", config.p2p_address, local_peer_id);
         if config.local_full_p2p_address.as_deref() != Some(&full_local_p2p_address) {
             info!(
-                "Updating config file '{config_path}' with local full P2P address: {full_local_p2p_address}"
+                "Updating config file '{config_path}' with local full P2P address: \
+                 {full_local_p2p_address}"
             );
             config.local_full_p2p_address = Some(full_local_p2p_address.clone());
             config.save(&config_path)?;
@@ -337,7 +343,8 @@ impl Node {
         }
 
         info!("Validating wallet address against genesis validator");
-        // Validate that the wallet address matches the genesis validator specified in the config.
+        // Validate that the wallet address matches the genesis validator specified in
+        // the config.
         let initial_validator = wallet.validator_id().trim().to_lowercase();
         if initial_validator != config.genesis_validator.trim().to_lowercase() {
             return Err(NodeError::Config(ConfigError::Validation(
@@ -365,7 +372,8 @@ impl Node {
             ))
         };
 
-        // Initialize the SAGA pallet, injecting the ISNM service if the feature is enabled.
+        // Initialize the SAGA pallet, injecting the ISNM service if the feature is
+        // enabled.
         let saga_pallet = {
             #[cfg(feature = "infinite-strata")]
             {
@@ -453,7 +461,9 @@ impl Node {
             genesis_timestamp: genesis_state.document.genesis_timestamp,
             target_block_time: config.target_block_time,
             num_chains: config.num_chains,
-            dev_fee_rate: config.dev_fee_rate.unwrap_or(100_000_000) as u128, // Default 10% (0.10 scaled by 1e9)
+            dev_fee_rate: config.dev_fee_rate.unwrap_or(100_000_000) as u128, /* Default 10%
+                                                                               * (0.10 scaled by
+                                                                               * 1e9) */
         };
         info!("QantoDagConfig configured successfully");
 
@@ -507,7 +517,8 @@ impl Node {
         );
 
         // BUILD FIX (E0560): Remove `difficulty_hex` and `num_chains` from MinerConfig.
-        // These are no longer needed as the difficulty is determined dynamically from the block template.
+        // These are no longer needed as the difficulty is determined dynamically from
+        // the block template.
         let miner_config = MinerConfig {
             address: wallet.address(),
             dag: dag_arc.clone(),
@@ -536,7 +547,8 @@ impl Node {
             num_cpus::get(),    // worker_count
         )?);
 
-        // Initialize ResourceCleanup for graceful shutdown with timeout and task abortion
+        // Initialize ResourceCleanup for graceful shutdown with timeout and task
+        // abortion
         let resource_cleanup = Arc::new(ResourceCleanup::new(Duration::from_secs(30)));
 
         // Phase 165: Initialize Interplanetary HLLD Consensus
@@ -567,8 +579,9 @@ impl Node {
     }
 
     /// Starts all node services and enters the main event loop.
-    /// This function spawns tasks for the P2P server, API server, miner (if in solo mode),
-    /// and the core command processing loop. It gracefully handles shutdown on Ctrl+C.
+    /// This function spawns tasks for the P2P server, API server, miner (if in
+    /// solo mode), and the core command processing loop. It gracefully
+    /// handles shutdown on Ctrl+C.
     pub async fn start(&self) -> Result<(), NodeError> {
         // FAIL-CLOSED STARTUP GATE (NET-001-A).
         //
@@ -582,11 +595,13 @@ impl Node {
         // join the network. Validating at the top of `start()` turns that
         // fail-degraded behaviour into genuine fail-closed behaviour.
         //
-        // Do not remove this call without replacing it with an equivalent pre-spawn gate;
-        // `p2p::tests::hmac_secret_gate_is_wired_into_node_startup` asserts it is present.
+        // Do not remove this call without replacing it with an equivalent pre-spawn
+        // gate; `p2p::tests::hmac_secret_gate_is_wired_into_node_startup`
+        // asserts it is present.
         crate::p2p::NetworkMessage::ensure_hmac_secret_configured()?;
 
-        // Create a channel for passing commands between the P2P layer and the core logic.
+        // Create a channel for passing commands between the P2P layer and the core
+        // logic.
         let (tx_from_p2p, mut rx_p2p_commands) = mpsc::channel::<P2PCommand>(100);
         let (tx_to_p2p, rx_to_p2p) = mpsc::channel::<P2PCommand>(100);
         let (external_block_tx, external_block_rx) = mpsc::channel::<()>(100);
@@ -650,9 +665,12 @@ impl Node {
                         warn!("[ISNM] Periodic check failed: {}", e);
                     }
 
-                    // FIX: Removed the redundant, direct call to perform_quantum_state_verification.
-                    // The `run_periodic_check` function already handles this internally. Calling it
-                    // twice was causing unnecessary CPU load and stalling the miner.
+                    // FIX: Removed the redundant, direct call to
+                    // perform_quantum_state_verification.
+                    // The `run_periodic_check` function already handles this
+                    // internally. Calling it
+                    // twice was causing unnecessary CPU load and stalling the
+                    // miner.
                 }
                 #[allow(unreachable_code)]
                 Ok(())
@@ -806,29 +824,34 @@ impl Node {
                                             .await
                                         {
                                             warn!(
-                                                "Failed to relay accepted P2P block {} back to network: {}",
+                                                "Failed to relay accepted P2P block {} back to \
+                                                 network: {}",
                                                 block.id, e
                                             );
                                         } else {
                                             info!(
-                                                "Relayed accepted P2P block {} back through canonical P2P",
+                                                "Relayed accepted P2P block {} back through \
+                                                 canonical P2P",
                                                 block.id
                                             );
                                         }
                                         let _ = external_block_tx_clone.try_send(());
-                                        // Remove transactions from mempool after successful P2P block addition
+                                        // Remove transactions from mempool after successful P2P
+                                        // block addition
                                         {
                                             let mempool_guard = mempool_clone.read().await;
                                             mempool_guard
                                                 .remove_transactions(&block.transactions)
                                                 .await;
                                             info!(
-                                                "P2P BLOCK PROCESSOR: Removed {} transactions from mempool for block {}",
+                                                "P2P BLOCK PROCESSOR: Removed {} transactions \
+                                                 from mempool for block {}",
                                                 block.transactions.len(),
                                                 block.id
                                             );
 
-                                            // Sweep mempool for any remaining transactions that reference
+                                            // Sweep mempool for any remaining transactions that
+                                            // reference
                                             // UTXOs consumed by this block.
                                             let mut spent_utxo_ids = HashSet::new();
                                             for tx in &block.transactions {
@@ -844,9 +867,9 @@ impl Node {
                                                 .await;
                                             if evicted > 0 {
                                                 info!(
-                                                    "P2P BLOCK PROCESSOR: Evicted {} conflicting transactions (spent-UTXO sweep) for block {}",
-                                                    evicted,
-                                                    block.id
+                                                    "P2P BLOCK PROCESSOR: Evicted {} conflicting \
+                                                     transactions (spent-UTXO sweep) for block {}",
+                                                    evicted, block.id
                                                 );
                                             }
                                         }
@@ -906,7 +929,8 @@ impl Node {
                                                 })
                                             });
                                             info!(
-                                                "Replaying {} pending P2P child blocks after accepting parent {}",
+                                                "Replaying {} pending P2P child blocks after \
+                                                 accepting parent {}",
                                                 ready_children.len(),
                                                 block.id
                                             );
@@ -915,7 +939,8 @@ impl Node {
                                     }
                                     Ok(false) => {
                                         warn!(
-                                            "⚠️ Block {} was not added to DAG (already exists or rejected)",
+                                            "⚠️ Block {} was not added to DAG (already exists or \
+                                             rejected)",
                                             block.id
                                         );
                                         let mut ready_children =
@@ -954,7 +979,8 @@ impl Node {
                                                 missing_parents.clone(),
                                             );
                                             warn!(
-                                                "Queued inbound P2P block {} at height {} pending parents {:?}",
+                                                "Queued inbound P2P block {} at height {} pending \
+                                                 parents {:?}",
                                                 block_id, block_height, missing_parents
                                             );
                                         }
@@ -1016,7 +1042,8 @@ impl Node {
                             // consensus state. The sequentially validated blocks below must
                             // derive every accepted UTXO from the existing local state.
                             warn!(
-                                "Discarding {} unverified peer-supplied UTXOs; authenticated snapshot sync is disabled",
+                                "Discarding {} unverified peer-supplied UTXOs; authenticated \
+                                 snapshot sync is disabled",
                                 utxos.len()
                             );
                             // Topologically sort and add the received blocks to the DAG.
@@ -1043,7 +1070,8 @@ impl Node {
                                 dag_clone.run_periodic_maintenance(mempool_batch_size).await;
                             } else {
                                 error!(
-                                    "Failed to topologically sort blocks from sync response. Discarding batch."
+                                    "Failed to topologically sort blocks from sync response. \
+                                     Discarding batch."
                                 );
                             }
                         }
@@ -1134,7 +1162,8 @@ impl Node {
             saga_for_websocket,
             analytics_for_websocket,
         ));
-        // Balance events flow via BalanceBroadcaster bridge; no direct DAG → WS attachment.
+        // Balance events flow via BalanceBroadcaster bridge; no direct DAG → WS
+        // attachment.
 
         // Initialize high-throughput BalanceBroadcaster and attach to DAG
         // Capacity defaults to 65,536 (min 1,024 enforced in BalanceBroadcaster::new)
@@ -1183,7 +1212,8 @@ impl Node {
         let peak_mempool_size = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
         // --- WebSocket Broadcasting Task ---
-        // This task monitors DAG and mempool changes and broadcasts updates to WebSocket clients
+        // This task monitors DAG and mempool changes and broadcasts updates to
+        // WebSocket clients
         let dag_for_broadcast = self.dag.clone();
         let mempool_for_broadcast = self.mempool.clone();
         let utxos_for_broadcast = self.utxos.clone();
@@ -1197,7 +1227,8 @@ impl Node {
                 let mut interval = tokio::time::interval(Duration::from_secs(1));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-                // Subscribe to DAG-emitted balance events to ensure a receiver is always present
+                // Subscribe to DAG-emitted balance events to ensure a receiver is always
+                // present
                 let mut balances_rx = ws_state.balance_sender.subscribe();
 
                 let mut last_block_count = 0;
@@ -1314,7 +1345,8 @@ impl Node {
             .await?;
 
         // --- P2P Server / Solo Miner Task ---
-        // If peers are configured, start the P2P server. Otherwise, run in solo mining mode.
+        // If peers are configured, start the P2P server. Otherwise, run in solo mining
+        // mode.
         {
             info!("Initializing P2P server task...");
             let p2p_dag_clone = self.dag.clone();
@@ -1487,8 +1519,11 @@ impl Node {
                     let mining_interval_secs = if target_block_time < 1000 {
                         // For performance testing with sub-second intervals, use at least 1 second
                         // but log the actual target for reference
-                        info!("Performance test mode: target_block_time {} ms, using 1 second mining interval", 
-                              target_block_time);
+                        info!(
+                            "Performance test mode: target_block_time {} ms, using 1 second \
+                             mining interval",
+                            target_block_time
+                        );
                         1
                     } else {
                         target_block_time / 1000
@@ -1497,7 +1532,8 @@ impl Node {
                     #[cfg(not(feature = "performance-test"))]
                     let mining_interval_secs = {
                         // Calculate mining interval from target_block_time without forcing minimum
-                        // Allow sub-second intervals for high-performance mining (e.g., 200ms target)
+                        // Allow sub-second intervals for high-performance mining (e.g., 200ms
+                        // target)
                         if target_block_time < 1000 {
                             // For sub-second intervals, use 0 to indicate millisecond precision
                             0
@@ -1527,9 +1563,9 @@ impl Node {
                         utxos,
                         miner,
                         block_creation_interval_ms,
-                        4,    // mining_workers
-                        100,  // candidate_buffer_size
-                        50,   // mined_buffer_size
+                        4,   // mining_workers
+                        100, // candidate_buffer_size
+                        50,  // mined_buffer_size
                         mempool_batch_size,
                         logging_config,
                         Some(p2p_broadcast_tx),
@@ -1603,7 +1639,8 @@ impl Node {
         };
 
         // --- Main Event Loop with Concurrent Task Management ---
-        // Uses tokio::select! to concurrently run critical tasks and handle failures gracefully
+        // Uses tokio::select! to concurrently run critical tasks and handle failures
+        // gracefully
         tokio::select! {
             biased;
             _ = signal::ctrl_c() => {
@@ -1845,8 +1882,8 @@ impl Node {
     }
 
     /// Topologically sorts a vector of blocks.
-    /// This is crucial for correctly processing blocks received during a state sync,
-    /// ensuring that parents are processed before their children.
+    /// This is crucial for correctly processing blocks received during a state
+    /// sync, ensuring that parents are processed before their children.
     async fn collect_missing_parent_ids(block: &QantoBlock, dag: &QantoDAG) -> Vec<String> {
         let mut missing_parents = Vec::new();
         for parent_id in &block.parents {
@@ -1977,9 +2014,11 @@ impl Node {
                         .or_default()
                         .push(id.clone());
                 } else if !local_blocks.contains_key(parent_id) {
-                    // If a parent is missing from both the batch and the local DAG, the sort is impossible.
+                    // If a parent is missing from both the batch and the local DAG, the sort is
+                    // impossible.
                     warn!(
-                        "Sync Error: Block {} has a missing parent {} that is not in the local DAG or the sync batch.",
+                        "Sync Error: Block {} has a missing parent {} that is not in the local \
+                         DAG or the sync batch.",
                         id, parent_id
                     );
                     return Err(NodeError::SyncError(format!(
@@ -2423,7 +2462,8 @@ async fn submit_transaction(
 /// wallet to a recipient address. This is the primary user-facing "send QAN"
 /// path: it selects a UTXO owned by the node wallet, spends it into a recipient
 /// output plus a change output, signs with the wallet's post-quantum key, and
-/// broadcasts it through the same pipeline as externally-submitted transactions.
+/// broadcasts it through the same pipeline as externally-submitted
+/// transactions.
 #[derive(serde::Deserialize)]
 struct TransferRequest {
     to: String,
@@ -2819,7 +2859,7 @@ async fn handle_blocks(
             )
         })
         .collect();
-    id_ts.sort_by_key(|&(_, ts, _, _)| std::cmp::Reverse(ts));
+    id_ts.sort_by_key(|&(_, ts, ..)| std::cmp::Reverse(ts));
 
     if let Some(ref search) = params.search {
         let s = search.to_lowercase();
@@ -2832,7 +2872,8 @@ async fn handle_blocks(
 
     let total = id_ts.len();
 
-    // Backward compatible: no params → plain array of block IDs (explorer.html expects this)
+    // Backward compatible: no params → plain array of block IDs (explorer.html
+    // expects this)
     if !has_params {
         let ids: Vec<String> = id_ts.into_iter().map(|e| e.0).collect();
         return Ok(Json(serde_json::json!(ids)));
@@ -3224,7 +3265,8 @@ async fn handle_validators(
     })))
 }
 
-/// Dynamic staking statistics computed from live validator state and epoch rules.
+/// Dynamic staking statistics computed from live validator state and epoch
+/// rules.
 async fn handle_staking_stats(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
@@ -3327,7 +3369,8 @@ async fn handle_governance_proposals(
     })))
 }
 
-/// Live network health and telemetry statistics from the metrics system and DAG state.
+/// Live network health and telemetry statistics from the metrics system and DAG
+/// state.
 async fn handle_network_stats(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
@@ -4668,7 +4711,8 @@ pub struct GeoFencing {
 impl GeoFencing {
     pub fn new() -> Self {
         Self {
-            saga_one_center: (40_712_800_000, -74_006_000_000), // Manhattan / SAGA-ONE (40.7128, -74.0060)
+            saga_one_center: (40_712_800_000, -74_006_000_000), /* Manhattan / SAGA-ONE (40.7128,
+                                                                 * -74.0060) */
             enclosure_radius_meters: 5000 * crate::QANTO_SCALE,
         }
     }
@@ -4681,7 +4725,8 @@ impl Default for GeoFencing {
 }
 
 impl GeoFencing {
-    /// Verifies if a node's physical coordinates fall within a Sovereign Urban Zone.
+    /// Verifies if a node's physical coordinates fall within a Sovereign Urban
+    /// Zone.
     pub fn is_within_sovereign_zone(&self, lat: i128, lng: i128) -> bool {
         let (c_lat, c_lng) = self.saga_one_center;
         let d_lat = (lat - c_lat).abs();

@@ -1,12 +1,14 @@
-use std::sync::Arc;
-use std::thread;
+use std::{sync::Arc, thread};
 
-use crate::increment_metric;
-use crate::qanto_storage::{QantoStorage, QantoStorageError, WriteBatch};
-use crate::set_metric;
 use crossbeam::channel::{bounded, Receiver, Sender, TryRecvError};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
+
+use crate::{
+    increment_metric,
+    qanto_storage::{QantoStorage, QantoStorageError, WriteBatch},
+    set_metric,
+};
 
 /// Genesis keys and helpers
 pub const GENESIS_BLOCK_ID_KEY: &[u8] = b"genesis_block_id";
@@ -116,7 +118,8 @@ pub struct PersistenceWriter {
 }
 
 impl PersistenceWriter {
-    /// Create a new persistence writer with a bounded queue and spawn a background thread.
+    /// Create a new persistence writer with a bounded queue and spawn a
+    /// background thread.
     pub fn new(db: Arc<QantoStorage>, capacity: usize) -> Self {
         let (tx, rx): (Sender<PersistenceJob>, Receiver<PersistenceJob>) = bounded(capacity);
 
@@ -127,7 +130,8 @@ impl PersistenceWriter {
             .spawn(move || {
                 info!("Persistence writer thread started");
 
-                // Batching heuristics: avoid bundling very large values to reduce memory pressure.
+                // Batching heuristics: avoid bundling very large values to reduce memory
+                // pressure.
                 const BATCH_MAX_JOBS: usize = 64; // conservative to limit WAL transaction size
                 const BATCH_MAX_BYTES: usize = 8 * 1024 * 1024; // 8 MB cap for batch payloads
                 const LARGE_VALUE_THRESHOLD: usize = 1024 * 1024; // 1 MB considered large
@@ -143,7 +147,8 @@ impl PersistenceWriter {
                         }
                     };
 
-                    // Handle shutdown request: drain any remaining jobs, flush, acknowledge, and exit
+                    // Handle shutdown request: drain any remaining jobs, flush, acknowledge, and
+                    // exit
                     if let PersistenceJob::Shutdown(ack_tx) = first_job {
                         // Drain any remaining jobs and process them in constrained batches
                         let mut batch = WriteBatch::new();
@@ -168,7 +173,8 @@ impl PersistenceWriter {
                                             ops += 1;
                                         }
                                         PersistenceJob::Shutdown(_) => {
-                                            // Ignore nested shutdowns; we'll exit after flushing
+                                            // Ignore nested shutdowns; we'll
+                                            // exit after flushing
                                         }
                                     }
                                     // If batch is getting large, write it and start a new one
@@ -257,7 +263,9 @@ impl PersistenceWriter {
                                         let _ = db_clone.sync();
                                     }
                                     let _ = ack_tx.send(());
-                                    info!("Persistence writer thread shutting down during batch fill");
+                                    info!(
+                                        "Persistence writer thread shutting down during batch fill"
+                                    );
                                     break 'worker;
                                 }
 
@@ -269,7 +277,9 @@ impl PersistenceWriter {
                                 };
 
                                 // Respect batch limits
-                                if ops + 1 > BATCH_MAX_JOBS || batch_bytes + job_bytes > BATCH_MAX_BYTES {
+                                if ops + 1 > BATCH_MAX_JOBS
+                                    || batch_bytes + job_bytes > BATCH_MAX_BYTES
+                                {
                                     // Defer this job and process after current batch
                                     overflow_job = Some(job);
                                     break;
@@ -295,7 +305,10 @@ impl PersistenceWriter {
                                 break;
                             }
                             Err(TryRecvError::Disconnected) => {
-                                warn!("Persistence writer receiver disconnected; flushing batch and exiting");
+                                warn!(
+                                    "Persistence writer receiver disconnected; flushing batch and \
+                                     exiting"
+                                );
                                 break;
                             }
                         }
@@ -332,7 +345,10 @@ impl PersistenceWriter {
                         // Write the batch atomically
                         let ops_count = batch.len();
                         match db_clone.write_batch(batch) {
-                            Ok(()) => debug!("Persistence batch write succeeded: {} ops, ~{} bytes", ops_count, batch_bytes),
+                            Ok(()) => debug!(
+                                "Persistence batch write succeeded: {} ops, ~{} bytes",
+                                ops_count, batch_bytes
+                            ),
                             Err(e) => error!("Persistence batch write failed: {}", e),
                         }
                         increment_metric!(persistence_batches);
@@ -359,7 +375,10 @@ impl PersistenceWriter {
                             }
                             PersistenceJob::Shutdown(ack_tx) => {
                                 let _ = ack_tx.send(());
-                                info!("Persistence writer thread shutting down while processing overflow job");
+                                info!(
+                                    "Persistence writer thread shutting down while processing \
+                                     overflow job"
+                                );
                                 break 'worker;
                             }
                         }

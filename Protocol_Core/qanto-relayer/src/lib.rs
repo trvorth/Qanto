@@ -1,6 +1,9 @@
 //! QANTO Cross-Chain Relayer Daemon
 //!
-//! Polls an EVM JSON-RPC endpoint for bridge lock events and forwards validated claim payloads.
+//! Polls an EVM JSON-RPC endpoint for bridge lock events and forwards validated
+//! claim payloads.
+#![allow(clippy::incompatible_msrv)]
+
 
 #![allow(
     clippy::multiple_crate_versions,

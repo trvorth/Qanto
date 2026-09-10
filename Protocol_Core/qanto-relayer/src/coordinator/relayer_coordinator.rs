@@ -1,9 +1,12 @@
 //! Coordinator orchestrates the delivery flow.
 
-use crate::adapters::qanto_claim_factory::K256Signer;
-use crate::error::{DeliveryOutcome, RelayerResult};
-use crate::ports::{
-    AssetLockedEvent, ClaimDispatcher, ClaimFactory, DeliveryStateRepository, SourceChainGateway,
+use crate::{
+    adapters::qanto_claim_factory::K256Signer,
+    error::{DeliveryOutcome, RelayerResult},
+    ports::{
+        AssetLockedEvent, ClaimDispatcher, ClaimFactory, DeliveryStateRepository,
+        SourceChainGateway,
+    },
 };
 
 /// Coordinator handles the full delivery pipeline for a single event.

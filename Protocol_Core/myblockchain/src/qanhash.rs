@@ -14,10 +14,6 @@
 //! - **CPU & GPU Hashing**: Provides a reference CPU implementation and a
 //!   high-performance GPU implementation (when the `gpu` feature is enabled).
 
-use crate::qanto_standalone::{
-    hash::{qanto_hash, QantoHash},
-    parallel::ThreadPool,
-};
 #[cfg(feature = "zk")]
 use ark_bls12_381::Fr;
 #[cfg(feature = "zk")]
@@ -29,31 +25,38 @@ use ark_r1cs_std::prelude::*;
 #[cfg(feature = "zk")]
 use ark_relations::r1cs::{ConstraintSystemRef, SynthesisError};
 
+use crate::qanto_standalone::{
+    hash::{qanto_hash, QantoHash},
+    parallel::ThreadPool,
+};
+
 // Type aliases to reduce complexity
 type HashResult = Result<Option<(u64, [u8; 32])>, Box<dyn std::error::Error>>;
+use std::{
+    convert::TryInto,
+    fs::{File, OpenOptions},
+    num::NonZeroUsize,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc, RwLock,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use ahash::AHashMap as HashMap;
 use lazy_static::lazy_static;
 use log::{info, warn};
+use lru::LruCache;
+// CRITICAL MEMORY OPTIMIZATION: Import mmap DAG storage
+use memmap2::{MmapMut, MmapOptions};
+use once_cell::sync::Lazy;
 use primitive_types::U256;
 use rayon::prelude::*;
-use std::convert::TryInto;
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc, Arc, RwLock,
-};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex as AsyncMutex;
 
 // Additional imports for optimized DAG caching
 use crate::QanhashError;
-use ahash::AHashMap as HashMap;
-use lru::LruCache;
-use once_cell::sync::Lazy;
-use std::num::NonZeroUsize;
-use tokio::sync::Mutex as AsyncMutex;
-
-// CRITICAL MEMORY OPTIMIZATION: Import mmap DAG storage
-use memmap2::{MmapMut, MmapOptions};
-use std::fs::{File, OpenOptions};
-use std::path::Path;
 
 // Custom Qanto hasher implementation
 
@@ -242,11 +245,13 @@ pub use gpu_impl::{hash_batch, GpuContext, GPU_CONTEXT};
 // Metal GPU support for macOS
 #[cfg(target_os = "macos")]
 pub mod metal_gpu {
-    use super::*;
-    use crate::qanto_standalone::hash::QantoHash;
+    use std::sync::Mutex;
+
     use lazy_static::lazy_static;
     use log::warn;
-    use std::sync::Mutex;
+
+    use super::*;
+    use crate::qanto_standalone::hash::QantoHash;
 
     pub struct MetalGpuContext {
         // Reference for Metal implementation
@@ -297,11 +302,13 @@ pub mod metal_gpu {
 // CUDA GPU support
 #[cfg(feature = "cuda")]
 pub mod cuda_gpu {
-    use super::*;
-    use crate::qanto_standalone::hash::QantoHash;
+    use std::sync::Mutex;
+
     use lazy_static::lazy_static;
     use log::warn;
-    use std::sync::Mutex;
+
+    use super::*;
+    use crate::qanto_standalone::hash::QantoHash;
 
     pub struct CudaGpuContext {
         // Reference for CUDA implementation
@@ -346,7 +353,8 @@ pub mod cuda_gpu {
 
 #[cfg(feature = "gpu")]
 mod gpu_impl {
-    use super::*;
+    use std::{ffi::c_void, sync::Mutex};
+
     use bytemuck;
     use opencl3::{
         command_queue::CommandQueue,
@@ -357,8 +365,8 @@ mod gpu_impl {
         program::Program,
         types::{cl_bool, cl_ulong},
     };
-    use std::ffi::c_void;
-    use std::sync::Mutex;
+
+    use super::*;
 
     /// A struct to hold the OpenCL context, program, and queue.
     pub struct GpuContext {
@@ -793,7 +801,8 @@ impl MmapDagStorage {
             .fetch_add(data_size * 10, Ordering::Relaxed); // Estimate 10x memory savings
 
         info!(
-            "[MEMORY OPTIMIZATION] Stored DAG for epoch {epoch} ({data_size} bytes) at offset {current_offset}"
+            "[MEMORY OPTIMIZATION] Stored DAG for epoch {epoch} ({data_size} bytes) at offset \
+             {current_offset}"
         );
 
         Ok(())
@@ -908,8 +917,9 @@ impl QDag {
 /// CRITICAL FIX: Get or generate Q-DAG with persistent caching
 /// This eliminates the "Creating new Q-DAG for every block" bottleneck
 /// Target: >99.9% cache hit rate
-/// CRITICAL MEMORY OPTIMIZATION: Enhanced get_or_generate_qdag with mmap integration
-/// Reduces memory usage from 5.26TB to <500GB by using memory-mapped storage
+/// CRITICAL MEMORY OPTIMIZATION: Enhanced get_or_generate_qdag with mmap
+/// integration Reduces memory usage from 5.26TB to <500GB by using
+/// memory-mapped storage
 pub async fn get_or_generate_qdag(epoch: u64) -> Result<Arc<QDag>, QanhashError> {
     // First check mmap storage for persistent DAG data (95% memory reduction)
     {
@@ -936,8 +946,12 @@ pub async fn get_or_generate_qdag(epoch: u64) -> Result<Arc<QDag>, QanhashError>
                     stats.cache_hits += 1;
                 }
 
-                info!("[MEMORY OPTIMIZATION] Retrieved DAG for epoch {} from mmap storage ({}MB saved)", 
-                      epoch, dag_data.len() / (1024 * 1024));
+                info!(
+                    "[MEMORY OPTIMIZATION] Retrieved DAG for epoch {} from mmap storage ({}MB \
+                     saved)",
+                    epoch,
+                    dag_data.len() / (1024 * 1024)
+                );
                 return Ok(qdag);
             }
         }
@@ -1047,7 +1061,8 @@ async fn pre_generate_future_epochs(current_epoch: u64) {
         }
     }
 
-    // Process queue (limit to 3 concurrent generations to avoid resource exhaustion)
+    // Process queue (limit to 3 concurrent generations to avoid resource
+    // exhaustion)
     let mut concurrent_generations = 0;
     loop {
         if concurrent_generations >= 3 {
@@ -1140,7 +1155,8 @@ fn compute_epoch_seed(epoch: u64) -> [u8; 32] {
     seed.copy_from_slice(hasher.finalize().as_bytes());
     seed
 }
-/// Supports high-throughput systems with predictive adjustments and anti-oscillation
+/// Supports high-throughput systems with predictive adjustments and
+/// anti-oscillation
 pub fn calculate_next_difficulty(last_difficulty: Difficulty, timestamps: &[i64]) -> Difficulty {
     calculate_next_difficulty_advanced(last_difficulty, timestamps, None)
 }
@@ -1179,7 +1195,8 @@ pub fn calculate_next_difficulty_advanced(
         1.0
     };
 
-    // Weighted combination of adjustments (prioritize recent data for high-throughput)
+    // Weighted combination of adjustments (prioritize recent data for
+    // high-throughput)
     let combined_adjustment = short_adjustment * 0.6 +     // 60% weight on recent performance
         medium_adjustment * 0.3 +    // 30% weight on medium-term stability  
         long_adjustment * 0.1; // 10% weight on long-term trends
@@ -1209,7 +1226,9 @@ pub fn calculate_next_difficulty_advanced(
         .min(u64::MAX as f64) as Difficulty;
 
     info!(
-        "[Qanhash] Advanced difficulty adjustment: {last_difficulty} -> {next_difficulty} (factor: {bounded_adjustment:.4}, short: {short_adjustment:.4}, medium: {medium_adjustment:.4}, long: {long_adjustment:.4})"
+        "[Qanhash] Advanced difficulty adjustment: {last_difficulty} -> {next_difficulty} \
+         (factor: {bounded_adjustment:.4}, short: {short_adjustment:.4}, medium: \
+         {medium_adjustment:.4}, long: {long_adjustment:.4})"
     );
 
     next_difficulty
@@ -1303,7 +1322,10 @@ fn apply_oscillation_damping(
         let damping_factor = 1.0 - (oscillation_score * OSCILLATION_DAMPING).min(0.5);
         let damped_adjustment = (proposed_adjustment - 1.0) * damping_factor + 1.0;
 
-        info!("[Qanhash] Oscillation detected (score: {oscillation_score:.4}), applying damping: {proposed_adjustment:.4} -> {damped_adjustment:.4}");
+        info!(
+            "[Qanhash] Oscillation detected (score: {oscillation_score:.4}), applying damping: \
+             {proposed_adjustment:.4} -> {damped_adjustment:.4}"
+        );
 
         damped_adjustment
     } else {
@@ -1404,7 +1426,8 @@ pub fn hash(header_hash: &QantoHash, nonce: u64, block_index: u64) -> [u8; 32] {
     let dag = get_qdag(block_index);
     let dag_len_mask = dag.len() - 1;
     let mut mix = [0u64; MIX_BYTES / 8];
-    // FIX: Replaced needless range loop with a more idiomatic iterator-based approach.
+    // FIX: Replaced needless range loop with a more idiomatic iterator-based
+    // approach.
     for (i, chunk) in header_hash.as_bytes().chunks(8).take(4).enumerate() {
         mix[i] = u64::from_le_bytes(chunk.try_into().expect("Header hash chunk must be 8 bytes"));
     }
@@ -2002,7 +2025,8 @@ pub fn mine_parallel(
     let chunk_size = max_nonces / threads as u64;
 
     info!(
-        "[Qanhash-CPU] Starting parallel mining with {threads} threads, {chunk_size} nonces per thread"
+        "[Qanhash-CPU] Starting parallel mining with {threads} threads, {chunk_size} nonces per \
+         thread"
     );
 
     let result = (0..threads)
@@ -2528,7 +2552,8 @@ static OPTIMIZED_QDAG_CACHE: Lazy<AsyncMutex<OptimizedQDagCache>> =
 static PRE_GENERATION_HANDLE: Lazy<AsyncMutex<Option<tokio::task::JoinHandle<()>>>> =
     Lazy::new(|| AsyncMutex::new(None));
 
-/// Optimized get_qdag with LRU caching, epoch-based indexing, and pre-generation
+/// Optimized get_qdag with LRU caching, epoch-based indexing, and
+/// pre-generation
 pub async fn get_qdag_optimized(block_index: u64) -> Arc<Vec<[u8; MIX_BYTES]>> {
     let epoch = block_index / EPOCH_LENGTH;
 
@@ -2575,7 +2600,8 @@ pub async fn get_qdag_optimized(block_index: u64) -> Arc<Vec<[u8; MIX_BYTES]>> {
     new_dag
 }
 
-/// Fallback to synchronous version for compatibility (renamed to avoid conflict)
+/// Fallback to synchronous version for compatibility (renamed to avoid
+/// conflict)
 pub fn get_qdag_sync(block_index: u64) -> Arc<Vec<[u8; MIX_BYTES]>> {
     // Consensus containment: mining and validation must populate QDAG_CACHE
     // through exactly the same seed derivation and generator. The previous

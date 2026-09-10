@@ -113,7 +113,8 @@ impl DeliveryOutcome {
     }
 }
 
-/// Classify an error message from Qanto RPC to determine if it's a duplicate/rejected claim.
+/// Classify an error message from Qanto RPC to determine if it's a
+/// duplicate/rejected claim.
 pub fn classify_qanto_error(message: &str) -> DeliveryOutcome {
     let lowered = message.to_ascii_lowercase();
 

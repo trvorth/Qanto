@@ -8,8 +8,10 @@ use qanto_zk_sdk::{
 };
 use sha3::{Digest, Keccak256};
 
-use crate::error::{RelayerError, RelayerResult};
-use crate::ports::{AssetLockedEvent, BridgeClaimRequest, ClaimFactory, RelayerSigner};
+use crate::{
+    error::{RelayerError, RelayerResult},
+    ports::{AssetLockedEvent, BridgeClaimRequest, ClaimFactory, RelayerSigner},
+};
 
 /// Adapter that builds signed BridgeClaimRequest from validated events.
 pub struct QantoClaimFactory;

@@ -1,10 +1,11 @@
 //! QANTO Zero-Knowledge Software Development Kit (ZK-SDK)
 //! High-throughput SNARK/STARK verification for the 10M TPS Layer-0.
+#![allow(clippy::incompatible_msrv)]
+
 
 use ed25519_dalek::SigningKey;
 use num_bigint::BigUint;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 use thiserror::Error;
@@ -312,8 +313,9 @@ impl ParsedRpcBalance {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use num_bigint::BigUint;
+
+    use super::*;
 
     #[test]
     fn bridge_verifier_fails_closed_without_real_pairing_verification() {

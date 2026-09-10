@@ -18,16 +18,8 @@ disallowed-methods = [
     { path = "std::process::exit", reason = "use panic handler or graceful shutdown" },
 ]
 
-# Allowed dependencies (no version restrictions in naming)
-allowed-crates = [
-    "serde",
-    "tokio",
-    "tracing",
-    "tracing-subscriber",
-]
-
 # Missing docs behavior
-missing-docs-in-cargo-items = "warn"
+missing-docs-in-crate-items = true
 
 # Maximum lines for a single function
 too-many-lines-threshold = 150

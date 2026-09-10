@@ -1,9 +1,16 @@
 //! # Qanto Blockchain Benchmark Suite
 //!
 //! This file contains the Criterion benchmarks for the core components of the
-//! `my-blockchain` library, allowing for performance analysis and regression testing.
+//! `my-blockchain` library, allowing for performance analysis and regression
+//! testing.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
+use ed25519_dalek::{Signer, SigningKey};
 use futures::future::join_all;
 use my_blockchain::{
     execution_shard::ExecutionShard,
@@ -11,13 +18,8 @@ use my_blockchain::{
     qanto_standalone::hash::{qanto_hash, QantoHash},
     ExecutionLayer, Transaction,
 };
-use rand::rngs::OsRng;
-use rand::Rng;
+use rand::{rngs::OsRng, Rng};
 use rayon::prelude::*;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use ed25519_dalek::{Signer, SigningKey};
 
 /// Benchmarks the core Qanhash hashing operations.
 fn qanhash_op_benchmark(c: &mut Criterion) {
@@ -138,7 +140,8 @@ fn execution_layer_benchmark(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmarks the raw parallel processing power of the sharded execution model to test peak TPS.
+/// Benchmarks the raw parallel processing power of the sharded execution model
+/// to test peak TPS.
 fn hyperscale_tps_benchmark(c: &mut Criterion) {
     let mut csprng = OsRng;
 
@@ -202,6 +205,8 @@ fn hyperscale_tps_benchmark(c: &mut Criterion) {
 /// Benchmarks the GPU hash rate (only if 'gpu' feature is enabled).
 #[cfg(feature = "gpu")]
 fn gpu_hashrate_benchmark(c: &mut Criterion) {
+    use std::ffi::c_void;
+
     use bytemuck;
     use my_blockchain::qanhash::GPU_CONTEXT;
     use opencl3::{
@@ -209,7 +214,6 @@ fn gpu_hashrate_benchmark(c: &mut Criterion) {
         memory::{Buffer, CL_MEM_COPY_HOST_PTR, CL_MEM_READ_ONLY, CL_MEM_READ_WRITE},
         types::cl_ulong,
     };
-    use std::ffi::c_void;
 
     println!("Initializing GPU context for benchmark...");
     let gpu = GPU_CONTEXT.lock().unwrap();
@@ -230,11 +234,13 @@ fn gpu_hashrate_benchmark(c: &mut Criterion) {
     // SAFETY: OpenCL buffer creation is safe because:
     // 1. GPU context is valid and properly initialized
     // 2. Buffer sizes are calculated correctly and match data lengths
-    // 3. Source pointers (header_hash, dag, target) are valid and live for buffer creation
+    // 3. Source pointers (header_hash, dag, target) are valid and live for buffer
+    //    creation
     // 4. CL_MEM_COPY_HOST_PTR ensures data is copied, not referenced
     // 5. Error handling with unwrap() is acceptable in benchmark context
     unsafe {
-        // Create buffers and copy data in one step using CL_MEM_COPY_HOST_PTR for setup.
+        // Create buffers and copy data in one step using CL_MEM_COPY_HOST_PTR for
+        // setup.
         let header_buffer = Buffer::<u8>::create(
             &gpu.context,
             CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
@@ -243,7 +249,8 @@ fn gpu_hashrate_benchmark(c: &mut Criterion) {
         )
         .unwrap();
 
-        // FIX: Explicitly specify the types for bytemuck::cast_slice to resolve the compiler error.
+        // FIX: Explicitly specify the types for bytemuck::cast_slice to resolve the
+        // compiler error.
         let dag_as_bytes: &[[u8; qanhash::MIX_BYTES]] = dag.as_slice();
         let dag_buffer = Buffer::<u8>::create(
             &gpu.context,

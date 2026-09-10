@@ -9,10 +9,7 @@
 //! - Security alerts
 //! - Economic indicators
 
-use crate::analytics_dashboard::{Alert, AnalyticsDashboard};
-use crate::qantodag::{QantoBlock, QantoDAG};
-use crate::saga::{AnalyticsDashboardData, PalletSaga};
-use crate::transaction::Transaction;
+use std::sync::Arc;
 
 use ahash::AHashMap as HashMap;
 use anyhow::Result;
@@ -24,11 +21,19 @@ use axum::{
 };
 use futures_util::{sink::SinkExt, stream::StreamExt};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::sync::{broadcast, RwLock};
-use tokio::time::{interval, Duration};
+use tokio::{
+    sync::{broadcast, RwLock},
+    time::{interval, Duration},
+};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
+
+use crate::{
+    analytics_dashboard::{Alert, AnalyticsDashboard},
+    qantodag::{QantoBlock, QantoDAG},
+    saga::{AnalyticsDashboardData, PalletSaga},
+    transaction::Transaction,
+};
 
 /// Maximum WebSocket message size (64KB)
 const MAX_WS_MESSAGE_SIZE: usize = 64 * 1024;
@@ -805,8 +810,9 @@ pub async fn start_websocket_server(port: u16, state: WebSocketServerState) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analytics_dashboard::DashboardConfig;
-    use crate::performance_optimizations::QantoDAGOptimizations;
+    use crate::{
+        analytics_dashboard::DashboardConfig, performance_optimizations::QantoDAGOptimizations,
+    };
 
     #[tokio::test]
     async fn websocket_state_initializes_with_dummy_dag() {

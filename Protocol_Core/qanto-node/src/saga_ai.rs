@@ -1,8 +1,10 @@
 //! SAGA AI: Synaptic Autonomous Governance Algorithm
-//! Applies conservative testnet guardrails so governance heuristics do not overclock the network.
+//! Applies conservative testnet guardrails so governance heuristics do not
+//! overclock the network.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::telemetry::get_live_metrics;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const TESTNET_BASE_BATCH_THRESHOLD: u64 = 50_000;
 const TESTNET_MIN_BATCH_THRESHOLD: u64 = 10_000;
@@ -24,7 +26,8 @@ pub struct SagaDecision {
     pub action_taken: String,
 }
 
-/// The SAGA Engine evaluates current telemetry and dynamically scales consensus.
+/// The SAGA Engine evaluates current telemetry and dynamically scales
+/// consensus.
 pub fn evaluate_network_state() -> SagaDecision {
     let metrics = get_live_metrics();
 
@@ -46,7 +49,8 @@ pub fn evaluate_network_state() -> SagaDecision {
             new_batch_size.clamp(TESTNET_MIN_BATCH_THRESHOLD, TESTNET_MAX_BATCH_THRESHOLD);
         target_bps = TESTNET_MIN_BPS;
         action = String::from(
-            "SAGA OVERRIDE: Testnet pressure detected. Reducing batch size and BPS to protect node stability.",
+            "SAGA OVERRIDE: Testnet pressure detected. Reducing batch size and BPS to protect \
+             node stability.",
         );
         confidence = 0.97;
     } else if metrics.cpu_usage <= 45.0
@@ -58,7 +62,8 @@ pub fn evaluate_network_state() -> SagaDecision {
             new_batch_size.clamp(TESTNET_MIN_BATCH_THRESHOLD, TESTNET_MAX_BATCH_THRESHOLD);
         target_bps = (target_bps + 1).clamp(TESTNET_MIN_BPS, TESTNET_MAX_BPS);
         action = String::from(
-            "SAGA OVERRIDE: Sustained testnet demand detected. Applying a bounded throughput increase.",
+            "SAGA OVERRIDE: Sustained testnet demand detected. Applying a bounded throughput \
+             increase.",
         );
         confidence = 0.95;
     } else {

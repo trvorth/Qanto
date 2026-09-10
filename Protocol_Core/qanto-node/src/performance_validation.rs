@@ -3,25 +3,32 @@
 //! v0.1.0 - Initial Version
 //!
 //! This module provides comprehensive benchmarking and validation of Qanto's
-//! performance targets: 32 BPS (Blocks Per Second) and 10M+ TPS (Transactions Per Second)
+//! performance targets: 32 BPS (Blocks Per Second) and 10M+ TPS (Transactions
+//! Per Second)
 
-use crate::qanto_storage::{QantoStorage, StorageConfig};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use ahash::AHashMap as HashMap;
 use tokio::sync::RwLock as AsyncRwLock;
 use tracing::info;
 
-use crate::performance_optimizations::OptimizedTransactionProcessor;
-
-use crate::post_quantum_crypto::QantoPQPrivateKey;
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDagConfig};
-use crate::saga::PalletSaga;
-use crate::transaction::Transaction;
-use crate::types::HomomorphicEncrypted;
-use crate::wallet::Wallet;
-use ahash::AHashMap as HashMap;
+use crate::{
+    performance_optimizations::OptimizedTransactionProcessor,
+    post_quantum_crypto::QantoPQPrivateKey,
+    qanto_storage::{QantoStorage, StorageConfig},
+    qantodag::{QantoBlock, QantoDAG, QantoDagConfig},
+    saga::PalletSaga,
+    transaction::Transaction,
+    types::HomomorphicEncrypted,
+    wallet::Wallet,
+};
 
 /// Performance validation results
 #[derive(Debug, Clone)]
@@ -131,7 +138,8 @@ impl PerformanceValidator {
             // Yield to improve scheduler fairness and avoid tight loops
             tokio::task::yield_now().await;
 
-            // Log progress every 10 million transactions - using modulo for unsigned int checks
+            // Log progress every 10 million transactions - using modulo for unsigned int
+            // checks
             if total_transactions > 0 && total_transactions.is_multiple_of(10_000_000) {
                 let current_tps = total_transactions as f64 / start_time.elapsed().as_secs_f64();
                 info!(
@@ -323,7 +331,8 @@ impl PerformanceValidator {
         {
             let mut transactions: Vec<Transaction> = Vec::with_capacity(count);
 
-            // Pre-compute all reusable values once - use static strings to avoid allocations
+            // Pre-compute all reusable values once - use static strings to avoid
+            // allocations
             let sender = "sender".to_string();
             let receiver = "receiver".to_string();
             let signature = crate::types::QuantumResistantSignature {

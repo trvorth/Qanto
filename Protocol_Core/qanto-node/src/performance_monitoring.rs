@@ -1,20 +1,29 @@
 //! Performance Monitoring and Adaptive Tuning for Qanto Blockchain
 //!
-//! This module provides comprehensive performance monitoring, memory optimization,
-//! and adaptive tuning capabilities for the Qanto blockchain system.
+//! This module provides comprehensive performance monitoring, memory
+//! optimization, and adaptive tuning capabilities for the Qanto blockchain
+//! system.
 
-#[allow(unused_imports)]
-use crate::qantodag::QantoDAGError;
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
 use ahash::AHashMap as HashMap;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{RwLock, Semaphore};
-use tokio::time::interval;
+use tokio::{
+    sync::{RwLock, Semaphore},
+    time::interval,
+};
 use tracing::{debug, error, info, warn};
+
+#[allow(unused_imports)]
+use crate::qantodag::QantoDAGError;
 
 /// Performance monitoring errors
 #[derive(Debug, thiserror::Error)]

@@ -14,22 +14,22 @@
 //! - Canonical record serialization/deserialization
 //! - Address generation from public keys
 
-use criterion::{
-    criterion_group, criterion_main, BatchSize, Criterion, Throughput,
-};
-use std::hint::black_box;
-use std::time::Duration;
+use std::{hint::black_box, time::Duration};
 
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 // Re-export the types we need from the qanto library crate
 use qanto::post_quantum_crypto::{generate_pq_keypair, pq_verify};
-use qanto::signature_verification::verify_signatures_batch;
-use qanto::transaction::Transaction;
-use qanto_core::qanto_native_crypto::{QantoPQPublicKey, QantoPQSignature};
-use qanto_core::protocol_identity::account_address_v2;
-use qanto_consensus_primitives::hash::{hash_v2, DomainV2, HashV2};
-use qanto_consensus_primitives::merkle::{merkle_root, merkle_root_and_proof, verify_merkle_proof};
-use qanto_consensus_primitives::record::{CanonicalRecord, WireType};
-use qanto_consensus_primitives::state::StateTrie;
+use qanto::{signature_verification::verify_signatures_batch, transaction::Transaction};
+use qanto_consensus_primitives::{
+    hash::{hash_v2, DomainV2, HashV2},
+    merkle::{merkle_root, merkle_root_and_proof, verify_merkle_proof},
+    record::CanonicalRecord,
+    state::StateTrie,
+};
+use qanto_core::{
+    protocol_identity::account_address_v2,
+    qanto_native_crypto::{QantoPQPublicKey, QantoPQSignature},
+};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 1. Transaction Validation Benchmarks
@@ -37,10 +37,8 @@ use qanto_consensus_primitives::state::StateTrie;
 
 /// Generate a signed transaction for benchmarking.
 fn generate_signed_tx(seed_byte: u8) -> Transaction {
-    let (_pk, sk) = generate_pq_keypair(Some([seed_byte; 32]))
-        .expect("keypair generation failed");
-    Transaction::new_dummy_signed(&sk, &sk.public_key())
-        .expect("signed tx creation failed")
+    let (_pk, sk) = generate_pq_keypair(Some([seed_byte; 32])).expect("keypair generation failed");
+    Transaction::new_dummy_signed(&sk, &sk.public_key()).expect("signed tx creation failed")
 }
 
 /// Benchmark: Single transaction validation via batch path.
@@ -369,7 +367,7 @@ fn bench_merkle_proof_gen(c: &mut Criterion) {
 
     for &size in &[10, 100, 1000, 5000] {
         let leaves: Vec<HashV2> = (0..size).map(gen_leaf).collect();
-        let target_index: usize = size / 2;
+        let target_index: usize = (size as usize) / 2;
         group.throughput(Throughput::Elements(1));
 
         group.bench_function(format!("proof_gen_{size}"), |b| {
@@ -394,7 +392,7 @@ fn bench_merkle_proof_verify(c: &mut Criterion) {
 
     for &size in &[10, 100, 1000, 5000] {
         let leaves: Vec<HashV2> = (0..size).map(gen_leaf).collect();
-        let target_index: usize = size / 2;
+        let target_index: usize = (size as usize) / 2;
         let (root, proof) =
             merkle_root_and_proof(&leaves, target_index).expect("proof generation failed");
         let leaf = leaves[target_index];
@@ -973,8 +971,8 @@ fn bench_address_generation(c: &mut Criterion) {
         b.iter(|| {
             let mut addresses = Vec::with_capacity(10);
             for chain_id in 1..=10u32 {
-                let address = account_address_v2(chain_id, &public_key)
-                    .expect("address derivation failed");
+                let address =
+                    account_address_v2(chain_id, &public_key).expect("address derivation failed");
                 addresses.push(address);
             }
             black_box(addresses);
@@ -992,8 +990,7 @@ fn bench_address_validation(c: &mut Criterion) {
 
     // Pre-generate a valid address
     let public_key = [0x9u8; 1952];
-    let valid_address = account_address_v2(1234, &public_key)
-        .expect("address derivation failed");
+    let valid_address = account_address_v2(1234, &public_key).expect("address derivation failed");
 
     group.bench_function("validate_canonical_address", |b| {
         b.iter(|| {

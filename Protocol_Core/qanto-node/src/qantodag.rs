@@ -4,45 +4,15 @@
 //! disabled until the versioned emission schedule and allocation manifest are
 //! committed by a new genesis; local SAGA telemetry cannot change issuance.
 
-use crate::config::LoggingConfig;
-use crate::difficulty_retarget::{get_required_difficulty, DifficultyState, GENESIS_DIFFICULTY};
-use crate::emission::Emission;
-use crate::mempool::Mempool;
-use crate::metrics::QantoMetrics;
-use crate::miner::Miner;
-use crate::miner::U256;
-use crate::mining_metrics::MiningMetrics;
-use crate::performance_monitoring::{PerformanceMonitor, PerformanceMonitoringConfig};
-use crate::saga::{
-    CarbonOffsetCredential, GovernanceProposal, PalletSaga, ProposalStatus, ProposalType,
+use std::{
+    fmt,
+    num::NonZeroUsize,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, OnceLock, Weak,
+    },
+    time::{Duration, Instant, SystemTime, SystemTimeError, UNIX_EPOCH},
 };
-use crate::timing::BlockTimingCoordinator;
-use crate::types::QuantumResistantSignature;
-use my_blockchain::{qanhash, qanto_hash};
-use qanto_consensus_primitives::{
-    block_id_v2,
-    consensus_parameters::{ConsensusParametersV2, SchemaVersion},
-    hash_v2, CanonicalRecord, DomainV2, WireType,
-};
-use qanto_core::balance_stream::BalanceBroadcaster;
-use qanto_core::mining_celebration::LoggingConfig as CoreLoggingConfig;
-
-// This import is required for the `#[from]` attribute in QantoDAGError.
-// The compiler may incorrectly flag it as unused, but it is necessary.
-use crate::optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator};
-use crate::persistence::{
-    balance_key, decode_balance, encode_balance, genesis_id_key, tip_key, tips_prefix,
-    PersistenceWriter, BALANCES_KEY_PREFIX, EMISSION_STATE_V1_KEY, GENESIS_BLOCK_ID_KEY,
-};
-use crate::post_quantum_crypto::{
-    generate_pq_keypair, pq_sign, pq_verify, PQError, QantoPQPrivateKey, QantoPQPublicKey,
-    QantoPQSignature,
-};
-use crate::qanto_storage::{
-    AccountStateCache, QantoStorage, QantoStorageError, StorageConfig, WriteBatch,
-};
-use crate::transaction::{Output, Transaction, TransactionKind};
-use crate::types::{HomomorphicEncrypted, UTXO};
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use chrono::Utc;
@@ -50,24 +20,58 @@ use crossbeam::channel::{bounded, Receiver, Sender};
 use dashmap::DashMap;
 use hex;
 use lru::LruCache;
+use my_blockchain::{qanhash, qanto_hash};
 use parking_lot::RwLock as ParkingRwLock;
 use prometheus::{register_int_counter, IntCounter};
+use qanto_consensus_primitives::{
+    block_id_v2,
+    consensus_parameters::{ConsensusParametersV2, SchemaVersion},
+    hash_v2, CanonicalRecord, DomainV2, WireType,
+};
+use qanto_core::{
+    balance_stream::BalanceBroadcaster, mining_celebration::LoggingConfig as CoreLoggingConfig,
+};
 use rand::Rng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::fmt;
-use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant, SystemTime, SystemTimeError, UNIX_EPOCH};
-
-use crate::websocket_server::BalanceEvent;
 use thiserror::Error;
-use tokio::sync::{broadcast, RwLock, Semaphore};
-use tokio::task;
+use tokio::{
+    sync::{broadcast, RwLock, Semaphore},
+    task,
+};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
+
+// This import is required for the `#[from]` attribute in QantoDAGError.
+// The compiler may incorrectly flag it as unused, but it is necessary.
+use crate::optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator};
+use crate::{
+    config::LoggingConfig,
+    difficulty_retarget::{get_required_difficulty, DifficultyState, GENESIS_DIFFICULTY},
+    emission::Emission,
+    mempool::Mempool,
+    metrics::QantoMetrics,
+    miner::{Miner, U256},
+    mining_metrics::MiningMetrics,
+    performance_monitoring::{PerformanceMonitor, PerformanceMonitoringConfig},
+    persistence::{
+        balance_key, decode_balance, encode_balance, genesis_id_key, tip_key, tips_prefix,
+        PersistenceWriter, BALANCES_KEY_PREFIX, EMISSION_STATE_V1_KEY, GENESIS_BLOCK_ID_KEY,
+    },
+    post_quantum_crypto::{
+        generate_pq_keypair, pq_sign, pq_verify, PQError, QantoPQPrivateKey, QantoPQPublicKey,
+        QantoPQSignature,
+    },
+    qanto_storage::{
+        AccountStateCache, QantoStorage, QantoStorageError, StorageConfig, WriteBatch,
+    },
+    saga::{CarbonOffsetCredential, GovernanceProposal, PalletSaga, ProposalStatus, ProposalType},
+    timing::BlockTimingCoordinator,
+    transaction::{Output, Transaction, TransactionKind},
+    types::{HomomorphicEncrypted, QuantumResistantSignature, UTXO},
+    websocket_server::BalanceEvent,
+};
 
 // Consensus limits must fit the smallest normal block transport. Qanto's
 // current gossip frame is 2,000,000 bytes, so leave deterministic envelope
@@ -98,7 +102,8 @@ pub const SCHEMA_VERSION_V2_INITIAL: u16 =
 const BLOCK_SIGNING_SCHEMA_V2: u16 = 2;
 const BLOCK_ID_SCHEMA_V2: u16 = 2;
 
-// High-Performance Optimization Constants - Optimized for 32 BPS / 10M+ TPS / <31ms latency
+// High-Performance Optimization Constants - Optimized for 32 BPS / 10M+ TPS /
+// <31ms latency
 const PARALLEL_VALIDATION_BATCH_SIZE: usize = 50000; // Massive increase for 10M+ TPS
 #[cfg(feature = "performance-test")]
 const BLOCK_PROCESSING_WORKERS: usize = 8; // Reduced for test stability
@@ -114,25 +119,26 @@ const VALIDATION_TIMEOUT_MS: u64 = 25; // Halved for <31ms latency target
 const CONCURRENT_BLOCK_LIMIT: usize = 512; // Doubled concurrent processing
 const SIMD_BATCH_SIZE: usize = 32; // 4x increase for SIMD processing
 
-/// Maximum allowable clock drift in seconds between local time and parent block timestamps.
-/// If local clock deviates more than this from the network-observed parent timestamps,
-/// block production is halted to prevent chain splits from desynchronized clocks.
-/// Set to 10s for Cohort A (residential hardware with sleep/wake cycles).
-/// Can be tightened to 5s for Public Testnet with datacenter validators.
+/// Maximum allowable clock drift in seconds between local time and parent block
+/// timestamps. If local clock deviates more than this from the network-observed
+/// parent timestamps, block production is halted to prevent chain splits from
+/// desynchronized clocks. Set to 10s for Cohort A (residential hardware with
+/// sleep/wake cycles). Can be tightened to 5s for Public Testnet with
+/// datacenter validators.
 const MAX_CLOCK_DRIFT_SECS: u64 = 10;
 
 /// CONFIG-003: explicit opt-in parse for the clock-drift bypass.
 ///
-/// The clock-drift guard halts local block production when this node's clock lags
-/// its parents' timestamps by more than [`MAX_CLOCK_DRIFT_SECS`], which prevents a
-/// chain split. It is bypassable for controlled test topologies via
+/// The clock-drift guard halts local block production when this node's clock
+/// lags its parents' timestamps by more than [`MAX_CLOCK_DRIFT_SECS`], which
+/// prevents a chain split. It is bypassable for controlled test topologies via
 /// `QANTO_BYPASS_CLOCK_DRIFT`.
 ///
-/// This previously used `env::var(..).is_err()`, meaning the guard was disabled by
-/// the mere PRESENCE of the variable — so `QANTO_BYPASS_CLOCK_DRIFT=0` and
-/// `=false`, the values an operator would set to KEEP the guard enabled, silently
-/// disabled it instead. Only affirmative values disable it now, and the bypass is
-/// logged once at warning level so it can never be silent.
+/// This previously used `env::var(..).is_err()`, meaning the guard was disabled
+/// by the mere PRESENCE of the variable — so `QANTO_BYPASS_CLOCK_DRIFT=0` and
+/// `=false`, the values an operator would set to KEEP the guard enabled,
+/// silently disabled it instead. Only affirmative values disable it now, and
+/// the bypass is logged once at warning level so it can never be silent.
 fn clock_drift_guard_bypassed() -> bool {
     static WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -146,10 +152,10 @@ fn clock_drift_guard_bypassed() -> bool {
 
     if bypassed && !WARNED.swap(true, Ordering::Relaxed) {
         warn!(
-            "SECURITY: QANTO_BYPASS_CLOCK_DRIFT is set to an affirmative value; the \
-             clock-drift guard is DISABLED. This guard exists to prevent a chain split \
-             when the local clock lags parent block timestamps by more than {}s. Unset \
-             the variable for any non-test deployment.",
+            "SECURITY: QANTO_BYPASS_CLOCK_DRIFT is set to an affirmative value; the clock-drift \
+             guard is DISABLED. This guard exists to prevent a chain split when the local clock \
+             lags parent block timestamps by more than {}s. Unset the variable for any non-test \
+             deployment.",
             MAX_CLOCK_DRIFT_SECS
         );
     }
@@ -182,7 +188,8 @@ lazy_static::lazy_static! {
         .unwrap_or_else(|_| prometheus::IntCounter::new("anomalies_detected_total_fallback", "Total anomalies detected fallback").unwrap());
 }
 
-// Precompute decorative strings used in QantoBlock Display to minimize runtime allocations
+// Precompute decorative strings used in QantoBlock Display to minimize runtime
+// allocations
 lazy_static::lazy_static! {
     static ref QBLOCK_BORDER: String = "═".repeat(90);
     static ref QBLOCK_DETAILS_FILL: String = "─".repeat(70);
@@ -350,13 +357,19 @@ pub enum QantoDAGError {
     JoinError(#[from] task::JoinError),
     #[error("Saga error: {0}")]
     SagaError(#[from] anyhow::Error),
-    #[error("QantoDAG self-reference not initialized. This indicates a critical bug in the node startup sequence.")]
+    #[error(
+        "QantoDAG self-reference not initialized. This indicates a critical bug in the node \
+         startup sequence."
+    )]
     SelfReferenceNotInitialized,
     #[error("QantoStorage error: {0}")]
     Storage(#[from] QantoStorageError),
     #[error("Miner error: {0}")]
     MinerError(String),
-    #[error("Clock drift detected: local clock is {drift_secs}s off from parent timestamps (threshold: {threshold}s). Block production halted.")]
+    #[error(
+        "Clock drift detected: local clock is {drift_secs}s off from parent timestamps \
+         (threshold: {threshold}s). Block production halted."
+    )]
     ClockDrift { drift_secs: u64, threshold: u64 },
     #[error("Hex decoding error: {0}")]
     HexError(#[from] hex::FromHexError),
@@ -542,7 +555,8 @@ pub struct QantoBlock {
     #[serde(skip, default)]
     pub reservation_miner_id: Option<String>,
     /// V2 Protocol: State parent (selected-state-parent model per QIP-004)
-    /// The block whose state snapshot this block's transactions execute against.
+    /// The block whose state snapshot this block's transactions execute
+    /// against.
     #[serde(default)]
     pub state_parent: String,
     /// V2 Protocol: State root after executing this block's transactions
@@ -922,7 +936,8 @@ impl QantoBlock {
             || self.finality_proof.is_some()
         {
             return Err(QantoDAGError::InvalidBlock(
-                "Unsupported V2 block extension is non-empty; cross-chain, block-level homomorphic, smart-contract, carbon, and ad-hoc finality fields are disabled"
+                "Unsupported V2 block extension is non-empty; cross-chain, block-level \
+                 homomorphic, smart-contract, carbon, and ad-hoc finality fields are disabled"
                     .to_string(),
             ));
         }
@@ -1195,9 +1210,10 @@ impl QantoBlock {
 
     /// **CANONICAL PROOF-OF-WORK HASH METHOD - SINGLE SOURCE OF TRUTH**
     ///
-    /// This method generates the definitive hash that is subject to the Proof-of-Work challenge.
-    /// It serves as the ONLY way to compute PoW hashes across the entire codebase, ensuring
-    /// perfect consistency between mining and validation code paths.
+    /// This method generates the definitive hash that is subject to the
+    /// Proof-of-Work challenge. It serves as the ONLY way to compute PoW
+    /// hashes across the entire codebase, ensuring perfect consistency
+    /// between mining and validation code paths.
     ///
     /// The header digest is the SHA3-256 Qanto V2 `BlockCore` domain over a
     /// length-framed canonical record. QanHash then receives that digest plus
@@ -1210,8 +1226,8 @@ impl QantoBlock {
     /// - Header hash is invariant across nonce trials to match miner
     ///
     /// ## Critical:
-    /// This method MUST be used for ALL PoW operations. Any deviation will cause
-    /// mining/validation inconsistencies and 100% block rejection.
+    /// This method MUST be used for ALL PoW operations. Any deviation will
+    /// cause mining/validation inconsistencies and 100% block rejection.
     pub fn hash_for_pow(&self) -> my_blockchain::qanto_standalone::hash::QantoHash {
         let header_hash_bytes = self
             .pow_header_hash()
@@ -1223,8 +1239,9 @@ impl QantoBlock {
 
     /// Legacy method - DEPRECATED: Use hash_for_pow() instead
     ///
-    /// This method is maintained for backward compatibility but will be removed.
-    /// All new code MUST use hash_for_pow() as the canonical PoW hash method.
+    /// This method is maintained for backward compatibility but will be
+    /// removed. All new code MUST use hash_for_pow() as the canonical PoW
+    /// hash method.
     #[deprecated(
         since = "1.0.0",
         note = "Use hash_for_pow() instead for canonical PoW hashing"
@@ -1241,7 +1258,8 @@ impl QantoBlock {
         crate::consensus::Consensus::is_pow_valid(pow_hash.as_bytes(), self.difficulty)
     }
 
-    /// Optimized Proof-of-Work validity check using a precomputed PoW hash to avoid recomputation
+    /// Optimized Proof-of-Work validity check using a precomputed PoW hash to
+    /// avoid recomputation
     pub fn is_pow_valid_with_pow_hash(
         &self,
         pow_hash: my_blockchain::qanto_standalone::hash::QantoHash,
@@ -1309,15 +1327,16 @@ pub struct QantoDAG {
     pub db: Arc<QantoStorage>,
     pub persistence_writer: Arc<PersistenceWriter>,
     pub saga: Arc<PalletSaga>,
-    /// Weak self-reference, used to hand a strong `Arc<QantoDAG>` to SAGA during
-    /// epoch evolution without creating a reference cycle.
+    /// Weak self-reference, used to hand a strong `Arc<QantoDAG>` to SAGA
+    /// during epoch evolution without creating a reference cycle.
     ///
     /// SELF-ARC-001 (Cycle 023): this was previously a plain `Weak<QantoDAG>`
-    /// populated after construction by casting `Arc::as_ptr` to `*mut` and writing
-    /// through it. That is undefined behaviour irrespective of thread-exclusivity:
-    /// `Arc::as_ptr` yields `*const T`, which carries no write provenance, so the
-    /// write is UB even with no other live handles. It also aliased a field of a
-    /// value already shared via `Arc`.
+    /// populated after construction by casting `Arc::as_ptr` to `*mut` and
+    /// writing through it. That is undefined behaviour irrespective of
+    /// thread-exclusivity: `Arc::as_ptr` yields `*const T`, which carries
+    /// no write provenance, so the write is UB even with no other live
+    /// handles. It also aliased a field of a value already shared via
+    /// `Arc`.
     ///
     /// `OnceLock` provides exactly the required semantics — write-once,
     /// after-construction, through a shared reference — with no `unsafe`.
@@ -1325,7 +1344,8 @@ pub struct QantoDAG {
     pub current_epoch: Arc<AtomicU64>,
     pub balance_event_sender: Arc<RwLock<Option<broadcast::Sender<BalanceEvent>>>>,
     pub balance_broadcaster: Arc<RwLock<Option<Arc<BalanceBroadcaster>>>>,
-    /// In-memory account state cache for fast balance reads and saturating updates
+    /// In-memory account state cache for fast balance reads and saturating
+    /// updates
     pub account_state_cache: AccountStateCache,
     pub total_bridge_locked: Arc<RwLock<u128>>,
     pub total_bridge_claimed: Arc<RwLock<u128>>,
@@ -1347,7 +1367,7 @@ pub struct QantoDAG {
     pub performance_metrics: Arc<PerformanceMetrics>,
     // Advanced performance optimization fields
     pub simd_processor: Arc<DashMap<String, Vec<u8>>>, // SIMD-optimized data processing
-    pub lock_free_tx_queue: Arc<crossbeam::queue::SegQueue<Transaction>>, // Lock-free transaction queue
+    pub lock_free_tx_queue: Arc<crossbeam::queue::SegQueue<Transaction>>, /* Lock-free transaction queue */
     pub memory_pool: Arc<DashMap<usize, Vec<u8>>>, // Memory pool for zero-copy operations
     pub prefetch_cache: Arc<DashMap<String, (QantoBlock, Instant)>>, // Block prefetch cache
     pub pipeline_stages: Vec<Arc<Semaphore>>,      // Pipeline stage semaphores
@@ -1357,9 +1377,11 @@ pub struct QantoDAG {
     pub mining_metrics: Arc<MiningMetrics>,        // Mining performance metrics and monitoring
     pub timing_coordinator: Arc<BlockTimingCoordinator>, // Microsecond-precision timing for 32+ BPS
     #[allow(dead_code)]
-    pub performance_monitor: Arc<PerformanceMonitor>, // Comprehensive performance monitoring and adaptive tuning
+    pub performance_monitor: Arc<PerformanceMonitor>, /* Comprehensive performance monitoring and
+                                                    * adaptive tuning */
     pub logging_config: LoggingConfig,
-    /// Optimized Q-DAG generator for caching DAGs by epoch to prevent repeated generations
+    /// Optimized Q-DAG generator for caching DAGs by epoch to prevent repeated
+    /// generations
     pub qdag_generator: Arc<OptimizedQDagGenerator>, // Configuration for celebration logging
     /// Developer fee rate as fixed-point (scale 1e9, e.g., 0.10 = 100_000_000)
     pub dev_fee_rate: u128,
@@ -1375,7 +1397,8 @@ pub struct MiningState {
     pub timestamp: u64,
 }
 // Deterministic validation outcome struct at module level for broad visibility
-/// A structured validation outcome carrying a deterministic witness and UTXO footprint
+/// A structured validation outcome carrying a deterministic witness and UTXO
+/// footprint
 pub struct ValidationOutcome {
     pub index: usize,
     pub block: QantoBlock,
@@ -1438,7 +1461,8 @@ impl QantoDAG {
                             })?;
                         if tip_id != genesis_id {
                             return Err(QantoDAGError::Governance(format!(
-                                "Non-genesis database on chain {chain_id} has no atomic emission state; replay into a fresh data directory is required"
+                                "Non-genesis database on chain {chain_id} has no atomic emission \
+                                 state; replay into a fresh data directory is required"
                             )));
                         }
                     }
@@ -1522,7 +1546,8 @@ impl QantoDAG {
             ),
             utxo_bloom_filter: Arc::new(DashMap::new()),
             batch_processor: Arc::new(DashMap::new()),
-            timing_coordinator: Arc::new(BlockTimingCoordinator::new()), // Microsecond-precision timing for 32+ BPS
+            timing_coordinator: Arc::new(BlockTimingCoordinator::new()), /* Microsecond-precision
+                                                                          * timing for 32+ BPS */
             performance_monitor: Arc::new(PerformanceMonitor::new(
                 PerformanceMonitoringConfig::default(),
             )),
@@ -1537,7 +1562,8 @@ impl QantoDAG {
             "Starting genesis initialization loop for {} chains",
             config.num_chains
         );
-        // Generate a single keypair for all genesis blocks to avoid expensive repeated key generation
+        // Generate a single keypair for all genesis blocks to avoid expensive repeated
+        // key generation
         let (paillier_pk, _) = HomomorphicEncrypted::generate_keypair();
         let (_genesis_validator_pk, genesis_validator_sk) = generate_pq_keypair(Some([42u8; 32]))
             .expect("Failed to generate genesis validator PQ keypair");
@@ -1554,19 +1580,22 @@ impl QantoDAG {
                             let computed_id = loaded_block.compute_block_id()?;
                             if loaded_block.id != computed_id {
                                 return Err(QantoDAGError::Governance(format!(
-                                    "Genesis fingerprint verification failed: loaded ID {}, computed ID {}",
+                                    "Genesis fingerprint verification failed: loaded ID {}, \
+                                     computed ID {}",
                                     loaded_block.id, computed_id
                                 )));
                             }
                             if loaded_block.chain_id != chain_id_val {
                                 return Err(QantoDAGError::Governance(format!(
-                                    "Genesis fingerprint verification failed: loaded chain ID {}, expected {}",
+                                    "Genesis fingerprint verification failed: loaded chain ID {}, \
+                                     expected {}",
                                     loaded_block.chain_id, chain_id_val
                                 )));
                             }
                             if loaded_block.validator != config.initial_validator {
                                 return Err(QantoDAGError::Governance(format!(
-                                    "Genesis fingerprint verification failed: loaded validator {}, expected {}",
+                                    "Genesis fingerprint verification failed: loaded validator \
+                                     {}, expected {}",
                                     loaded_block.validator, config.initial_validator
                                 )));
                             }
@@ -1608,21 +1637,22 @@ impl QantoDAG {
                                         for k in &keys {
                                             if k.len() < prefix.len() {
                                                 return Err(QantoDAGError::Governance(format!(
-                                                    "Malformed persisted tip key on chain {chain_id_val}"
+                                                    "Malformed persisted tip key on chain \
+                                                     {chain_id_val}"
                                                 )));
                                             }
                                             let id = String::from_utf8(k[prefix.len()..].to_vec())
                                                 .map_err(|error| {
                                                     QantoDAGError::Governance(format!(
-                                                        "Non-UTF8 persisted tip on chain {chain_id_val}: {error}"
+                                                        "Non-UTF8 persisted tip on chain \
+                                                         {chain_id_val}: {error}"
                                                     ))
                                                 })?;
-                                            let block_bytes = dag
-                                                .db
-                                                .get(id.as_bytes())?
-                                                .ok_or_else(|| {
+                                            let block_bytes =
+                                                dag.db.get(id.as_bytes())?.ok_or_else(|| {
                                                     QantoDAGError::Governance(format!(
-                                                        "Persisted tip {id} on chain {chain_id_val} has no block"
+                                                        "Persisted tip {id} on chain \
+                                                         {chain_id_val} has no block"
                                                     ))
                                                 })?;
                                             let tip_block: QantoBlock = serde_json::from_slice(
@@ -1639,7 +1669,8 @@ impl QantoDAG {
                                                 || tip_block.chain_id != chain_id_val
                                             {
                                                 return Err(QantoDAGError::Governance(format!(
-                                                    "Persisted tip {id} failed identity or chain validation"
+                                                    "Persisted tip {id} failed identity or chain \
+                                                     validation"
                                                 )));
                                             }
                                             // Track the latest tip by height
@@ -1650,10 +1681,12 @@ impl QantoDAG {
                                             dag.blocks.insert(id.clone(), tip_block);
                                             loaded_count += 1;
                                         }
-                                        // Containment mode requires exactly one tip - keep only the latest
+                                        // Containment mode requires exactly one tip - keep only the
+                                        // latest
                                         if loaded_count > 1 {
                                             warn!(
-                                                "Found {} persisted tips on chain {}, keeping only latest (height {})",
+                                                "Found {} persisted tips on chain {}, keeping \
+                                                 only latest (height {})",
                                                 loaded_count, chain_id_val, latest_height
                                             );
                                             // Clear and re-add only the latest tip
@@ -1719,7 +1752,8 @@ impl QantoDAG {
                         }
                         None => {
                             return Err(QantoDAGError::Governance(format!(
-                                "Genesis marker exists but block is missing on chain {chain_id_val}"
+                                "Genesis marker exists but block is missing on chain \
+                                 {chain_id_val}"
                             )));
                         }
                     }
@@ -1882,8 +1916,9 @@ impl QantoDAG {
         let mut pruned_count = 0;
         let mut ids_to_prune = Vec::new();
 
-        // Build a set of all current tip IDs across chains to avoid pruning frontier blocks.
-        // Pruning tips can race with candidate creation and cause parent blocks to disappear.
+        // Build a set of all current tip IDs across chains to avoid pruning frontier
+        // blocks. Pruning tips can race with candidate creation and cause
+        // parent blocks to disappear.
         let tip_ids: HashSet<String> = self
             .tips
             .iter()
@@ -2237,8 +2272,8 @@ impl QantoDAG {
         None
     }
 
-    /// Calculate the Lowest Common Ancestor (LCA) and the fork depth for a given chain.
-    /// Returns (depth, lca_block_id).
+    /// Calculate the Lowest Common Ancestor (LCA) and the fork depth for a
+    /// given chain. Returns (depth, lca_block_id).
     pub fn calculate_fork_depth_and_lca(&self, chain_id: u32) -> (u64, String) {
         let tips = match self.tips.get(&chain_id) {
             Some(t) => t.value().clone(),
@@ -2318,9 +2353,10 @@ impl QantoDAG {
         mempool_arc: Option<&Arc<RwLock<Mempool>>>,
         miner_id: Option<&str>,
     ) -> Result<bool, QantoDAGError> {
-        // --- CRITICAL: Acquire consensus lock to prevent double-spend race conditions (B-C1) ---
-        // This ensures that from the moment we validate a block's UTXOs until we commit the
-        // updates to the state, no other concurrent add_block call can consume the same UTXOs.
+        // --- CRITICAL: Acquire consensus lock to prevent double-spend race conditions
+        // (B-C1) --- This ensures that from the moment we validate a block's
+        // UTXOs until we commit the updates to the state, no other concurrent
+        // add_block call can consume the same UTXOs.
         let _lock = self.consensus_lock.lock().await;
 
         let add_block_span = tracing::info_span!(
@@ -2348,8 +2384,16 @@ impl QantoDAG {
             error_msg.push_str("Block ");
             error_msg.push_str(&block.id);
             error_msg.push_str(" failed validation in add_block");
-            error!("SOLO MINER: Block validation failed for block {}: height={}, parents={:?}, transactions={}, validator={}, miner={}", 
-                   block.id, block.height, block.parents, block.transactions.len(), block.validator, block.miner);
+            error!(
+                "SOLO MINER: Block validation failed for block {}: height={}, parents={:?}, \
+                 transactions={}, validator={}, miner={}",
+                block.id,
+                block.height,
+                block.parents,
+                block.transactions.len(),
+                block.validator,
+                block.miner
+            );
             return Err(QantoDAGError::InvalidBlock(error_msg));
         }
 
@@ -2361,7 +2405,8 @@ impl QantoDAG {
             return Ok(false);
         }
 
-        // Check for equivocation (double-signing at same height on same chain by same validator)
+        // Check for equivocation (double-signing at same height on same chain by same
+        // validator)
         let is_equivocation = self.blocks.iter().any(|entry| {
             let existing_block = entry.value();
             existing_block.chain_id == block.chain_id
@@ -2376,7 +2421,8 @@ impl QantoDAG {
             // and deterministic state rollback rules. Reject now; slash only
             // after certificate-based finality is activated.
             warn!(
-                "Rejected equivocation by validator {} at height {}; automatic slashing remains disabled pending finalized evidence rules",
+                "Rejected equivocation by validator {} at height {}; automatic slashing remains \
+                 disabled pending finalized evidence rules",
                 block.validator, block.height
             );
             return Err(QantoDAGError::InvalidBlock(
@@ -2441,7 +2487,8 @@ impl QantoDAG {
         let added_surplus = added_total.saturating_sub(removed_total);
         if added_surplus > block.reward {
             return Err(QantoDAGError::InvalidBlock(format!(
-                "UTXO conservation failed: removed {removed_total}, added {added_total}, surplus {added_surplus} exceeds reward {reward}",
+                "UTXO conservation failed: removed {removed_total}, added {added_total}, surplus \
+                 {added_surplus} exceeds reward {reward}",
                 reward = block.reward
             )));
         }
@@ -2494,7 +2541,8 @@ impl QantoDAG {
         let credit_surplus = total_credits.saturating_sub(total_debits);
         if credit_surplus > max_surplus {
             return Err(QantoDAGError::InvalidBlock(format!(
-                "Balance conservation failed: debits {total_debits}, credits {total_credits}, surplus {credit_surplus} exceeds max {max_surplus}"
+                "Balance conservation failed: debits {total_debits}, credits {total_credits}, \
+                 surplus {credit_surplus} exceeds max {max_surplus}"
             )));
         }
 
@@ -2523,12 +2571,13 @@ impl QantoDAG {
             let next = current
                 .checked_sub(movement.debit)
                 .and_then(|balance| balance.checked_add(movement.credit))
-            .ok_or_else(|| {
-                QantoDAGError::InvalidBlock(format!(
-                    "Balance transition overflow/underflow for {address}: {current}, debit {}, credit {}",
-                    movement.debit, movement.credit
-                ))
-            })?;
+                .ok_or_else(|| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "Balance transition overflow/underflow for {address}: {current}, debit \
+                         {}, credit {}",
+                        movement.debit, movement.credit
+                    ))
+                })?;
             balance_updates.push((address, next));
         }
 
@@ -2762,7 +2811,8 @@ impl QantoDAG {
             block_for_db.id
         );
 
-        // Release reserved transactions for this miner since the block was successfully added
+        // Release reserved transactions for this miner since the block was successfully
+        // added
         if let (Some(mempool_arc), Some(miner_id)) = (mempool_arc, miner_id) {
             let mempool_guard = mempool_arc.read().await;
             mempool_guard.release_reserved_transactions(miner_id);
@@ -2990,7 +3040,8 @@ impl QantoDAG {
             }
         }
 
-        // Generate a unique miner ID for this block creation attempt (outside mempool guard)
+        // Generate a unique miner ID for this block creation attempt (outside mempool
+        // guard)
         let miner_id = format!("miner_{}", uuid::Uuid::new_v4());
 
         let selected_transactions = {
@@ -3014,9 +3065,10 @@ impl QantoDAG {
             transactions
         };
 
-        // Pre-validate and filter out invalid transactions before reward calculation and block assembly
-        // Use lightweight mempool-level validation to avoid excluding test-seeded dummy transactions
-        // that intentionally have empty signatures/inputs.
+        // Pre-validate and filter out invalid transactions before reward calculation
+        // and block assembly Use lightweight mempool-level validation to avoid
+        // excluding test-seeded dummy transactions that intentionally have
+        // empty signatures/inputs.
         let all_filtered_transactions = {
             let mut invalid_count = 0usize;
             let filtered: Vec<_> = selected_transactions
@@ -3042,7 +3094,8 @@ impl QantoDAG {
 
         for tx in &all_filtered_transactions {
             info!(
-                "CREATE_CANDIDATE: selected tx id={} sender={} receiver={} inputs={} outputs={} fee={} gas_price={} is_coinbase={}",
+                "CREATE_CANDIDATE: selected tx id={} sender={} receiver={} inputs={} outputs={} \
+                 fee={} gas_price={} is_coinbase={}",
                 tx.id,
                 tx.sender,
                 tx.receiver,
@@ -3065,7 +3118,8 @@ impl QantoDAG {
                     let tx_size = tx_bytes.len();
                     if current_size + tx_size > size_limit {
                         debug!(
-                            "CREATE_CANDIDATE: Block size limit reached. Included {} txs, current_size: {} bytes, next_tx_size: {} bytes, limit: {} bytes",
+                            "CREATE_CANDIDATE: Block size limit reached. Included {} txs, \
+                             current_size: {} bytes, next_tx_size: {} bytes, limit: {} bytes",
                             final_txs.len(),
                             current_size,
                             tx_size,
@@ -3079,13 +3133,15 @@ impl QantoDAG {
             }
             final_txs
         };
-        // Determine parent tips with optional override for deterministic testing or special flows
+        // Determine parent tips with optional override for deterministic testing or
+        // special flows
         let parent_tips: Vec<String> = match parents_override {
             Some(parents) if !parents.is_empty() => parents,
             _ => {
                 let tips = self.tips.get(&chain_id_val);
                 tips.map(|tip_set| {
-                    // Convert to vector and sort deterministically to ensure consistent parent selection
+                    // Convert to vector and sort deterministically to ensure consistent parent
+                    // selection
                     let mut tips_vec: Vec<String> = tip_set.iter().cloned().collect();
                     tips_vec.sort(); // Deterministic lexicographic ordering
                     tips_vec
@@ -3121,8 +3177,11 @@ impl QantoDAG {
                     .unwrap_or_else(|| {
                         // This means parent_tips contains IDs but no corresponding blocks found
                         // This is a critical error that needs investigation
-                        error!("Parent tips exist but no corresponding blocks found for chain_id {}: {:?}", 
-                               chain_id_val, parent_tips);
+                        error!(
+                            "Parent tips exist but no corresponding blocks found for chain_id {}: \
+                             {:?}",
+                            chain_id_val, parent_tips
+                        );
                         (0, 0)
                     });
 
@@ -3178,8 +3237,9 @@ impl QantoDAG {
                         );
                         // #endregion
                         warn!(
-                            "CLOCK DRIFT GUARD: Local clock lags parent time by {}s, exceeding {}s threshold \
-                             (local={}, parent_max={}). Halting block production to prevent chain split.",
+                            "CLOCK DRIFT GUARD: Local clock lags parent time by {}s, exceeding \
+                             {}s threshold (local={}, parent_max={}). Halting block production to \
+                             prevent chain split.",
                             drift, MAX_CLOCK_DRIFT_SECS, current_time, max_parent_timestamp
                         );
                         return Err(QantoDAGError::ClockDrift {
@@ -3231,7 +3291,8 @@ impl QantoDAG {
         };
         let current_difficulty = difficulty_override.unwrap_or(state_difficulty);
 
-        // Calculate total fees from filtered transactions (excluding coinbase which will be added later)
+        // Calculate total fees from filtered transactions (excluding coinbase which
+        // will be added later)
         let total_fees = filtered_transactions.iter().try_fold(0u128, |total, tx| {
             total.checked_add(tx.fee).ok_or_else(|| {
                 QantoDAGError::InvalidBlock("Transaction fee sum overflow".to_string())
@@ -3265,8 +3326,9 @@ impl QantoDAG {
         // Ecosystem/development funds belong in the V2 genesis allocation,
         // never in a node-local configurable coinbase percentage.
         let dev_fee = 0u128;
-        // Ensure validator_amount + dev_fee equals reward exactly by adjusting validator_amount
-        // This prevents rounding discrepancies that cause reward mismatch errors
+        // Ensure validator_amount + dev_fee equals reward exactly by adjusting
+        // validator_amount This prevents rounding discrepancies that cause
+        // reward mismatch errors
         let validator_amount = reward.saturating_sub(dev_fee);
         let mut coinbase_outputs = Vec::with_capacity(2);
         coinbase_outputs.push(Output {
@@ -3327,7 +3389,8 @@ impl QantoDAG {
         let num_chains_val = *self.num_chains.read().await;
         if num_chains_val != 1 || chain_id_val != 0 {
             return Err(QantoDAGError::InvalidBlock(
-                "V2 containment permits only chain 0 until cross-chain state commitments are activated"
+                "V2 containment permits only chain 0 until cross-chain state commitments are \
+                 activated"
                     .to_string(),
             ));
         }
@@ -3351,7 +3414,8 @@ impl QantoDAG {
             effort: 0,
             chain_work: U256::ZERO,
             paillier_pk: paillier_pk.clone(),
-            state_parent: selected_parent.clone(), // Selected state parent for branch-scoped execution
+            state_parent: selected_parent.clone(), /* Selected state parent for branch-scoped
+                                                    * execution */
         })?;
         // #region debug-point block-signature-failure-candidate
         report_block_signature_debug_event(
@@ -3402,7 +3466,8 @@ impl QantoDAG {
         let required_difficulty = get_required_difficulty(&state, block.height);
         if block.difficulty as u128 != required_difficulty {
             return Err(QantoDAGError::InvalidBlock(format!(
-                "Block difficulty does not match the adaptive network requirement: expected {required_difficulty}, got {}",
+                "Block difficulty does not match the adaptive network requirement: expected \
+                 {required_difficulty}, got {}",
                 block.difficulty
             )));
         }
@@ -3418,7 +3483,8 @@ impl QantoDAG {
             .any(|tx| tx.transaction_kind != TransactionKind::Transfer)
         {
             return Err(QantoDAGError::InvalidBlock(
-                "Non-transfer state transitions are disabled until branch-scoped atomic state is activated"
+                "Non-transfer state transitions are disabled until branch-scoped atomic state is \
+                 activated"
                     .to_string(),
             ));
         }
@@ -3429,7 +3495,8 @@ impl QantoDAG {
                 .any(|tx| tx.transaction_kind == TransactionKind::BridgeClaim)
         {
             return Err(QantoDAGError::InvalidBlock(
-                "Bridge claims are disabled until cryptographic source-chain proof verification is implemented"
+                "Bridge claims are disabled until cryptographic source-chain proof verification \
+                 is implemented"
                     .to_string(),
             ));
         }
@@ -3518,7 +3585,8 @@ impl QantoDAG {
         // Calculate target hash for enhanced diagnostics
         let target_hash = crate::miner::Miner::calculate_target_from_difficulty(block.difficulty);
 
-        // FIX: Replaced debug println! with tracing::debug! to avoid log spam on hot path.
+        // FIX: Replaced debug println! with tracing::debug! to avoid log spam on hot
+        // path.
         debug!(
             "PoW Validation: Block {}, difficulty {}, nonce {}, hash {}, target {}",
             block.id,
@@ -3665,7 +3733,8 @@ impl QantoDAG {
         let expected_reward_total = total_fees.saturating_add(base_subsidy);
 
         debug!(
-            "Block {} containment: base_subsidy={}, total_fees={}, expected_total={}, block.reward={}",
+            "Block {} containment: base_subsidy={}, total_fees={}, expected_total={}, \
+             block.reward={}",
             block.id, base_subsidy, total_fees, expected_reward_total, block.reward
         );
 
@@ -3710,7 +3779,8 @@ impl QantoDAG {
 
         if block.reward != expected_reward_total {
             error!(
-                "Block {} declared reward mismatch: expected transferred fees only = {}, declared block.reward = {}",
+                "Block {} declared reward mismatch: expected transferred fees only = {}, declared \
+                 block.reward = {}",
                 block.id, expected_reward_total, block.reward
             );
             return Err(QantoDAGError::RewardMismatch(
@@ -3739,8 +3809,13 @@ impl QantoDAG {
                 .any(|o| o.address == DEV_ADDRESS && o.amount == expected_dev_fee);
             if !has_validator_output || !has_dev_output {
                 return Err(QantoDAGError::InvalidBlock(format!(
-                    "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). Outputs: {:?}",
-                    expected_reward_address, expected_validator_amount, DEV_ADDRESS, expected_dev_fee, coinbase_tx.outputs
+                    "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). \
+                     Outputs: {:?}",
+                    expected_reward_address,
+                    expected_validator_amount,
+                    DEV_ADDRESS,
+                    expected_dev_fee,
+                    coinbase_tx.outputs
                 )));
             }
         } else {
@@ -3774,7 +3849,8 @@ impl QantoDAG {
             ));
         }
 
-        // Validate non-coinbase transactions using transaction-level batch helpers for consistency
+        // Validate non-coinbase transactions using transaction-level batch helpers for
+        // consistency
         let non_coinbase_txs: Vec<Transaction> =
             block.transactions.iter().skip(1).cloned().collect();
 
@@ -3816,7 +3892,8 @@ impl QantoDAG {
                     let sig_ok = signature_results[i];
                     if utxo_res.is_err() || !sig_ok {
                         warn!(
-                            "Transaction validation failed in block. Tx ID: {}, UTXO error: {:?}, Signature OK: {}",
+                            "Transaction validation failed in block. Tx ID: {}, UTXO error: {:?}, \
+                             Signature OK: {}",
                             tx.id, utxo_res, sig_ok
                         );
                     }
@@ -3846,7 +3923,8 @@ impl QantoDAG {
     }
 
     /// V2 validation path using canonical encoding and V2 consensus primitives.
-    /// This method is called when V2 protocol is active (height >= ACTIVATION_HEIGHT).
+    /// This method is called when V2 protocol is active (height >=
+    /// ACTIVATION_HEIGHT).
     pub async fn is_valid_block_v2(
         &self,
         block: &QantoBlock,
@@ -3945,7 +4023,8 @@ impl QantoDAG {
         };
 
         // Build block core record for V2 PoW computation
-        // V2 validator_id requires: pubkey [u8; 1952], chain_id u32, schema SchemaVersion
+        // V2 validator_id requires: pubkey [u8; 1952], chain_id u32, schema
+        // SchemaVersion
         let pub_key_vec = block.signature.signer_public_key.as_slice().to_vec();
         let validator_pubkey_bytes: &[u8; 1952] =
             pub_key_vec.as_slice().try_into().map_err(|_| {
@@ -4052,7 +4131,8 @@ impl QantoDAG {
             }
         };
 
-        // For state_root, use zero hash in this phase (parent-scoped state not yet activated)
+        // For state_root, use zero hash in this phase (parent-scoped state not yet
+        // activated)
         let zero_state_root = HashV2::from_bytes([0u8; 32]);
 
         // Parent block ID (first parent or zero for genesis)
@@ -4081,8 +4161,9 @@ impl QantoDAG {
 
         // Build canonical block core V2 record
         // validator_id and miner_id are HashV2 from validator_id_v2 (not Result)
-        // state_parent_block_id: derive from block.state_parent field (QIP-004 selected-state-parent)
-        // F-018: Same hardened decoding as parent_block_id.
+        // state_parent_block_id: derive from block.state_parent field (QIP-004
+        // selected-state-parent) F-018: Same hardened decoding as
+        // parent_block_id.
         let state_parent_block_id = if block.state_parent.is_empty() {
             BlockIdV2::from_bytes([0u8; 32])
         } else {
@@ -4105,7 +4186,8 @@ impl QantoDAG {
         let block_core_rec = block_core_v2(
             block.protocol_version as u8,
             parent_block_id,
-            zero_state_root, // Will be replaced with actual computed state_root after state execution
+            zero_state_root, /* Will be replaced with actual computed state_root after state
+                              * execution */
             HashV2::from_bytes(computed_tx_root.into_bytes()),
             block.timestamp,
             block.difficulty,
@@ -4239,7 +4321,8 @@ impl QantoDAG {
             })?;
 
         debug!(
-            "V2 Block {} reward validation: total_fees={}, total_coinbase_output={}, block.reward={}",
+            "V2 Block {} reward validation: total_fees={}, total_coinbase_output={}, \
+             block.reward={}",
             block.id, total_fees, total_coinbase_output, block.reward
         );
 
@@ -4289,7 +4372,8 @@ impl QantoDAG {
         // Validate coinbase outputs
         if block.reward != expected_reward_total {
             error!(
-                "V2 Block {} declared reward mismatch: expected transferred fees only = {}, declared block.reward = {}",
+                "V2 Block {} declared reward mismatch: expected transferred fees only = {}, \
+                 declared block.reward = {}",
                 block.id, expected_reward_total, block.reward
             );
             return Err(QantoDAGError::RewardMismatch(
@@ -4317,8 +4401,13 @@ impl QantoDAG {
                 .any(|o| o.address == DEV_ADDRESS && o.amount == expected_dev_fee);
             if !has_validator_output || !has_dev_output {
                 return Err(QantoDAGError::InvalidBlock(format!(
-                    "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). Outputs: {:?}",
-                    expected_reward_address, expected_validator_amount, DEV_ADDRESS, expected_dev_fee, coinbase_tx.outputs
+                    "Coinbase outputs incorrect. Expected reward address: {} ({}), dev: {} ({}). \
+                     Outputs: {:?}",
+                    expected_reward_address,
+                    expected_validator_amount,
+                    DEV_ADDRESS,
+                    expected_dev_fee,
+                    coinbase_tx.outputs
                 )));
             }
         } else {
@@ -4386,7 +4475,8 @@ impl QantoDAG {
                     let sig_ok = signature_results[i];
                     if utxo_res.is_err() || !sig_ok {
                         warn!(
-                            "V2 Transaction validation failed in block. Tx ID: {}, UTXO error: {:?}, Signature OK: {}",
+                            "V2 Transaction validation failed in block. Tx ID: {}, UTXO error: \
+                             {:?}, Signature OK: {}",
                             tx.id, utxo_res, sig_ok
                         );
                     }
@@ -4400,9 +4490,11 @@ impl QantoDAG {
         Ok(true)
     }
 
-    /// Validates block size to enforce MAX_BLOCK_SIZE cap and prevent serialization issues
+    /// Validates block size to enforce MAX_BLOCK_SIZE cap and prevent
+    /// serialization issues
     pub fn validate_block_size(block: &QantoBlock) -> Result<(), QantoDAGError> {
-        // Check individual transaction sizes first using compact binary serialization (bincode)
+        // Check individual transaction sizes first using compact binary serialization
+        // (bincode)
         for (i, tx) in block.transactions.iter().enumerate() {
             let tx_size = match bincode::serialize(tx) {
                 Ok(bytes) => bytes.len(),
@@ -4481,7 +4573,8 @@ impl QantoDAG {
         let variance = sum_sq_diff / count;
         // Using a simple integer sqrt for variance -> std_dev if needed,
         // but we can compare scores using variance to avoid sqrt.
-        // For z-score threshold check: z = (x - mean) / std_dev => z^2 = (x - mean)^2 / variance
+        // For z-score threshold check: z = (x - mean) / std_dev => z^2 = (x - mean)^2 /
+        // variance
 
         let mut anomaly_detected = false;
         let threshold_sq_scaled = (ANOMALY_Z_SCORE_THRESHOLD * ANOMALY_Z_SCORE_THRESHOLD * 10000)
@@ -4540,7 +4633,8 @@ impl QantoDAG {
 
     pub async fn finalize_blocks(&self) -> Result<(), QantoDAGError> {
         Err(QantoDAGError::InvalidBlock(
-            "Finality is disabled until signed validator votes and canonical certificates are implemented"
+            "Finality is disabled until signed validator votes and canonical certificates are \
+             implemented"
                 .to_string(),
         ))
     }
@@ -4901,7 +4995,8 @@ impl QantoDAG {
 
         if !BRIDGE_PROOF_VERIFIER_AVAILABLE {
             return Err(QantoDAGError::Governance(
-                "Bridge claims are disabled: cryptographic source-chain proof verification is not implemented"
+                "Bridge claims are disabled: cryptographic source-chain proof verification is not \
+                 implemented"
                     .to_string(),
             ));
         }
@@ -4950,7 +5045,8 @@ impl QantoDAG {
         let total_claimed = *self.total_bridge_claimed.read().await;
         if total_claimed.saturating_add(amount) > total_locked {
             return Err(QantoDAGError::Governance(format!(
-                "Bridge claim amount {} exceeds available bridge locked capacity (locked: {}, already claimed: {})",
+                "Bridge claim amount {} exceeds available bridge locked capacity (locked: {}, \
+                 already claimed: {})",
                 amount, total_locked, total_claimed
             )));
         }
@@ -4976,7 +5072,8 @@ impl QantoDAG {
             ));
         }
 
-        // 3. Secondary Attestation: Stake-Weighted Quorum Validation of Relayer Signatures
+        // 3. Secondary Attestation: Stake-Weighted Quorum Validation of Relayer
+        //    Signatures
         let relayer_sig_str = tx
             .metadata
             .get("bridge_relayer_signatures")
@@ -4994,7 +5091,8 @@ impl QantoDAG {
             ));
         }
 
-        // Build the signed message hash: Keccak256 of: source_chain + eth_tx_hash + amount + recipient
+        // Build the signed message hash: Keccak256 of: source_chain + eth_tx_hash +
+        // amount + recipient
         let mut data_to_sign = Vec::new();
         data_to_sign.extend_from_slice(source_chain.as_bytes());
         data_to_sign.extend_from_slice(eth_tx_hash.as_bytes());
@@ -5329,7 +5427,10 @@ impl QantoDAG {
                 .process_epoch_evolution(current_epoch, &self_arc_strong)
                 .await;
         } else {
-            error!("QantoDAG self-reference is no longer valid. Cannot run epoch evolution. This is a critical error.");
+            error!(
+                "QantoDAG self-reference is no longer valid. Cannot run epoch evolution. This is \
+                 a critical error."
+            );
         }
 
         debug!("Periodic DAG maintenance complete for epoch {current_epoch}.");
@@ -5559,7 +5660,8 @@ impl QantoDAG {
             self.get_tips(chain_id).await.unwrap_or_default()
         };
 
-        // Filter to ensure each tip references an existing block; lazily hydrate from storage if needed
+        // Filter to ensure each tip references an existing block; lazily hydrate from
+        // storage if needed
         let mut valid_tips: Vec<String> = Vec::with_capacity(candidate_tips.len());
         for tip_id in candidate_tips.drain(..) {
             if self.blocks.contains_key(&tip_id) {
@@ -5587,7 +5689,8 @@ impl QantoDAG {
                 }
                 Ok(None) => {
                     warn!(
-                        "Fast tips: tip {} for chain {} has no corresponding block in storage; skipping",
+                        "Fast tips: tip {} for chain {} has no corresponding block in storage; \
+                         skipping",
                         tip_id, chain_id
                     );
                 }
@@ -5615,7 +5718,8 @@ impl QantoDAG {
                                     }
                                     Err(e) => {
                                         warn!(
-                                            "Fast tips: failed to decode genesis block for chain {}: {}",
+                                            "Fast tips: failed to decode genesis block for chain \
+                                             {}: {}",
                                             chain_id, e
                                         );
                                     }
@@ -5629,7 +5733,8 @@ impl QantoDAG {
                             }
                             Err(e) => {
                                 warn!(
-                                    "Fast tips: storage error fetching genesis block for chain {}: {}",
+                                    "Fast tips: storage error fetching genesis block for chain \
+                                     {}: {}",
                                     chain_id, e
                                 );
                             }
@@ -5777,7 +5882,8 @@ impl QantoDAG {
 
     // Deterministic parallel validation pipeline
 
-    /// Compute a deterministic state witness for a block based on parents and UTXO input keys
+    /// Compute a deterministic state witness for a block based on parents and
+    /// UTXO input keys
     pub(super) fn compute_state_witness(block: &QantoBlock, utxo_inputs: &[String]) -> [u8; 32] {
         let mut bytes = Vec::with_capacity(64 + utxo_inputs.len() * 16);
         // Chain and height to constrain ordering
@@ -5803,7 +5909,8 @@ impl QantoDAG {
         out
     }
 
-    /// Validate a block and attach its deterministic witness and UTXO input footprint
+    /// Validate a block and attach its deterministic witness and UTXO input
+    /// footprint
     pub async fn validate_block_with_witness(
         &self,
         index: usize,
@@ -6018,7 +6125,8 @@ impl QantoDAG {
         _chain_id_val: u32,
     ) -> Result<QantoBlock, QantoDAGError> {
         Err(QantoDAGError::InvalidBlock(
-            "Signer-less optimized block creation is disabled; use create_candidate_block with an unlocked wallet signer"
+            "Signer-less optimized block creation is disabled; use create_candidate_block with an \
+             unlocked wallet signer"
                 .to_string(),
         ))
     }
@@ -6040,7 +6148,8 @@ impl QantoDAG {
     /// Batch process multiple blocks with optimized validation
     pub async fn get_private_key(&self) -> Result<QantoPQPrivateKey, QantoDAGError> {
         Err(QantoDAGError::InvalidBlock(
-            "Consensus DAG does not store validator private keys; provide an unlocked wallet signer"
+            "Consensus DAG does not store validator private keys; provide an unlocked wallet \
+             signer"
                 .to_string(),
         ))
     }
@@ -6288,8 +6397,7 @@ impl QantoDAG {
         blocks: Vec<QantoBlock>,
         utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
     ) -> Result<Vec<bool>, QantoDAGError> {
-        use tokio::sync::mpsc;
-        use tokio::task::JoinSet;
+        use tokio::{sync::mpsc, task::JoinSet};
 
         if blocks.is_empty() {
             return Ok(vec![]);
@@ -6503,8 +6611,9 @@ impl QantoDAG {
         metrics
     }
 
-    /// Plans UTXO removals, additions, and per-address balance deltas for a block’s transactions.
-    /// This computes changes without taking a write lock, enabling conflict-free application later.
+    /// Plans UTXO removals, additions, and per-address balance deltas for a
+    /// block’s transactions. This computes changes without taking a write
+    /// lock, enabling conflict-free application later.
     async fn plan_utxo_changes_conflict_free(
         &self,
         transactions: &[Transaction],
@@ -6671,7 +6780,8 @@ impl QantoDAG {
         *guard = Some(broadcaster);
     }
 
-    /// Gracefully shut down DAG-related asynchronous components and flush storage.
+    /// Gracefully shut down DAG-related asynchronous components and flush
+    /// storage.
     pub async fn shutdown(&self) -> Result<(), QantoDAGError> {
         // Stop the persistence writer and ensure queued jobs are flushed
         if let Err(e) = self.persistence_writer.shutdown().await {
@@ -6922,8 +7032,7 @@ impl Clone for QantoDAG {
 }
 
 // Implementation of QantoDAGOptimizations trait
-use crate::performance_optimizations::QantoDAGOptimizations;
-use crate::transaction::TransactionError;
+use crate::{performance_optimizations::QantoDAGOptimizations, transaction::TransactionError};
 
 impl QantoDAGOptimizations for QantoDAG {
     /// Create an optimized block with enhanced performance features
@@ -6952,13 +7061,17 @@ impl QantoDAGOptimizations for QantoDAG {
 
     /// Create a dummy QantoDAG instance for verification purposes
     fn new_dummy_for_verification() -> Self {
-        use crate::saga::PalletSaga;
         use std::sync::Arc;
 
-        use crate::optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator};
         use crossbeam::channel::bounded;
 
-        // Create QantoStorage for testing with a unique temp directory to avoid RocksDB lock conflicts
+        use crate::{
+            optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator},
+            saga::PalletSaga,
+        };
+
+        // Create QantoStorage for testing with a unique temp directory to avoid RocksDB
+        // lock conflicts
         let unique_suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -7077,17 +7190,19 @@ fn to_core_logging(cfg: &LoggingConfig) -> CoreLoggingConfig {
 
 #[cfg(test)]
 mod clock_drift_guard_tests {
-    use super::clock_drift_guard_bypassed;
     use serial_test::serial;
 
-    /// CONFIG-003 regression: only affirmative values may disable the clock-drift
-    /// guard. Before this fix the code used `env::var(..).is_err()`, so the mere
-    /// PRESENCE of the variable disabled the guard — meaning `=0` and `=false`,
-    /// the values an operator would set to KEEP the guard, silently removed a
-    /// chain-split protection.
+    use super::clock_drift_guard_bypassed;
+
+    /// CONFIG-003 regression: only affirmative values may disable the
+    /// clock-drift guard. Before this fix the code used
+    /// `env::var(..).is_err()`, so the mere PRESENCE of the variable
+    /// disabled the guard — meaning `=0` and `=false`, the values an
+    /// operator would set to KEEP the guard, silently removed a chain-split
+    /// protection.
     ///
-    /// The negative-value cases below are the actual regression assertions: they
-    /// fail against the old `.is_err()` implementation.
+    /// The negative-value cases below are the actual regression assertions:
+    /// they fail against the old `.is_err()` implementation.
     #[serial]
     #[test]
     fn clock_drift_bypass_requires_affirmative_opt_in() {
@@ -7104,9 +7219,9 @@ mod clock_drift_guard_tests {
             std::env::set_var("QANTO_BYPASS_CLOCK_DRIFT", value);
             assert!(
                 !clock_drift_guard_bypassed(),
-                "CONFIG-003 REGRESSION: QANTO_BYPASS_CLOCK_DRIFT={value:?} must NOT \
-                 disable the clock-drift guard. Treating any value as a bypass silently \
-                 removes chain-split protection from operators who set it to a falsy value."
+                "CONFIG-003 REGRESSION: QANTO_BYPASS_CLOCK_DRIFT={value:?} must NOT disable the \
+                 clock-drift guard. Treating any value as a bypass silently removes chain-split \
+                 protection from operators who set it to a falsy value."
             );
         }
 
@@ -7125,14 +7240,15 @@ mod clock_drift_guard_tests {
 
 #[cfg(test)]
 mod determinism_tests {
-    use super::*;
-    use crate::performance_optimizations::QantoDAGOptimizations;
-    use crate::types::UTXO;
-    use ahash::AHashMap as HashMap;
     use std::sync::Arc;
+
+    use ahash::AHashMap as HashMap;
     use tokio::sync::RwLock;
+
+    use super::*;
     // Explicitly import ValidationOutcome to ensure type resolution within test module
     use crate::qantodag::ValidationOutcome;
+    use crate::{performance_optimizations::QantoDAGOptimizations, types::UTXO};
 
     #[test]
     fn block_signature_cannot_claim_a_different_validator() {

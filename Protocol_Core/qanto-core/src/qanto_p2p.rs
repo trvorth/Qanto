@@ -1,31 +1,36 @@
 //! Qanto Native P2P Networking Implementation
 //! v0.1.0
 //!
-//! This module provides a complete P2P networking stack built exclusively for Qanto,
-//! replacing libp2p with a custom implementation optimized for blockchain operations.
-//! All networking operations are secured using qanhash for authentication and encryption.
+//! This module provides a complete P2P networking stack built exclusively for
+//! Qanto, replacing libp2p with a custom implementation optimized for
+//! blockchain operations. All networking operations are secured using qanhash
+//! for authentication and encryption.
+
+use std::{
+    collections::VecDeque,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Cursor,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, RwLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{anyhow, Result};
 use bincode::{deserialize, serialize};
 use bytes::Bytes;
 use dashmap::DashMap;
 use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
+use my_blockchain::{qanto_hash, qanto_standalone::hash::QantoHash};
 use rand::{rngs::OsRng, thread_rng, Rng};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Cursor;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex, Semaphore};
-use tokio::time::{interval, timeout};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, Mutex, Semaphore},
+    time::{interval, timeout},
+};
 
 use crate::balance_stream::{BalanceBroadcaster, BalanceSubscribe, BalanceUpdate};
-use my_blockchain::qanto_hash;
-use my_blockchain::qanto_standalone::hash::QantoHash;
 
 const ZSTD_MAGIC: [u8; 4] = *b"ZSTD";
 /// P2P-specific error types
@@ -147,7 +152,8 @@ pub struct NetworkStats {
 }
 
 impl Default for NetworkStats {
-    /// Creates default network statistics with zero values and current timestamp
+    /// Creates default network statistics with zero values and current
+    /// timestamp
     fn default() -> Self {
         Self {
             total_connections: 0,
@@ -562,7 +568,8 @@ impl QantoP2P {
 
         let serialized = serialize(message)?;
 
-        // Unconditionally zstd-frame compress Block/Transaction messages for network efficiency
+        // Unconditionally zstd-frame compress Block/Transaction messages for network
+        // efficiency
         let payload: Vec<u8> = match message.msg_type {
             MessageType::Block | MessageType::Transaction => {
                 let compressed =

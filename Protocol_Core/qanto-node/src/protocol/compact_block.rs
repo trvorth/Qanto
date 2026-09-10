@@ -8,14 +8,14 @@
 //!
 //! Short ID = first 8 bytes of blake3(txid)
 
-use crate::qantodag::QantoBlock;
-use crate::transaction::Transaction;
+use std::{collections::HashMap, time::Duration};
+
 use bincode;
 use blake3;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::time::Duration;
 use thiserror::Error;
+
+use crate::{qantodag::QantoBlock, transaction::Transaction};
 
 /// Short ID size in bytes (first 8 bytes of blake3 hash)
 pub const SHORT_ID_SIZE: usize = 8;
@@ -149,7 +149,8 @@ pub fn build_compact_block_announcement(
         }
         if !mempool_txids.contains(&tx.id) {
             // Transaction not in our mempool - we'll need to request it
-            // This is OK for the announcement, the peer will request missing txs
+            // This is OK for the announcement, the peer will request missing
+            // txs
         }
     }
 
@@ -313,7 +314,8 @@ mod tests {
 
     #[test]
     fn test_short_id_collision_detection() {
-        // Two different txids should produce different short IDs (extremely unlikely to collide)
+        // Two different txids should produce different short IDs (extremely unlikely to
+        // collide)
         let short_id1 = ShortId::from_txid("txid1");
         let short_id2 = ShortId::from_txid("txid2");
         assert_ne!(short_id1, short_id2);

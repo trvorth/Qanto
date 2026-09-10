@@ -1,14 +1,16 @@
 //! Port traits (interfaces) for the relayer architecture.
 
-use crate::error::RelayerResult;
 use async_trait::async_trait;
 use serde::Serialize;
+
+use crate::error::RelayerResult;
 
 pub mod types;
 
 pub use crate::ports::types::{AssetLockedEvent, BlockHeader, TransactionReceipt};
 
-/// Port: Read-only access to the source EVM chain (bridge events, receipts, blocks).
+/// Port: Read-only access to the source EVM chain (bridge events, receipts,
+/// blocks).
 #[async_trait]
 pub trait SourceChainGateway: Send + Sync {
     /// Get the latest block number.

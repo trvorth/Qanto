@@ -1,49 +1,56 @@
 //! --- Qanto Hybrid Consensus Engine ---
 //! v0.1.0 - Initial Version
 //!
-//! This version implements a basic consensus engine with transaction prioritization
-//! and UTXO tracking.
+//! This version implements a basic consensus engine with transaction
+//! prioritization and UTXO tracking.
 //!
 //! # Features
-//! - **Transaction Prioritization**: Orders transactions based on fee and priority,
-//!   ensuring that high-value transactions are processed first.
-//! - **UTXO Tracking**: Maintains a UTXO set to track available balances and validate
-//!   transaction inputs.   
-//! - **Transaction Validation**: Ensures that transactions adhere to the Qanto protocol
-//!   rules, including fee requirements, input/output validation, and script evaluation.
-//! - **Block Validation**: Validates the structure and integrity of blocks, including
-//!   Proof-of-Work (PoW) and Proof-of-Stake (PoS) checks.
-//! - **SAGA-ΩMEGA Security**: Ensures that blocks are validated against the SAGA-ΩMEGA
-//!   consensus protocol, providing a high level of security and decentralization.
-//! - **Post-Quantum Cryptography**: Utilizes post-quantum cryptographic primitives to
-//!   safeguard sensitive data and transactions against future quantum attacks.
-//! - **Decentralized Governance**: Utilizes a decentralized governance model to ensure
-//!   transparent and community-driven decision-making.
-//! - **Scalability Solutions**: Implements sharding, layer-2 protocols, and other scalability
-//!   solutions to handle high transaction volumes.
-//! - **Interoperability Standards**: Adopts interoperability standards to enable seamless
-//!   integration with other blockchains and ecosystems.
-//! - **Regulatory Compliance**: Incorporates mechanisms to ensure compliance with relevant
-//!   regulations and standards.
-//! - **Layer-2 Scalability**: Integrates layer-2 protocols to improve transaction
-//!   throughput and reduce network congestion.
-//! - **Privacy Features**: Implements privacy-enhancing technologies, such as zero-knowledge
-//!   proofs and confidential transactions.
-//! - **Interoperability**: Develops interoperability mechanisms to connect Qanto with other
-//!   blockchains and ecosystems.
+//! - **Transaction Prioritization**: Orders transactions based on fee and
+//!   priority, ensuring that high-value transactions are processed first.
+//! - **UTXO Tracking**: Maintains a UTXO set to track available balances and
+//!   validate transaction inputs.
+//! - **Transaction Validation**: Ensures that transactions adhere to the Qanto
+//!   protocol rules, including fee requirements, input/output validation, and
+//!   script evaluation.
+//! - **Block Validation**: Validates the structure and integrity of blocks,
+//!   including Proof-of-Work (PoW) and Proof-of-Stake (PoS) checks.
+//! - **SAGA-ΩMEGA Security**: Ensures that blocks are validated against the
+//!   SAGA-ΩMEGA consensus protocol, providing a high level of security and
+//!   decentralization.
+//! - **Post-Quantum Cryptography**: Utilizes post-quantum cryptographic
+//!   primitives to safeguard sensitive data and transactions against future
+//!   quantum attacks.
+//! - **Decentralized Governance**: Utilizes a decentralized governance model to
+//!   ensure transparent and community-driven decision-making.
+//! - **Scalability Solutions**: Implements sharding, layer-2 protocols, and
+//!   other scalability solutions to handle high transaction volumes.
+//! - **Interoperability Standards**: Adopts interoperability standards to
+//!   enable seamless integration with other blockchains and ecosystems.
+//! - **Regulatory Compliance**: Incorporates mechanisms to ensure compliance
+//!   with relevant regulations and standards.
+//! - **Layer-2 Scalability**: Integrates layer-2 protocols to improve
+//!   transaction throughput and reduce network congestion.
+//! - **Privacy Features**: Implements privacy-enhancing technologies, such as
+//!   zero-knowledge proofs and confidential transactions.
+//! - **Interoperability**: Develops interoperability mechanisms to connect
+//!   Qanto with other blockchains and ecosystems.
 
-use crate::difficulty_retarget::{get_required_difficulty, DifficultyState};
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
-use crate::saga::{PalletSaga, SagaError};
-use crate::transaction::TransactionError;
-use crate::types::UTXO;
+use std::sync::Arc;
+
 use ahash::AHashMap as HashMap;
 use futures::future;
 use qanto_consensus_primitives::{is_v2_active, ConsensusParametersV2};
-use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
+
+use crate::{
+    difficulty_retarget::{get_required_difficulty, DifficultyState},
+    qantodag::{QantoBlock, QantoDAG, QantoDAGError},
+    saga::{PalletSaga, SagaError},
+    transaction::TransactionError,
+    types::UTXO,
+};
 
 #[derive(Error, Debug)]
 pub enum ConsensusError {
@@ -77,6 +84,12 @@ pub struct Consensus {
 }
 
 impl Consensus {
+    /// Confirmation depth for effective finality (Phase 1 of QCP-013).
+    /// Blocks at depth ≥ CONFIRMATION_DEPTH are treated as effectively final
+    /// for UI/UX purposes. No consensus change — Nakamoto-style, but wallets
+    /// and explorers can use this for display confidence.
+    pub const CONFIRMATION_DEPTH: u64 = 6;
+
     /// Creates a new Consensus engine instance, linking it to the SAGA pallet.
     pub fn new(saga: Arc<PalletSaga>) -> Self {
         Self {
@@ -88,7 +101,8 @@ impl Consensus {
     /// **CANONICAL POW VALIDATION FUNCTION**
     ///
     /// This is the single source of truth for Proof-of-Work validation.
-    /// Both the miner and DAG validation logic MUST use this function to ensure consistency.
+    /// Both the miner and DAG validation logic MUST use this function to ensure
+    /// consistency.
     ///
     /// # Arguments
     /// * `hash_bytes` - The block hash as raw bytes
@@ -132,11 +146,7 @@ impl Consensus {
         }
     }
 
-    /// Confirmation depth for effective finality (Phase 1 of QCP-013).
-    /// Blocks at depth ≥ CONFIRMATION_DEPTH are treated as effectively final
-    /// for UI/UX purposes. No consensus change — Nakamoto-style, but wallets
-    /// and explorers can use this for display confidence.
-    pub const CONFIRMATION_DEPTH: u64 = 6; // ~6 minutes at 1 block/min
+    // ~6 minutes at 1 block/min
 
     /// Historical alternate validator retained only as non-callable reference
     /// until its helper methods are deleted during the V2 cutover.
@@ -148,19 +158,22 @@ impl Consensus {
         utxos: &Arc<RwLock<HashMap<String, UTXO>>>,
     ) -> Result<(), ConsensusError> {
         // --- Rule 1: Structural & Cryptographic Integrity (Fastest Check) ---
-        // These checks are cheap to perform and can quickly invalidate a malformed block.
+        // These checks are cheap to perform and can quickly invalidate a malformed
+        // block.
         self.validate_core_fields(block)?;
         self.validate_merkle_root(block)?;
         self.validate_coinbase_transaction(block)?;
 
         // --- Rule 2: Proof-of-Work (PoW) with PoSe - The "Primary Finality" ---
-        // This is the most critical check. A block is fundamentally invalid without correct PoW.
-        // It secures the network against spam and ensures that computational effort was expended.
+        // This is the most critical check. A block is fundamentally invalid without
+        // correct PoW. It secures the network against spam and ensures that
+        // computational effort was expended.
         self.validate_proof_of_work(block).await?;
 
         // --- Rule 2.1: Optional Finality Proof Check ---
-        // If a block includes a `finality_proof`, verify it matches the canonical PoW hash.
-        // A mismatch is logged as a warning but does NOT invalidate the block.
+        // If a block includes a `finality_proof`, verify it matches the canonical PoW
+        // hash. A mismatch is logged as a warning but does NOT invalidate the
+        // block.
         if let Err(e) = self.validate_finality_proof_optional(block) {
             warn!(
                 "Finality proof warning for block {}: {}. Block remains valid due to PoW.",
@@ -168,12 +181,14 @@ impl Consensus {
             );
         }
 
-        // --- Rule 3: Transaction Validity (MEMORY OPTIMIZED: Shared Reference Processing) ---
-        // Ensures every transaction in the block is valid using memory-efficient parallel verification.
-        // MEMORY OPTIMIZATION: Use Arc reference instead of cloning the entire UTXO set.
+        // --- Rule 3: Transaction Validity (MEMORY OPTIMIZED: Shared Reference
+        // Processing) --- Ensures every transaction in the block is valid using
+        // memory-efficient parallel verification. MEMORY OPTIMIZATION: Use Arc
+        // reference instead of cloning the entire UTXO set.
         let utxos_arc = Arc::clone(utxos);
 
-        // OPTIMIZATION: Use parallel processing with a shared UTXO reference to reduce memory usage.
+        // OPTIMIZATION: Use parallel processing with a shared UTXO reference to reduce
+        // memory usage.
         use rayon::prelude::*;
         let verification_tasks: Vec<_> = block
             .transactions
@@ -237,7 +252,8 @@ impl Consensus {
         Ok(())
     }
 
-    /// **Crate-level Documentation Fix**: Moved the documentation comment to avoid the empty line warning.
+    /// **Crate-level Documentation Fix**: Moved the documentation comment to
+    /// avoid the empty line warning.
     ///
     /// Performs all fundamental structural and cryptographic checks on a block.
     /// It validates that core block fields are not empty.
@@ -306,9 +322,10 @@ impl Consensus {
         Ok(())
     }
 
-    /// Validates the validator's stake. Per the new specification, this now functions
-    /// as a "helper" check and no longer rejects blocks from validators with low stake.
-    /// It will return an error that can be logged as a warning.
+    /// Validates the validator's stake. Per the new specification, this now
+    /// functions as a "helper" check and no longer rejects blocks from
+    /// validators with low stake. It will return an error that can be
+    /// logged as a warning.
     async fn validate_proof_of_stake(
         &self,
         validator_address: &str,
@@ -334,8 +351,9 @@ impl Consensus {
     }
 
     /// Optional finality proof validation.
-    /// If present, the `finality_proof` must match the canonical PoW hash string.
-    /// Any mismatch is reported as an error here, but callers should treat it as a warning.
+    /// If present, the `finality_proof` must match the canonical PoW hash
+    /// string. Any mismatch is reported as an error here, but callers
+    /// should treat it as a warning.
     fn validate_finality_proof_optional(&self, block: &QantoBlock) -> Result<(), ConsensusError> {
         if let Some(ref proof) = block.finality_proof {
             let expected = format!("{}", block.hash_for_pow());
@@ -351,7 +369,8 @@ impl Consensus {
         Ok(())
     }
 
-    /// Validates the block's Proof-of-Work against the dynamically adjusted difficulty target.
+    /// Validates the block's Proof-of-Work against the dynamically adjusted
+    /// difficulty target.
     async fn validate_proof_of_work(&self, block: &QantoBlock) -> Result<(), ConsensusError> {
         let required_difficulty = self.get_required_difficulty(block.height).await;
 
@@ -381,7 +400,8 @@ impl Consensus {
         Ok(())
     }
 
-    /// Retrieves the required PoW difficulty for a given height using adaptive retarget.
+    /// Retrieves the required PoW difficulty for a given height using adaptive
+    /// retarget.
     pub async fn get_required_difficulty(&self, height: u64) -> u128 {
         let state = self.difficulty_state.read().await;
         get_required_difficulty(&state, height)

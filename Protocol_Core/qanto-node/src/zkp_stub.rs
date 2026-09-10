@@ -1,6 +1,6 @@
 // Lightweight ZKP stub used when the `zk` feature is disabled.
-// Provides minimal types and async APIs so modules depending on `crate::zkp` can compile
-// without pulling in Arkworks or heavy cryptographic dependencies.
+// Provides minimal types and async APIs so modules depending on `crate::zkp`
+// can compile without pulling in Arkworks or heavy cryptographic dependencies.
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 

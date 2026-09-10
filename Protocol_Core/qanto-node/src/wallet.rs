@@ -1,7 +1,7 @@
 //! --- Qanto Wallet ---
 //! v0.1.0 - Basic Wallet Implementation
-//! This version implements a basic wallet with mnemonic generation, key derivation,
-//! and encryption/decryption of wallet files.
+//! This version implements a basic wallet with mnemonic generation, key
+//! derivation, and encryption/decryption of wallet files.
 //!
 //! Features:
 //! - Mnemonic generation and seed derivation
@@ -11,23 +11,31 @@
 //! - Storage of Ed25519 and post-quantum keys
 //! - Serialization and deserialization of wallet files
 
-use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
-use crate::qanto_compat::ed25519_dalek::{
-    Signer, SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey,
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
 };
-use aes_gcm::aead::{Aead, AeadCore, OsRng};
-use aes_gcm::{Aes256Gcm, Key, KeyInit, Nonce};
+
+use aes_gcm::{
+    aead::{Aead, AeadCore, OsRng},
+    Aes256Gcm, Key, KeyInit, Nonce,
+};
 use anyhow::Result;
 use argon2::{password_hash::SaltString, Argon2};
 use bip39::Mnemonic;
 use rand::Rng;
 use secrecy::{ExposeSecret, Secret, SecretVec};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
 use typenum::Unsigned;
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::{
+    post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey},
+    qanto_compat::ed25519_dalek::{
+        Signer, SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey,
+    },
+};
 
 // Bump the version to reflect the file format change from the security fix.
 const WALLET_FILE_VERSION: u8 = 5;
@@ -138,9 +146,9 @@ impl Wallet {
         Self::from_mnemonic(mnemonic.to_string().as_str())
     }
 
-    /// Imports a wallet from a 32-byte or 64-byte hex-encoded Ed25519 private key.
-    /// The canonical post-quantum keypair is deterministically derived so
-    /// repeated imports preserve the same protocol address.
+    /// Imports a wallet from a 32-byte or 64-byte hex-encoded Ed25519 private
+    /// key. The canonical post-quantum keypair is deterministically derived
+    /// so repeated imports preserve the same protocol address.
     pub fn from_private_key(private_key_hex: &str) -> Result<Self, WalletError> {
         let key_bytes = hex::decode(private_key_hex.trim())?;
 

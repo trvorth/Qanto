@@ -1,36 +1,44 @@
 // tx_flood: High-concurrency transaction flooder for Qanto
-// Enhanced for 10M+ TPS with lock-free UTXO pools and optimized parallel processing
+// Enhanced for 10M+ TPS with lock-free UTXO pools and optimized parallel
+// processing
+
+use std::{
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use clap::Parser;
 use crossbeam::queue::SegQueue;
+use my_blockchain::qanto_hash;
+use qanto::{
+    transaction::{
+        calculate_dynamic_fee, Input, Output, Transaction, TransactionConfig, TransactionError,
+        TransactionKind,
+    },
+    types::{HomomorphicEncrypted, UTXO},
+};
+use qanto_consensus_primitives::consensus_parameters::ConsensusParametersV2;
+use qanto_core::qanto_native_crypto::QantoPQPrivateKey;
 use rayon::prelude::*;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::sync::{
-    atomic::{AtomicU64, AtomicUsize, Ordering},
-    Arc,
-};
-use std::time::{Duration, Instant};
 use sysinfo::System;
-use tokio::sync::RwLock;
-use tokio::task::JoinSet;
-use tokio::time::{interval, sleep};
-
-use my_blockchain::qanto_hash;
-use qanto::transaction::{
-    calculate_dynamic_fee, Input, Output, Transaction, TransactionConfig, TransactionError,
-    TransactionKind,
+use tokio::{
+    sync::RwLock,
+    task::JoinSet,
+    time::{interval, sleep},
 };
-use qanto::types::{HomomorphicEncrypted, UTXO};
-use qanto_consensus_primitives::consensus_parameters::ConsensusParametersV2;
-use qanto_core::qanto_native_crypto::QantoPQPrivateKey;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "tx_flood",
     version = "0.2.0",
-    about = "Flood the Qanto node with valid transactions and report metrics - Enhanced for 10M+ TPS"
+    about = "Flood the Qanto node with valid transactions and report metrics - Enhanced for 10M+ \
+             TPS"
 )]
 struct Args {
     #[arg(long, default_value = "http://127.0.0.1:8080")]
@@ -209,7 +217,8 @@ async fn submit_tx_batch(
         ));
     }
 
-    // Try to parse the JSON response; if it fails, return the raw body for visibility
+    // Try to parse the JSON response; if it fails, return the raw body for
+    // visibility
     match serde_json::from_str::<BatchSubmitResponse>(&body) {
         Ok(br) => Ok((br, payload_len)),
         Err(e) => {
@@ -256,7 +265,8 @@ async fn build_funding_tx(
     }
     let spendable = split_amount.saturating_sub(fee);
 
-    // Prevent zero-value outputs: cap output count by spendable amount and ensure all outputs > 0
+    // Prevent zero-value outputs: cap output count by spendable amount and ensure
+    // all outputs > 0
     let effective_outputs = outputs_count.max(1).min(spendable as usize);
     let base = if effective_outputs > 0 {
         spendable / effective_outputs as u128
@@ -492,7 +502,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(e) => {
                 println!(
-                    "Failed to fetch UTXOs for genesis address: {e}; falling back to assumed genesis UTXO."
+                    "Failed to fetch UTXOs for genesis address: {e}; falling back to assumed \
+                     genesis UTXO."
                 );
                 vec![infer_genesis_utxo(&args.genesis_address)]
             }
@@ -522,7 +533,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or_else(|| "No funding UTXOs for genesis address".to_string())?;
     let tx_timestamps = Arc::new(RwLock::new(HashMap::new()));
 
-    // Create more initial UTXOs for better parallelism using a dynamic multi-stage split
+    // Create more initial UTXOs for better parallelism using a dynamic multi-stage
+    // split
     let target_utxos = (args.tps * 10).clamp(100, 10000) as usize;
     println!("Target UTXO pool size: {target_utxos}");
 
@@ -531,7 +543,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     while current_utxos.len() < target_utxos {
         let current_len = current_utxos.len();
-        // Calculate factor: how much to split each UTXO (factor <= 10 to fit in txn limits)
+        // Calculate factor: how much to split each UTXO (factor <= 10 to fit in txn
+        // limits)
         let factor = target_utxos.div_ceil(current_len).min(10);
         if factor <= 1 {
             break;
@@ -573,7 +586,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                             return Err(e);
                         }
-                        println!("Warning: Pre-split batch submission failed (attempt {attempts}/5): {e}. Retrying in 3s...");
+                        println!(
+                            "Warning: Pre-split batch submission failed (attempt {attempts}/5): \
+                             {e}. Retrying in 3s..."
+                        );
                         sleep(Duration::from_secs(3)).await;
                     }
                 }
@@ -592,7 +608,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if curr_stats.block_count > start_stats.block_count && curr_stats.mempool_size == 0
                 {
                     println!(
-                        "Stage {stage} confirmed (block height advanced from {} to {}, mempool empty).",
+                        "Stage {stage} confirmed (block height advanced from {} to {}, mempool \
+                         empty).",
                         start_stats.block_count, curr_stats.block_count
                     );
                     break;
@@ -816,7 +833,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     } else {
                         failed.fetch_add(1, Ordering::Relaxed);
-                        // Recycle original input UTXO only if the transaction was actually rejected or never acknowledged
+                        // Recycle original input UTXO only if the transaction was actually rejected
+                        // or never acknowledged
                         new_utxos.push(orig_utxo.clone());
                     }
                 }
@@ -921,7 +939,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Submitted: {total} | Failed: {failed_n}");
     println!("Average Submission Latency: {avg_lat} ms");
     println!("P50 Latency: {p50:.2} ms | P90 Latency: {p90:.2} ms | P99 Latency: {p99:.2} ms");
-    println!("Write Throughput: {mb_per_sec:.2} MB/s ({mbit_per_sec:.2} Mb/s) | Total Sent: {total_mb:.2} MB");
+    println!(
+        "Write Throughput: {mb_per_sec:.2} MB/s ({mbit_per_sec:.2} Mb/s) | Total Sent: \
+         {total_mb:.2} MB"
+    );
     println!("Peak RSS Memory: {peak_rss_mb:.2} MB | Final RSS Memory: {final_rss_mb:.2} MB");
     println!("Estimated Blocks Per Second: {confirmed_bps} (Δ blocks: {confirmed_blocks})");
     println!(

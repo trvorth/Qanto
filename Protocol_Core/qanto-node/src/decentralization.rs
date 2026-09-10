@@ -14,12 +14,14 @@
 
 #![allow(clippy::manual_checked_ops)]
 
-use crate::consensus::{Consensus, ConsensusError};
-use crate::metrics::QantoMetrics;
-
-use crate::qanto_net::{NetworkMessage, PeerId, QantoNetServer};
-use crate::qantodag::{QantoBlock as DagBlock, QantoDAG};
 use qanto_core::qanto_net as core_net;
+
+use crate::{
+    consensus::{Consensus, ConsensusError},
+    metrics::QantoMetrics,
+    qanto_net::{NetworkMessage, PeerId, QantoNetServer},
+    qantodag::{QantoBlock as DagBlock, QantoDAG},
+};
 
 fn to_core_block(block: &DagBlock) -> core_net::QantoBlock {
     core_net::QantoBlock {
@@ -28,21 +30,25 @@ fn to_core_block(block: &DagBlock) -> core_net::QantoBlock {
         ..Default::default()
     }
 }
-use crate::saga::{GovernanceProposal, PalletSaga};
-use crate::transaction::Transaction;
-use crate::zkp::{ZKProof, ZKProofSystem};
+use std::{
+    collections::VecDeque,
+    sync::{atomic::Ordering, Arc},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
+
+use crate::{
+    saga::{GovernanceProposal, PalletSaga},
+    transaction::Transaction,
+    zkp::{ZKProof, ZKProofSystem},
+};
 
 // --- Decentralization Constants ---
 const MIN_VALIDATOR_COUNT: usize = 21;
@@ -831,11 +837,16 @@ impl DecentralizationEngine {
             }
         }
 
-        info!("Diversity-based validator rotation completed for epoch {} with enhanced geographic and performance distribution", epoch);
+        info!(
+            "Diversity-based validator rotation completed for epoch {} with enhanced geographic \
+             and performance distribution",
+            epoch
+        );
         Ok(())
     }
 
-    /// Select diverse validators based on geographic distribution, performance, and stake
+    /// Select diverse validators based on geographic distribution, performance,
+    /// and stake
     async fn select_diverse_validators(
         &self,
         all_validators: &[ValidatorInfo],
@@ -857,7 +868,8 @@ impl DecentralizationEngine {
         Ok(selected)
     }
 
-    /// Score all validators based on performance, stake, diversity, and rotation factors
+    /// Score all validators based on performance, stake, diversity, and
+    /// rotation factors
     async fn score_validators(
         &self,
         all_validators: &[ValidatorInfo],
@@ -907,7 +919,8 @@ impl DecentralizationEngine {
         Ok(scored_validators)
     }
 
-    /// Apply diversity and stake concentration constraints to validator selection
+    /// Apply diversity and stake concentration constraints to validator
+    /// selection
     async fn apply_diversity_constraints(
         &self,
         scored_validators: Vec<(ValidatorInfo, u128)>,
@@ -927,7 +940,7 @@ impl DecentralizationEngine {
                 .validator_meets_constraints(validator, &selected, &geographic_counts, target_count)
                 .await?
             {
-                let (country, _, _) = self
+                let (country, ..) = self
                     .extract_geographic_info(&validator.network_address)
                     .await;
 
@@ -956,7 +969,7 @@ impl DecentralizationEngine {
         geographic_counts: &HashMap<String, usize>,
         target_count: usize,
     ) -> Result<bool, DecentralizationError> {
-        let (country, _, _) = self
+        let (country, ..) = self
             .extract_geographic_info(&validator.network_address)
             .await;
 
@@ -1042,7 +1055,8 @@ impl DecentralizationEngine {
         ((country_bonus + region_bonus) / 2).min(3 * crate::QANTO_SCALE) // Cap at 3.0 to prevent extreme values
     }
 
-    /// Select validators for a specific epoch using comprehensive selection criteria
+    /// Select validators for a specific epoch using comprehensive selection
+    /// criteria
     #[instrument(skip(self))]
     pub async fn select_validators_for_epoch(
         &self,
@@ -2111,7 +2125,8 @@ impl DecentralizationEngine {
                 let ln_k = ((128 - k.leading_zeros() as u128) * crate::QANTO_SCALE) / 30;
                 (ln_n * crate::QANTO_SCALE) / ln_k
             } else {
-                crate::QANTO_SCALE * 10 // Synthetic high value for low connectivity
+                crate::QANTO_SCALE * 10 // Synthetic high value for low
+                                        // connectivity
             }
         } else {
             u128::MAX // Infinity replacement

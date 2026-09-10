@@ -20,16 +20,16 @@
 //! robust validation logic to ensure that all configured parameters
 //! are sane and within operational limits for a standalone system.
 
+use std::{fs, net::SocketAddr, path::Path};
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::net::SocketAddr;
-use std::path::Path;
 use sysinfo::System;
 use thiserror::Error;
 
 // --- Constants for Validation ---
-// EVOLVED: Time is now in MILLISECONDS to support high BPS (32+ BPS = <31ms block time)
+// EVOLVED: Time is now in MILLISECONDS to support high BPS (32+ BPS = <31ms
+// block time)
 const MIN_TARGET_BLOCK_TIME: u64 = 25; // Minimum 25ms block time (~40 BPS)
 const MAX_TARGET_BLOCK_TIME: u64 = 15000; // Maximum 15 seconds
 const MAX_PEERS: usize = 128;
@@ -129,9 +129,11 @@ pub struct Config {
     // --- Adaptive Difficulty Configuration ---
     pub block_target_ms: Option<u64>, // Target block time in milliseconds
     pub solve_timeout_ms: Option<u64>, // Mining timeout in milliseconds
-    pub difficulty_max_adjust_pct: Option<u64>, // Maximum difficulty adjustment percentage (scaled 1e9)
-    pub difficulty_smoothing_factor: Option<u64>, // Smoothing factor for difficulty adjustments (scaled 1e9)
-    pub difficulty_min: Option<u64>,              // Minimum difficulty value
+    pub difficulty_max_adjust_pct: Option<u64>, /* Maximum difficulty adjustment percentage
+                                       * (scaled 1e9) */
+    pub difficulty_smoothing_factor: Option<u64>, /* Smoothing factor for difficulty adjustments
+                                                   * (scaled 1e9) */
+    pub difficulty_min: Option<u64>, // Minimum difficulty value
 
     // --- Memory & Profiling Configuration ---
     pub db_cache_bytes: Option<usize>, // Database cache size in bytes
@@ -170,11 +172,12 @@ pub struct Config {
     pub dev_fee_rate: Option<u64>,
 
     /// When true, the ΛΣ-ΩMEGA pre-transaction stability gate is disabled.
-    /// This is a local node policy (NOT a consensus rule): ΩMEGA's accept/reject
-    /// decision is node-local and is not part of block finalization. On a fresh
-    /// testnet the gate's entropy heuristic rejects every transaction, which
-    /// makes value transfer unusable. Local/testnet configs set this to `true`;
-    /// production deployments should keep it `false` and rely on the gate.
+    /// This is a local node policy (NOT a consensus rule): ΩMEGA's
+    /// accept/reject decision is node-local and is not part of block
+    /// finalization. On a fresh testnet the gate's entropy heuristic
+    /// rejects every transaction, which makes value transfer unusable.
+    /// Local/testnet configs set this to `true`; production deployments
+    /// should keep it `false` and rely on the gate.
     #[serde(default)]
     pub omega_disabled: bool,
 
@@ -199,7 +202,8 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct LoggingConfig {
     pub level: String,
-    /// Enable block celebration logging (default: false in production, true in dev)
+    /// Enable block celebration logging (default: false in production, true in
+    /// dev)
     #[serde(default)]
     pub enable_block_celebrations: bool,
     /// Log level for celebration messages ("debug" or "info")
@@ -319,7 +323,8 @@ impl Default for Config {
             memory_soft_limit: None,
             memory_hard_limit: None,
             dev_fee_rate: Some(0), // V2 allocations replace configurable coinbase dev fees
-            omega_disabled: true, // local default: ΩMEGA gate disabled so value transfer works out-of-the-box
+            omega_disabled: true,  /* local default: ΩMEGA gate disabled so value transfer works
+                                    * out-of-the-box */
 
             // --- File & Database Paths ---
             data_dir: "./data".to_string(),
@@ -465,7 +470,8 @@ impl Config {
         }
     }
 
-    /// Get optimized thread count based on system resources and free-tier constraints
+    /// Get optimized thread count based on system resources and free-tier
+    /// constraints
     fn get_optimized_thread_count() -> usize {
         let cpu_count = num_cpus::get();
         let available_memory_gb = Self::get_available_memory_gb();
@@ -526,8 +532,10 @@ impl Config {
             // --- Adaptive Difficulty Configuration ---
             block_target_ms: Some(2000), // 2 seconds for free-tier stability
             solve_timeout_ms: Some(60000), // 1 minute timeout for free-tier
-            difficulty_max_adjust_pct: Some(100_000_000), // Conservative 10% adjustment (scaled 1e9)
-            difficulty_smoothing_factor: Some(200_000_000), // More smoothing (20%) for stability (scaled 1e9)
+            difficulty_max_adjust_pct: Some(100_000_000), /* Conservative 10% adjustment (scaled
+                                          * 1e9) */
+            difficulty_smoothing_factor: Some(200_000_000), /* More smoothing (20%) for stability
+                                                             * (scaled 1e9) */
             difficulty_min: Some(1),
 
             // --- Memory & Profiling Configuration ---
@@ -544,13 +552,14 @@ impl Config {
 
             num_chains: 1, // Single chain for simplicity
             mining_chain_id: 0,
-            mining_interval_ms: Some(60000), // Conservative 1-minute intervals for free-tier (converted to ms)
+            mining_interval_ms: Some(60000), /* Conservative 1-minute intervals for free-tier
+                                              * (converted to ms) */
             dummy_tx_interval_ms: Some(30000), // Conservative dummy TX generation (converted to ms)
-            dummy_tx_per_cycle: Some(100),   // Limited dummy TX for free-tier
-            mempool_max_age_secs: Some(300), // 5-minute mempool age for free-tier
+            dummy_tx_per_cycle: Some(100),     // Limited dummy TX for free-tier
+            mempool_max_age_secs: Some(300),   // 5-minute mempool age for free-tier
             mempool_max_size_bytes: Some(1024 * 1024), // 1MB mempool for free-tier
-            mempool_max_size: Some(500),     // 500 transactions for free-tier
-            mempool_batch_size: Some(100),   // Conservative batch size for free-tier
+            mempool_max_size: Some(500),       // 500 transactions for free-tier
+            mempool_batch_size: Some(100),     // Conservative batch size for free-tier
             mempool_backpressure_threshold: Some(800_000_000), // 80% threshold for free-tier
 
             // --- TX Generator Backpressure Configuration ---
@@ -559,7 +568,8 @@ impl Config {
             memory_soft_limit: Some(SOFT_MEMORY_LIMIT), // 8MB soft limit
             memory_hard_limit: Some(HARD_MEMORY_LIMIT), // 10MB hard limit
             dev_fee_rate: Some(0),   // V2 allocations replace configurable coinbase dev fees
-            omega_disabled: true, // testnet/free-tier default: ΩMEGA gate disabled for usable transfers
+            omega_disabled: true,    /* testnet/free-tier default: ΩMEGA gate disabled for usable
+                                      * transfers */
 
             // --- File & Database Paths ---
             data_dir: "./data".to_string(),
@@ -623,7 +633,8 @@ impl Config {
             adaptive_mining_enabled: false, // Disabled by default, can be enabled via CLI
 
             // --- Producer Configuration ---
-            producer_type: Some("decoupled".to_string()), // Use decoupled producer for high performance
+            producer_type: Some("decoupled".to_string()), /* Use decoupled producer for high
+                                                           * performance */
 
             // --- Telemetry Configuration ---
             hash_rate_interval_secs: Some(1), // Fast telemetry for high performance
@@ -633,7 +644,8 @@ impl Config {
             block_target_ms: Some(31),     // 31ms for 32+ BPS
             solve_timeout_ms: Some(10000), // 10 second timeout for high performance
             difficulty_max_adjust_pct: Some(500_000_000), // Aggressive 50% adjustment (scaled 1e9)
-            difficulty_smoothing_factor: Some(50_000_000), // Minimal smoothing (5%) for responsiveness (scaled 1e9)
+            difficulty_smoothing_factor: Some(50_000_000), /* Minimal smoothing (5%) for
+                                            * responsiveness (scaled 1e9) */
             difficulty_min: Some(1000),
 
             // --- Memory & Profiling Configuration ---
@@ -651,17 +663,21 @@ impl Config {
             num_chains: 4, // Multiple chains for parallel processing
             mining_chain_id: 0,
             mining_interval_ms: Some(1000), // Fast mining intervals (converted to ms)
-            dummy_tx_interval_ms: Some(1000), // Fast dummy TX generation for testing (converted to ms)
+            dummy_tx_interval_ms: Some(1000), /* Fast dummy TX generation for testing (converted to
+                                             * ms) */
             dummy_tx_per_cycle: Some(100000), // High dummy TX volume for stress testing
             mempool_max_age_secs: Some(60),   // 1-minute mempool age for high throughput
-            mempool_max_size_bytes: Some(mempool_size), // Dynamic mempool size based on available memory
-            mempool_max_size: Some(10000),              // 10,000 transactions for high performance
-            mempool_batch_size: Some(500000), // Large batch size for 10M TPS (312,500 tx/block * 1.6 buffer)
+            mempool_max_size_bytes: Some(mempool_size), /* Dynamic mempool size based on
+                                               * available memory */
+            mempool_max_size: Some(10000), // 10,000 transactions for high performance
+            mempool_batch_size: Some(500000), /* Large batch size for 10M TPS (312,500 tx/block *
+                                            * 1.6 buffer) */
             mempool_backpressure_threshold: Some(750_000_000), // 75% threshold for high performance
 
             // --- TX Generator Backpressure Configuration ---
             tx_batch_size: Some(100000), // Large TX batch size for high throughput
-            adaptive_batch_threshold: Some(800_000_000), // 80% memory threshold for adaptive batching
+            adaptive_batch_threshold: Some(800_000_000), /* 80% memory threshold for adaptive
+                                          * batching */
             memory_soft_limit: Some(memory_soft_limit),
             memory_hard_limit: Some(memory_hard_limit),
             dev_fee_rate: Some(0), // V2 allocations replace configurable coinbase dev fees
@@ -743,12 +759,13 @@ impl Config {
         Ok(())
     }
 
-    /// CONFIG-002 helper: emit a prominent warning when an administrative listener
-    /// is bound to a non-loopback interface.
+    /// CONFIG-002 helper: emit a prominent warning when an administrative
+    /// listener is bound to a non-loopback interface.
     ///
-    /// `is_loopback()` covers 127.0.0.0/8 and ::1. Everything else — including the
-    /// wildcard binds 0.0.0.0 and :: — is treated as publicly reachable, since the
-    /// wildcard accepts connections on every interface the host owns.
+    /// `is_loopback()` covers 127.0.0.0/8 and ::1. Everything else — including
+    /// the wildcard binds 0.0.0.0 and :: — is treated as publicly
+    /// reachable, since the wildcard accepts connections on every interface
+    /// the host owns.
     fn warn_if_publicly_bound(field: &str, addr: &SocketAddr) {
         if addr.ip().is_loopback() {
             return;
@@ -756,12 +773,11 @@ impl Config {
 
         let wildcard = addr.ip().is_unspecified();
         log::warn!(
-            "SECURITY: config `{field}` is bound to {addr}, which is NOT loopback{}. \
-             This publishes an unauthenticated administrative surface to the network. \
-             The gRPC RPC stack additionally carries an unresolved HTTP/2 advisory \
-             (RUSTSEC-2026-0258, h2 0.3.x via tonic 0.11), whose only current mitigation \
-             is a loopback bind. Use 127.0.0.1 unless this exposure is intentional and \
-             firewalled.",
+            "SECURITY: config `{field}` is bound to {addr}, which is NOT loopback{}. This \
+             publishes an unauthenticated administrative surface to the network. The gRPC RPC \
+             stack additionally carries an unresolved HTTP/2 advisory (RUSTSEC-2026-0258, h2 \
+             0.3.x via tonic 0.11), whose only current mitigation is a loopback bind. Use \
+             127.0.0.1 unless this exposure is intentional and firewalled.",
             if wildcard {
                 " (wildcard: accepts connections on every interface)"
             } else {
@@ -878,7 +894,8 @@ impl Config {
                 || hex::decode(manifest_hash).is_err()
             {
                 return Err(ConfigError::Validation(
-                    "genesis_manifest_hash must be a nonzero canonical 32-byte lowercase hexadecimal commitment"
+                    "genesis_manifest_hash must be a nonzero canonical 32-byte lowercase \
+                     hexadecimal commitment"
                         .to_string(),
                 ));
             }
@@ -900,7 +917,8 @@ impl Config {
         if let Some(mining_interval) = self.mining_interval_ms {
             if !(MIN_MINING_INTERVAL_MS..=MAX_MINING_INTERVAL_MS).contains(&mining_interval) {
                 return Err(ConfigError::Validation(format!(
-                    "mining_interval_ms must be between {MIN_MINING_INTERVAL_MS} and {MAX_MINING_INTERVAL_MS} milliseconds"
+                    "mining_interval_ms must be between {MIN_MINING_INTERVAL_MS} and \
+                     {MAX_MINING_INTERVAL_MS} milliseconds"
                 )));
             }
         }
@@ -908,7 +926,8 @@ impl Config {
         if let Some(dummy_tx_interval) = self.dummy_tx_interval_ms {
             if !(MIN_DUMMY_TX_INTERVAL_MS..=MAX_DUMMY_TX_INTERVAL_MS).contains(&dummy_tx_interval) {
                 return Err(ConfigError::Validation(format!(
-                    "dummy_tx_interval_ms must be between {MIN_DUMMY_TX_INTERVAL_MS} and {MAX_DUMMY_TX_INTERVAL_MS} milliseconds"
+                    "dummy_tx_interval_ms must be between {MIN_DUMMY_TX_INTERVAL_MS} and \
+                     {MAX_DUMMY_TX_INTERVAL_MS} milliseconds"
                 )));
             }
         }
@@ -916,7 +935,8 @@ impl Config {
         if let Some(dummy_tx_per_cycle) = self.dummy_tx_per_cycle {
             if !(MIN_DUMMY_TX_PER_CYCLE..=MAX_DUMMY_TX_PER_CYCLE).contains(&dummy_tx_per_cycle) {
                 return Err(ConfigError::Validation(format!(
-                    "dummy_tx_per_cycle must be between {MIN_DUMMY_TX_PER_CYCLE} and {MAX_DUMMY_TX_PER_CYCLE}"
+                    "dummy_tx_per_cycle must be between {MIN_DUMMY_TX_PER_CYCLE} and \
+                     {MAX_DUMMY_TX_PER_CYCLE}"
                 )));
             }
         }
@@ -924,7 +944,8 @@ impl Config {
         if let Some(mempool_max_age) = self.mempool_max_age_secs {
             if !(MIN_MEMPOOL_MAX_AGE..=MAX_MEMPOOL_MAX_AGE).contains(&mempool_max_age) {
                 return Err(ConfigError::Validation(format!(
-                    "mempool_max_age_secs must be between {MIN_MEMPOOL_MAX_AGE} and {MAX_MEMPOOL_MAX_AGE} seconds"
+                    "mempool_max_age_secs must be between {MIN_MEMPOOL_MAX_AGE} and \
+                     {MAX_MEMPOOL_MAX_AGE} seconds"
                 )));
             }
         }
@@ -932,7 +953,8 @@ impl Config {
         if let Some(mempool_max_size) = self.mempool_max_size_bytes {
             if !(MIN_MEMPOOL_MAX_SIZE..=MAX_MEMPOOL_MAX_SIZE).contains(&mempool_max_size) {
                 return Err(ConfigError::Validation(format!(
-                    "mempool_max_size_bytes must be between {MIN_MEMPOOL_MAX_SIZE} and {MAX_MEMPOOL_MAX_SIZE} bytes"
+                    "mempool_max_size_bytes must be between {MIN_MEMPOOL_MAX_SIZE} and \
+                     {MAX_MEMPOOL_MAX_SIZE} bytes"
                 )));
             }
         }
@@ -940,7 +962,8 @@ impl Config {
         if let Some(mempool_batch_size) = self.mempool_batch_size {
             if !(MIN_MEMPOOL_BATCH_SIZE..=MAX_MEMPOOL_BATCH_SIZE).contains(&mempool_batch_size) {
                 return Err(ConfigError::Validation(format!(
-                    "mempool_batch_size must be between {MIN_MEMPOOL_BATCH_SIZE} and {MAX_MEMPOOL_BATCH_SIZE}"
+                    "mempool_batch_size must be between {MIN_MEMPOOL_BATCH_SIZE} and \
+                     {MAX_MEMPOOL_BATCH_SIZE}"
                 )));
             }
         }
@@ -950,7 +973,8 @@ impl Config {
                 .contains(&mempool_backpressure_threshold)
             {
                 return Err(ConfigError::Validation(format!(
-                    "mempool_backpressure_threshold must be between {MIN_MEMPOOL_BACKPRESSURE_THRESHOLD} and {MAX_MEMPOOL_BACKPRESSURE_THRESHOLD}"
+                    "mempool_backpressure_threshold must be between \
+                     {MIN_MEMPOOL_BACKPRESSURE_THRESHOLD} and {MAX_MEMPOOL_BACKPRESSURE_THRESHOLD}"
                 )));
             }
         }
@@ -972,7 +996,8 @@ impl Config {
                 .contains(&adaptive_batch_threshold)
             {
                 return Err(ConfigError::Validation(format!(
-                    "adaptive_batch_threshold must be between {MIN_ADAPTIVE_BATCH_THRESHOLD} and {MAX_ADAPTIVE_BATCH_THRESHOLD}"
+                    "adaptive_batch_threshold must be between {MIN_ADAPTIVE_BATCH_THRESHOLD} and \
+                     {MAX_ADAPTIVE_BATCH_THRESHOLD}"
                 )));
             }
         }
@@ -1132,8 +1157,8 @@ impl Config {
             // Should be at least 10x block time
             if mempool_max_age_ms < self.target_block_time * 10 {
                 return Err(ConfigError::Validation(format!(
-                    "mempool_max_age_secs ({}s) is too small relative to target_block_time ({}ms). \
-                     Mempool max age should be at least 10x target block time ({}ms)",
+                    "mempool_max_age_secs ({}s) is too small relative to target_block_time \
+                     ({}ms). Mempool max age should be at least 10x target block time ({}ms)",
                     mempool_max_age_secs,
                     self.target_block_time,
                     self.target_block_time * 10
@@ -1159,8 +1184,9 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tempfile::tempdir;
+
+    use super::*;
 
     #[test]
     fn rejects_unknown_top_level_fields() {
@@ -1253,8 +1279,9 @@ mod tests {
     // guarantee and the classification logic that drives the warning.
 
     /// Positive control: every shipped profile must keep the administrative
-    /// listeners on loopback. If a future edit changes a default to 0.0.0.0, this
-    /// fails rather than silently publishing an unauthenticated surface.
+    /// listeners on loopback. If a future edit changes a default to 0.0.0.0,
+    /// this fails rather than silently publishing an unauthenticated
+    /// surface.
     #[test]
     fn shipped_profiles_bind_admin_listeners_to_loopback() {
         for (name, config) in [
@@ -1274,21 +1301,21 @@ mod tests {
 
             assert!(
                 api.ip().is_loopback(),
-                "CONFIG-002 REGRESSION: profile `{name}` binds api_address to {api}, \
-                 which is not loopback. This publishes an unauthenticated admin surface."
+                "CONFIG-002 REGRESSION: profile `{name}` binds api_address to {api}, which is not \
+                 loopback. This publishes an unauthenticated admin surface."
             );
             assert!(
                 rpc.ip().is_loopback(),
-                "CONFIG-002 REGRESSION: profile `{name}` binds rpc.address to {rpc}, \
-                 which is not loopback. The loopback bind is the only mitigation for \
-                 RUSTSEC-2026-0258 in the gRPC stack."
+                "CONFIG-002 REGRESSION: profile `{name}` binds rpc.address to {rpc}, which is not \
+                 loopback. The loopback bind is the only mitigation for RUSTSEC-2026-0258 in the \
+                 gRPC stack."
             );
         }
     }
 
-    /// Negative control: the classifier must actually distinguish public binds from
-    /// loopback ones. Without this, `warn_if_publicly_bound` could return early for
-    /// every input and the test above would still pass.
+    /// Negative control: the classifier must actually distinguish public binds
+    /// from loopback ones. Without this, `warn_if_publicly_bound` could
+    /// return early for every input and the test above would still pass.
     #[test]
     fn public_bind_classification_distinguishes_loopback() {
         // Loopback forms — must NOT be treated as public.
@@ -1310,8 +1337,8 @@ mod tests {
             let parsed: SocketAddr = addr.parse().expect("test address must parse");
             assert!(
                 !parsed.ip().is_loopback(),
-                "CONFIG-002 REGRESSION: {addr} must NOT classify as loopback, \
-                 otherwise a public bind would be silently accepted"
+                "CONFIG-002 REGRESSION: {addr} must NOT classify as loopback, otherwise a public \
+                 bind would be silently accepted"
             );
         }
 
@@ -1326,10 +1353,11 @@ mod tests {
         }
     }
 
-    /// A publicly-bound admin listener must still pass `validate()`. The CONFIG-002
-    /// remediation is deliberately a warning, not a hard failure — binding a public
-    /// interface is a legitimate sentry/relay choice. This pins that decision so a
-    /// future change to a hard error is a conscious one.
+    /// A publicly-bound admin listener must still pass `validate()`. The
+    /// CONFIG-002 remediation is deliberately a warning, not a hard failure
+    /// — binding a public interface is a legitimate sentry/relay choice.
+    /// This pins that decision so a future change to a hard error is a
+    /// conscious one.
     #[test]
     fn public_admin_bind_warns_but_does_not_fail_validation() {
         let mut config = Config::default();

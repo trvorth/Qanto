@@ -5,9 +5,13 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::error::{RelayerError, RelayerResult};
-use crate::ports::types::EthLog as PortEthLog;
-use crate::ports::{AssetLockedEvent, BlockHeader, SourceChainGateway, TransactionReceipt};
+use crate::{
+    error::{RelayerError, RelayerResult},
+    ports::{
+        types::EthLog as PortEthLog, AssetLockedEvent, BlockHeader, SourceChainGateway,
+        TransactionReceipt,
+    },
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

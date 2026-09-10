@@ -9,12 +9,10 @@
 //! - Peer scoring (P1-D)
 //! - Block creation candidate (P1-C)
 
+use std::{hint::black_box, time::Duration};
+
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
-use std::hint::black_box;
-use std::time::Duration;
-
 use libp2p::PeerId;
-
 // Import publicly exported types from the qanto library crate
 use qanto::{
     protocol::compact_block::ShortId, protocol::peer_scoring::PeerScoring, qantodag::QantoBlock,

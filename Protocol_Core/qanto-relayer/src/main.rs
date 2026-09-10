@@ -1,19 +1,20 @@
 //! QANTO Cross-Chain Relayer Daemon
-//! Polls an EVM JSON-RPC endpoint for bridge lock events and forwards validated claim payloads.
+//! Polls an EVM JSON-RPC endpoint for bridge lock events and forwards validated
+//! claim payloads.
+#![allow(clippy::incompatible_msrv)]
 
-use std::collections::HashSet;
-use std::env;
-use std::time::Duration;
 
-use k256::ecdsa::signature::hazmat::PrehashSigner;
-use k256::ecdsa::{RecoveryId, Signature, SigningKey, VerifyingKey};
+use std::{collections::HashSet, env, time::Duration};
+
+use k256::ecdsa::{
+    signature::hazmat::PrehashSigner, RecoveryId, Signature, SigningKey, VerifyingKey,
+};
 use qanto_zk_sdk::{
     bridge_claim_signing_hash, build_bridge_claim_request, generate_bridge_proof_bundle,
     BridgeClaimRequest, BridgeEventWitness,
 };
 use reqwest::Client;
-use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use sha3::{Digest, Keccak256};
 use tokio::time::sleep;

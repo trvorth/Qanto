@@ -4,11 +4,13 @@
 //!
 //! Measures insert, remove, and prioritization throughput for the mempool.
 
+use std::{hint::black_box, time::Duration};
+
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
-use qanto::mempool::{Mempool, OptimizedMempool, PrioritizedTransaction};
-use qanto::transaction::Transaction;
-use std::hint::black_box;
-use std::time::Duration;
+use qanto::{
+    mempool::{Mempool, OptimizedMempool, PrioritizedTransaction},
+    transaction::Transaction,
+};
 
 /// Create a dummy transaction with a unique ID
 fn create_dummy_tx(index: u64) -> Transaction {
@@ -32,10 +34,8 @@ fn bench_optimized_mempool_insert(c: &mut Criterion) {
         group.bench_function(format!("insert_{count}"), |b| {
             b.iter_batched(
                 || {
-                    let mempool = OptimizedMempool::new(
-                        Duration::from_secs(3600),
-                        100 * 1024 * 1024,
-                    );
+                    let mempool =
+                        OptimizedMempool::new(Duration::from_secs(3600), 100 * 1024 * 1024);
                     let txs: Vec<Transaction> = (0..count).map(create_dummy_tx).collect();
                     (mempool, txs)
                 },
@@ -67,10 +67,8 @@ fn bench_optimized_mempool_get_transactions(c: &mut Criterion) {
         group.bench_function(format!("get_transactions_{count}"), |b| {
             b.iter_batched(
                 || {
-                    let mempool = OptimizedMempool::new(
-                        Duration::from_secs(3600),
-                        100 * 1024 * 1024,
-                    );
+                    let mempool =
+                        OptimizedMempool::new(Duration::from_secs(3600), 100 * 1024 * 1024);
                     for i in 0..count {
                         let tx = create_dummy_tx(i);
                         let _ = rt.block_on(mempool.add_transaction(tx));
@@ -102,10 +100,7 @@ fn bench_optimized_mempool_size(c: &mut Criterion) {
     group.bench_function("size_after_1000_inserts", |b| {
         b.iter_batched(
             || {
-                let mempool = OptimizedMempool::new(
-                    Duration::from_secs(3600),
-                    100 * 1024 * 1024,
-                );
+                let mempool = OptimizedMempool::new(Duration::from_secs(3600), 100 * 1024 * 1024);
                 for i in 0..1000 {
                     let tx = create_dummy_tx(i);
                     let _ = rt.block_on(mempool.add_transaction(tx));
@@ -136,10 +131,7 @@ fn bench_mempool_fee_threshold(c: &mut Criterion) {
     group.bench_function("dynamic_fee_threshold", |b| {
         b.iter_batched(
             || {
-                let mempool = OptimizedMempool::new(
-                    Duration::from_secs(3600),
-                    100 * 1024 * 1024,
-                );
+                let mempool = OptimizedMempool::new(Duration::from_secs(3600), 100 * 1024 * 1024);
                 for i in 0..500 {
                     let tx = create_dummy_tx(i);
                     let _ = rt.block_on(mempool.add_transaction(tx));

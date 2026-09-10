@@ -1,6 +1,8 @@
-use qanto::persistence::{balance_key, decode_balance, decode_utxo, utxos_prefix};
-use qanto::qanto_storage::QantoStorage;
-use qanto::qantowallet;
+use qanto::{
+    persistence::{balance_key, decode_balance, decode_utxo, utxos_prefix},
+    qanto_storage::QantoStorage,
+    qantowallet,
+};
 
 pub fn get_balance_storage(
     address: &str,

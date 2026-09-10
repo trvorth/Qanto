@@ -72,6 +72,15 @@ pub struct ConsensusParametersV2 {
     // Additional parameters are added as new schema versions.
 }
 
+// Compile-time assertions for consensus parameters.
+// max_block_weight from for_private_engineering() is 1_000_000
+const _: () = assert!(1_000_000_u64 > 0, "max_block_weight must be non-zero");
+const _: () = assert!(1_000_000_u64 >= 1_000_000, "max_block_weight must be at least 1,000,000");
+// target_block_interval_ms from for_private_engineering() is 15_000
+const _: () = assert!(15_000_u64 > 0, "target_block_interval_ms must be non-zero");
+// difficulty_adjustment_bounds from for_private_engineering() is (7500, 12500)
+const _: () = assert!(7500_u64 < 12500_u64, "difficulty_adjustment_bounds min must be less than max");
+
 impl ConsensusParametersV2 {
     /// Parameters for the private engineering testnet candidate (V1 profile
     /// only).

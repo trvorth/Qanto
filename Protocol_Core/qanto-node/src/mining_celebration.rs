@@ -2,12 +2,16 @@
 //! Provides colorful, celebratory output when blocks are successfully mined.
 //! Enhanced for high-performance blockchain with quantum-proof messaging
 //! v0.2.0
-use crate::config::LoggingConfig;
+use std::{
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
 use chrono::{DateTime, Local};
 use colored::*;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
+
+use crate::config::LoggingConfig;
 
 /// Throttling state for celebration logging
 #[derive(Debug)]

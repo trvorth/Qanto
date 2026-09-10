@@ -3,24 +3,32 @@
 //!
 //! This version implements a basic mempool with transaction prioritization
 //! and UTXO tracking.
-use crate::memory_optimization::TransactionArena;
-use crate::qantodag::QantoDAG;
-use crate::transaction::{Transaction, TransactionError};
-use crate::types::UTXO;
-use dashmap::DashMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
 // use rayon::prelude::*; // Removed unused import
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use bumpalo::Bump;
 use crossbeam_queue::SegQueue;
+use dashmap::DashMap;
 use parking_lot::RwLock as ParkingRwLock;
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
+
+use crate::{
+    memory_optimization::TransactionArena,
+    qantodag::QantoDAG,
+    transaction::{Transaction, TransactionError},
+    types::UTXO,
+};
 
 #[derive(Error, Debug)]
 pub enum MempoolError {
@@ -50,7 +58,8 @@ impl Eq for PrioritizedTransaction {}
 impl Ord for PrioritizedTransaction {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // For eviction priority: lower fee per byte should be evicted first
-        // Since we use Reverse in BinaryHeap, we want lower fees to have "higher" priority for eviction
+        // Since we use Reverse in BinaryHeap, we want lower fees to have "higher"
+        // priority for eviction
         match self.fee_per_byte.cmp(&other.fee_per_byte) {
             std::cmp::Ordering::Equal => {
                 // Secondary: Compare by age (older is better for eviction)
@@ -86,13 +95,14 @@ pub struct Mempool {
     // Transaction reservation system to prevent race conditions
     reserved_transactions: Arc<ParkingRwLock<HashMap<String, String>>>, // tx_id -> miner_id
     reservation_timeout: Duration,
-    reservation_timestamps: Arc<ParkingRwLock<HashMap<String, Instant>>>, // tx_id -> reservation_time
+    reservation_timestamps: Arc<ParkingRwLock<HashMap<String, Instant>>>, /* tx_id -> reservation_time */
     // UTXO-level reservation to prevent double-spend races across miners
     reserved_utxos: Arc<ParkingRwLock<HashMap<String, String>>>, // utxo_id -> miner_id
-    utxo_reservation_timestamps: Arc<ParkingRwLock<HashMap<String, Instant>>>, // utxo_id -> reservation_time
+    utxo_reservation_timestamps: Arc<ParkingRwLock<HashMap<String, Instant>>>, /* utxo_id -> reservation_time */
 }
 
-/// Optimized mempool implementation using DashMap and BinaryHeap for high performance
+/// Optimized mempool implementation using DashMap and BinaryHeap for high
+/// performance
 #[derive(Debug)]
 pub struct OptimizedMempool {
     transactions: DashMap<String, PrioritizedTransaction>,
@@ -116,7 +126,8 @@ pub struct OptimizedMempool {
     reservation_timestamps: Arc<RwLock<HashMap<String, Instant>>>, // tx_id -> reservation_time
     // UTXO-level reservation to prevent double-spend races across miners
     reserved_utxos: Arc<RwLock<HashMap<String, String>>>, // utxo_id -> miner_id
-    utxo_reservation_timestamps: Arc<RwLock<HashMap<String, Instant>>>, // utxo_id -> reservation_time
+    utxo_reservation_timestamps: Arc<RwLock<HashMap<String, Instant>>>, /* utxo_id ->
+                                                           * reservation_time */
 }
 
 #[allow(dead_code)]
@@ -233,7 +244,8 @@ impl EnhancedMempool {
 
             let min_fee_threshold = self.calculate_adaptive_fee_threshold().await;
             let fee_per_byte = if tx_size > 0 {
-                (transaction.fee * 1000) / (tx_size as u128) // Scale by 1000 for precision
+                (transaction.fee * 1000) / (tx_size as u128) // Scale by 1000
+                                                             // for precision
             } else {
                 0
             };
@@ -243,9 +255,10 @@ impl EnhancedMempool {
                 self.performance_metrics
                     .total_transactions_rejected
                     .fetch_add(1, Ordering::Relaxed);
-                return Err(MempoolError::BackpressureActive(
-                    format!("Transaction fee {fee_per_byte}/1000byte below threshold {min_fee_threshold}/1000byte")
-                ));
+                return Err(MempoolError::BackpressureActive(format!(
+                    "Transaction fee {fee_per_byte}/1000byte below threshold \
+                     {min_fee_threshold}/1000byte"
+                )));
             }
         } else {
             self.backpressure_active.store(false, Ordering::Relaxed);
@@ -532,7 +545,8 @@ impl OptimizedMempool {
     }
 
     /// Create a new mempool with configurable backpressure threshold
-    /// Set backpressure_threshold to 1.0 or higher to effectively disable backpressure
+    /// Set backpressure_threshold to 1.0 or higher to effectively disable
+    /// backpressure
     pub fn new_with_backpressure(
         max_age: Duration,
         max_size_bytes: usize,
@@ -739,7 +753,8 @@ impl OptimizedMempool {
             };
 
             info!(
-                "Mempool summary: {} transactions processed, {} in pool, {:.1}% capacity ({}/{} bytes), avg fee/byte: {:.2}",
+                "Mempool summary: {} transactions processed, {} in pool, {:.1}% capacity ({}/{} \
+                 bytes), avg fee/byte: {:.2}",
                 tx_count,
                 tx_count_in_pool,
                 capacity_percentage,
@@ -850,7 +865,8 @@ impl OptimizedMempool {
                                     break;
                                 }
                             }
-                            // Skip if transaction depends on other in-flight tx (its inputs' tx_id exists in mempool)
+                            // Skip if transaction depends on other in-flight tx (its inputs' tx_id
+                            // exists in mempool)
                             let mut has_dependency = false;
                             if !utxo_conflict {
                                 for input in &ptx.tx.inputs {
@@ -862,7 +878,8 @@ impl OptimizedMempool {
                             }
 
                             if !utxo_conflict && !has_dependency {
-                                // Reserve the transaction and its input UTXOs if miner_id is provided
+                                // Reserve the transaction and its input UTXOs if miner_id is
+                                // provided
                                 if let Some(ref mid) = miner_id {
                                     self.reserve_transaction(&ptx.tx.id, mid).await;
                                     self.reserve_utxos_for_transaction(&ptx.tx, mid).await;
@@ -883,7 +900,8 @@ impl OptimizedMempool {
             }
 
             debug!(
-                "Selected {} transactions for block creation (BinaryHeap persistent) with miner_id: {:?}",
+                "Selected {} transactions for block creation (BinaryHeap persistent) with \
+                 miner_id: {:?}",
                 result.len(),
                 miner_id
             );
@@ -1188,7 +1206,8 @@ impl OptimizedMempool {
         let current_size = self.current_size_bytes.load(Ordering::Relaxed);
         let capacity_ratio = current_size as f64 / self.max_size_bytes as f64;
 
-        // Base fee threshold (in scaled fee per byte) - adjusted to match 100x scale factor
+        // Base fee threshold (in scaled fee per byte) - adjusted to match 100x scale
+        // factor
         let base_threshold = 100; // 1 unit per byte * 100 scale factor to match fee_per_byte calculation
 
         // Calculate dynamic threshold based on mempool utilization
@@ -1224,7 +1243,8 @@ impl OptimizedMempool {
             1.0
         };
 
-        // Return the higher of dynamic threshold or average fee, with performance scaling
+        // Return the higher of dynamic threshold or average fee, with performance
+        // scaling
         let threshold = std::cmp::max((base_threshold as f64 * dynamic_multiplier) as u64, avg_fee);
 
         (threshold as f64 * performance_multiplier) as u64
@@ -1326,7 +1346,8 @@ impl Mempool {
         self.transactions.len()
     }
 
-    /// Prunes transactions that have exceeded their maximum age from the mempool.
+    /// Prunes transactions that have exceeded their maximum age from the
+    /// mempool.
     pub async fn prune_old_transactions(&self) {
         if self.transactions.is_empty() {
             return;
@@ -1380,7 +1401,8 @@ impl Mempool {
         // Lightweight mempool-specific validation with detailed reasons
         if let Err(e) = tx.validate_for_mempool() {
             warn!(
-                "Rejected tx {} at mempool pre-check: {}; inputs={}, outputs={}, fee={}, sender={}, receiver={}",
+                "Rejected tx {} at mempool pre-check: {}; inputs={}, outputs={}, fee={}, \
+                 sender={}, receiver={}",
                 tx.id,
                 e,
                 tx.inputs.len(),
@@ -1416,7 +1438,8 @@ impl Mempool {
             }
         }
 
-        // Fast conflict pre-check against pending mempool inputs (double-spend prevention)
+        // Fast conflict pre-check against pending mempool inputs (double-spend
+        // prevention)
         {
             let tx_inputs: HashSet<String> = tx
                 .inputs
@@ -1444,7 +1467,8 @@ impl Mempool {
         // Full verification against UTXOs and DAG
         if let Err(e) = tx.verify(dag, utxos).await {
             warn!(
-                "Rejected tx {}: verification failed: {}; inputs={}, outputs={}, fee={}, sender={}, receiver={}",
+                "Rejected tx {}: verification failed: {}; inputs={}, outputs={}, fee={}, \
+                 sender={}, receiver={}",
                 tx.id,
                 e,
                 tx.inputs.len(),
@@ -1470,7 +1494,8 @@ impl Mempool {
                 0
             };
             warn!(
-                "Rejected tx {}: mempool full ({:.1}% projected, {}/{} bytes). tx_size={}B, fee/byte={}",
+                "Rejected tx {}: mempool full ({:.1}% projected, {}/{} bytes). tx_size={}B, \
+                 fee/byte={}",
                 tx_id,
                 capacity_percentage,
                 projected_size,
@@ -1542,7 +1567,8 @@ impl Mempool {
             .fetch_add(tx_size, Ordering::Relaxed);
         let tx_count = self.tx_counter.fetch_add(1, Ordering::Relaxed) + 1;
 
-        // Optimized logging: only log summary periodically or for significant milestones
+        // Optimized logging: only log summary periodically or for significant
+        // milestones
         let should_log_summary = {
             let mut last_log = self.last_log_time.write().await;
             let now = Instant::now();
@@ -1570,7 +1596,8 @@ impl Mempool {
             };
 
             info!(
-                "Mempool summary: {} transactions processed, {} in pool, {:.1}% capacity ({}/{} bytes), avg fee/byte: {:.2}",
+                "Mempool summary: {} transactions processed, {} in pool, {:.1}% capacity ({}/{} \
+                 bytes), avg fee/byte: {:.2}",
                 tx_count,
                 transactions_count,
                 capacity_percentage,
@@ -1598,12 +1625,14 @@ impl Mempool {
     }
 
     pub async fn select_transactions(&self, max_txs: usize) -> Vec<Transaction> {
-        // Use the reservation-based method with no specific miner ID for backward compatibility
+        // Use the reservation-based method with no specific miner ID for backward
+        // compatibility
         self.select_transactions_with_reservation(max_txs, None)
             .await
     }
 
-    /// Select transactions with optional miner ID for reservation (Mempool implementation)
+    /// Select transactions with optional miner ID for reservation (Mempool
+    /// implementation)
     pub async fn select_transactions_with_reservation(
         &self,
         max_txs: usize,
@@ -1614,7 +1643,8 @@ impl Mempool {
 
         let mut result: Vec<Transaction> = Vec::with_capacity(max_txs);
 
-        // Snapshot current transaction IDs to detect in-flight dependencies without awaiting inside loops
+        // Snapshot current transaction IDs to detect in-flight dependencies without
+        // awaiting inside loops
         let tx_ids_snapshot: HashSet<String> = self
             .transactions
             .iter()
@@ -1628,12 +1658,14 @@ impl Mempool {
 
             while result.len() < max_txs && !heap.is_empty() {
                 if let Some(ptx) = heap.pop() {
-                    // Skip if the transaction was already removed from the mempool (mined or pruned)
+                    // Skip if the transaction was already removed from the mempool (mined or
+                    // pruned)
                     if !self.transactions.contains_key(&ptx.tx.id) {
                         continue;
                     }
 
-                    // Skip if reserved by another miner or if any input UTXO is reserved by another miner
+                    // Skip if reserved by another miner or if any input UTXO is reserved by another
+                    // miner
                     if !self.is_transaction_reserved(&ptx.tx.id, &miner_id) {
                         let mut utxo_conflict = false;
                         for input in &ptx.tx.inputs {
@@ -1644,7 +1676,8 @@ impl Mempool {
                             }
                         }
 
-                        // Skip if transaction depends on an in-flight transaction whose outputs it consumes
+                        // Skip if transaction depends on an in-flight transaction whose outputs it
+                        // consumes
                         let mut has_dependency = false;
                         if !utxo_conflict {
                             for input in &ptx.tx.inputs {
@@ -1711,7 +1744,8 @@ impl Mempool {
             match best_idx {
                 Some(i) => {
                     let ptx = current[i].take().unwrap();
-                    // Skip if the transaction was already removed from the mempool (mined or pruned)
+                    // Skip if the transaction was already removed from the mempool (mined or
+                    // pruned)
                     if !self.transactions.contains_key(&ptx.tx.id) {
                         // Load next item from this shard
                         current[i] = heap_guards[i].pop();
@@ -1794,7 +1828,8 @@ impl Mempool {
             }
         }
 
-        // Only log removal summary if removing multiple transactions or significant batch
+        // Only log removal summary if removing multiple transactions or significant
+        // batch
         if txs_to_remove.len() > 1 || txs_to_remove.len() >= 10 {
             info!("Removed {} transactions from mempool.", txs_to_remove.len());
         } else if !txs_to_remove.is_empty() {
@@ -1805,13 +1840,13 @@ impl Mempool {
         }
     }
 
-    /// Evict all transactions from the mempool whose inputs reference any of the
-    /// provided spent UTXO IDs. This is called after a block is accepted to prevent
-    /// stale transactions (whose inputs were consumed by the accepted block) from
-    /// being re-included in subsequent blocks.
+    /// Evict all transactions from the mempool whose inputs reference any of
+    /// the provided spent UTXO IDs. This is called after a block is
+    /// accepted to prevent stale transactions (whose inputs were consumed
+    /// by the accepted block) from being re-included in subsequent blocks.
     ///
-    /// This method is idempotent: calling it multiple times with the same set is safe.
-    /// Returns the number of evicted transactions.
+    /// This method is idempotent: calling it multiple times with the same set
+    /// is safe. Returns the number of evicted transactions.
     pub async fn evict_transactions_spending_utxos(
         &self,
         spent_utxo_ids: &HashSet<String>,
@@ -1916,7 +1951,8 @@ impl Mempool {
             .unwrap_or_else(|_| Self::estimate_transaction_size_improved(tx))
     }
 
-    /// Improved transaction size estimation with more accurate field calculations
+    /// Improved transaction size estimation with more accurate field
+    /// calculations
     fn estimate_transaction_size_improved(tx: &Transaction) -> usize {
         let mut size = 0;
 
@@ -1978,7 +2014,8 @@ impl Mempool {
         self.current_size_bytes.load(Ordering::Relaxed)
     }
 
-    /// Add a batch of transactions under a single API, returning accepted ids and rejected reasons
+    /// Add a batch of transactions under a single API, returning accepted ids
+    /// and rejected reasons
     pub async fn add_transaction_batch(
         &self,
         txs: Vec<Transaction>,
@@ -2025,7 +2062,8 @@ impl Mempool {
         (accepted, rejected)
     }
 
-    /// Release reserved transactions for a specific miner (Mempool implementation)
+    /// Release reserved transactions for a specific miner (Mempool
+    /// implementation)
     pub fn release_reserved_transactions(&self, miner_id: &str) {
         let mut reserved = self.reserved_transactions.write();
         let mut timestamps = self.reservation_timestamps.write();
@@ -2100,7 +2138,8 @@ impl Mempool {
         }
     }
 
-    /// Reserve all input UTXOs for a transaction for a specific miner (non-async variant)
+    /// Reserve all input UTXOs for a transaction for a specific miner
+    /// (non-async variant)
     fn reserve_utxos_for_transaction(&self, tx: &Transaction, miner_id: &str) {
         let mut reserved = self.reserved_utxos.write();
         let mut timestamps = self.utxo_reservation_timestamps.write();
@@ -2215,12 +2254,15 @@ impl Default for LockFreePqcMempool {
 
 #[cfg(test)]
 mod mempool_tests {
-    use super::*;
-    use crate::performance_optimizations::QantoDAGOptimizations;
-    use crate::qantodag::QantoDAG;
-    use crate::transaction::{Input, Output, TransactionKind};
-    use crate::types::{HomomorphicEncrypted, UTXO};
     use ahash::AHashMap as HashMap;
+
+    use super::*;
+    use crate::{
+        performance_optimizations::QantoDAGOptimizations,
+        qantodag::QantoDAG,
+        transaction::{Input, Output, TransactionKind},
+        types::{HomomorphicEncrypted, UTXO},
+    };
 
     fn sample_mempool() -> Mempool {
         Mempool::new(3600, 100 * 1024 * 1024, 10000)

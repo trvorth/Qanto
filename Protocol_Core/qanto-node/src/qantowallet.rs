@@ -1,18 +1,19 @@
-use crate::qds::{QDSCodec, QDSRequest, QDSResponse, QDS_PROTOCOL};
-use crate::types::QuantumResistantSignature;
-use crate::{
-    config::Config,
-    password_utils::prompt_for_password,
-    qanto_p2p::{MessageType, NetworkMessage, QantoP2P},
-    transaction::Transaction,
-    wallet::Wallet,
+use std::{
+    future::pending,
+    io,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use ahash::AHashMap as HashMap;
-use ahash::AHashSet as HashSet;
+
+use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use anyhow::{anyhow, Context, Result};
 use bincode::deserialize;
 use bytes::Bytes;
 use clap::{Parser, Subcommand};
+// WebSocket client imports
+use futures_util::{SinkExt, StreamExt};
 use libp2p::{
     identity,
     multiaddr::Protocol,
@@ -29,25 +30,23 @@ use qanto_core::balance_stream::{BalanceSubscribe, BalanceUpdate};
 use reqwest::Client;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
-use std::future::pending;
-use std::io;
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use std::time::{SystemTime, UNIX_EPOCH};
 #[allow(unused_imports)]
 use tokio::sync::mpsc;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 use uuid::Uuid;
-
-// WebSocket client imports
-use futures_util::{SinkExt, StreamExt};
-use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
 
 // Add storage and persistence imports for direct DB reads
 use crate::persistence::{balance_key, decode_balance, decode_utxo, utxos_prefix};
-use crate::qanto_storage::{QantoStorage, StorageConfig};
+use crate::{
+    config::Config,
+    password_utils::prompt_for_password,
+    qanto_p2p::{MessageType, NetworkMessage, QantoP2P},
+    qanto_storage::{QantoStorage, StorageConfig},
+    qds::{QDSCodec, QDSRequest, QDSResponse, QDS_PROTOCOL},
+    transaction::Transaction,
+    types::QuantumResistantSignature,
+    wallet::Wallet,
+};
 
 // --- Constants ---
 #[allow(dead_code)]
@@ -62,7 +61,8 @@ const DEV_FEE_RATE: f64 = 0.10;
     author,
     version,
     about = "NEURAL-VAULT™: A Self-Regenerating, Quantum-Safe, Adaptive Wallet Core for Qanto.",
-    long_about = "An autonomous, zero-dependency CLI for interacting with the Qanto network, featuring quantum-resistance and advanced governance integration."
+    long_about = "An autonomous, zero-dependency CLI for interacting with the Qanto network, \
+                  featuring quantum-resistance and advanced governance integration."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -99,7 +99,8 @@ struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Libp2p multiaddr of a Qanto node supporting QDS (e.g., /ip4/127.0.0.1/tcp/30303/ws/p2p/<peerid>)"
+        help = "Libp2p multiaddr of a Qanto node supporting QDS (e.g., \
+                /ip4/127.0.0.1/tcp/30303/ws/p2p/<peerid>)"
     )]
     qds_multiaddr: Option<String>,
 }
@@ -376,21 +377,24 @@ async fn get_balance_http(api_address: &str, address: &str) -> Result<()> {
                     }
                     Err(_) => {
                         eprintln!(
-                            "Error: Cannot connect to node at http://{api_address}. Please ensure the main Qanto node is running."
+                            "Error: Cannot connect to node at http://{api_address}. Please ensure \
+                             the main Qanto node is running."
                         );
                         std::process::exit(1);
                     }
                 }
             } else {
                 eprintln!(
-                    "Error: Cannot connect to node at http://{api_address}. Please ensure the main Qanto node is running."
+                    "Error: Cannot connect to node at http://{api_address}. Please ensure the \
+                     main Qanto node is running."
                 );
                 std::process::exit(1);
             }
         }
         Err(_) => {
             eprintln!(
-                "Error: Cannot connect to node at http://{api_address}. Please ensure the main Qanto node is running."
+                "Error: Cannot connect to node at http://{api_address}. Please ensure the main \
+                 Qanto node is running."
             );
             std::process::exit(1);
         }
@@ -1151,8 +1155,8 @@ async fn subscribe_balance_ws(api_address: &str, address: &str) -> Result<()> {
 /// Subscribe to live balance updates via native P2P.
 ///
 /// Executor: runs under the Tokio runtime initialized by the wallet CLI.
-/// Registers a message handler for `MessageType::BalanceUpdate` and broadcasts a
-/// `BalanceSubscribe` request for the provided address.
+/// Registers a message handler for `MessageType::BalanceUpdate` and broadcasts
+/// a `BalanceSubscribe` request for the provided address.
 async fn subscribe_balance_p2p(p2p_client: &Option<Arc<QantoP2P>>, address: &str) -> Result<()> {
     let p2p = p2p_client
         .as_ref()
@@ -1330,7 +1334,8 @@ pub async fn run() -> anyhow::Result<()> {
         }
     ) && cli.qds_multiaddr.is_some();
 
-    // Initialize P2P client if discovery is enabled and not in QDS lightweight mode; fall back to HTTP on failure
+    // Initialize P2P client if discovery is enabled and not in QDS lightweight
+    // mode; fall back to HTTP on failure
     let p2p_client = if !qds_balance_mode && cli.p2p_discovery.unwrap_or(true) {
         match initialize_p2p_client(cli.p2p_port, direct_peer).await {
             Ok(client) => Some(client),
@@ -1474,10 +1479,11 @@ pub async fn run() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::UTXO;
     use libp2p::identity;
     use tempfile::TempDir;
+
+    use super::*;
+    use crate::types::UTXO;
 
     #[tokio::test]
     async fn test_basic_arithmetic() {

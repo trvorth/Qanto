@@ -1,8 +1,9 @@
 // src/derive_genesis_key.rs
 
-use crate::qanto_compat::ed25519_dalek::SigningKey as Ed25519SigningKey;
 use clap::Parser;
 use hex;
+
+use crate::qanto_compat::ed25519_dalek::SigningKey as Ed25519SigningKey;
 
 #[derive(Parser)]
 #[command(name = "derive_genesis_key")]
@@ -23,7 +24,10 @@ pub fn run() {
     let target_public_key = &args.target;
 
     println!("Target public key: {target_public_key}");
-    println!("Since Ed25519 keys cannot be reverse engineered, we'll create a deterministic key for testing.");
+    println!(
+        "Since Ed25519 keys cannot be reverse engineered, we'll create a deterministic key for \
+         testing."
+    );
 
     // Use a simple deterministic private key
     let test_private_key = "0000000000000000000000000000000000000000000000000000000000000001";

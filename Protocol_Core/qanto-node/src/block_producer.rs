@@ -11,30 +11,29 @@
     clippy::mutex_atomic,
     clippy::redundant_clone
 )]
-use ahash::AHashMap as HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 
+use ahash::AHashMap as HashMap;
 use async_trait::async_trait;
+use qanto_core::mining_celebration::{
+    on_block_mined, LoggingConfig as CoreLoggingConfig, MiningCelebrationParams,
+};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, warn};
 
-use crate::mempool::Mempool;
-use crate::miner::Miner;
-
-use crate::qantodag::{QantoDAG, QantoDAGError};
-use crate::types::UTXO;
-use crate::wallet::Wallet;
 // use hex;
 
 // Re-export the decoupled producer
 pub use crate::decoupled_producer::DecoupledProducer;
-
-use crate::config::LoggingConfig;
-use qanto_core::mining_celebration::{
-    on_block_mined, LoggingConfig as CoreLoggingConfig, MiningCelebrationParams,
+use crate::{
+    config::LoggingConfig,
+    mempool::Mempool,
+    miner::Miner,
+    qantodag::{QantoDAG, QantoDAGError},
+    types::UTXO,
+    wallet::Wallet,
 };
-use tracing::{debug, error, info, warn};
 
 #[async_trait]
 pub trait BlockProducer {
@@ -183,7 +182,8 @@ impl SoloProducer {
         const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
         if mining_state.last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
             info!(
-                "SOLO MINER HEARTBEAT: Alive - Cycles: {}, Blocks Mined: {}, Next attempt in {} seconds",
+                "SOLO MINER HEARTBEAT: Alive - Cycles: {}, Blocks Mined: {}, Next attempt in {} \
+                 seconds",
                 mining_state.cycles, mining_state.blocks_mined, mining_interval_secs
             );
             mining_state.last_heartbeat = std::time::Instant::now();
@@ -250,7 +250,8 @@ impl SoloProducer {
         {
             Ok(block) => {
                 info!(
-                    "SOLO MINER: Successfully created candidate block {} with {} transactions in {:?}",
+                    "SOLO MINER: Successfully created candidate block {} with {} transactions in \
+                     {:?}",
                     block.id,
                     block.transactions.len(),
                     candidate_creation_start.elapsed()
@@ -259,7 +260,8 @@ impl SoloProducer {
             }
             Err(e) => {
                 warn!(
-                    "SOLO MINER: Failed to create candidate block after {:?}: {}. Retrying after delay.",
+                    "SOLO MINER: Failed to create candidate block after {:?}: {}. Retrying after \
+                     delay.",
                     candidate_creation_start.elapsed(),
                     e
                 );
@@ -452,9 +454,13 @@ impl SoloProducer {
                     println!("{mined_block}");
 
                     debug!(
-                        "Block Details - Full Hash: {} | Parent: {} | Merkle Root: {} | Chain ID: {} | Epoch: {} | Effort: {}",
+                        "Block Details - Full Hash: {} | Parent: {} | Merkle Root: {} | Chain ID: \
+                         {} | Epoch: {} | Effort: {}",
                         block_hash_hex,
-                        mined_block.parents.first().unwrap_or(&"genesis".to_string()),
+                        mined_block
+                            .parents
+                            .first()
+                            .unwrap_or(&"genesis".to_string()),
                         mined_block.merkle_root,
                         mined_block.chain_id,
                         mined_block.epoch,
@@ -474,7 +480,10 @@ impl SoloProducer {
                             info!("SOLO MINER: Removed {} transactions from mempool", tx_count);
                         }
                         Err(_) => {
-                            warn!("SOLO MINER: Timeout removing transactions from mempool, continuing...");
+                            warn!(
+                                "SOLO MINER: Timeout removing transactions from mempool, \
+                                 continuing..."
+                            );
                         }
                     }
                     break;
@@ -482,8 +491,13 @@ impl SoloProducer {
                 Ok(false) => {
                     let final_block_count = self.dag.get_block_count().await;
                     warn!(
-                        "⚠️ Block {} already exists or was rejected (attempt {}/{})\nBlock count: {} -> {}",
-                        block_id, add_retry_count + 1, MAX_ADD_RETRIES, current_block_count, final_block_count
+                        "⚠️ Block {} already exists or was rejected (attempt {}/{})\nBlock count: \
+                         {} -> {}",
+                        block_id,
+                        add_retry_count + 1,
+                        MAX_ADD_RETRIES,
+                        current_block_count,
+                        final_block_count
                     );
 
                     if let Some(existing_block) = self.dag.get_block(&block_id).await {
@@ -492,7 +506,11 @@ impl SoloProducer {
                             existing_block.id, existing_block.height
                         );
                     } else {
-                        error!("❌ Block {} was rejected but doesn't exist in DAG! This indicates a validation failure.", block_id);
+                        error!(
+                            "❌ Block {} was rejected but doesn't exist in DAG! This indicates a \
+                             validation failure.",
+                            block_id
+                        );
                     }
 
                     if let Some(miner_id) = mined_block.reservation_miner_id.as_deref() {
@@ -543,27 +561,29 @@ fn to_core_logging(cfg: &LoggingConfig) -> CoreLoggingConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use ahash::{AHashMap as HashMap, AHashSet as HashSet};
     use std::sync::Arc;
+
+    use ahash::{AHashMap as HashMap, AHashSet as HashSet};
     use tokio::sync::RwLock;
     use tokio_util::sync::CancellationToken;
 
-    use crate::config::LoggingConfig;
-    use crate::mempool::Mempool;
-    use crate::miner::{Miner, MinerConfig};
-    use crate::persistence::{genesis_id_key, GENESIS_BLOCK_ID_KEY};
-    use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey};
-    use crate::qanto_storage::{QantoStorage, StorageConfig, WriteBatch};
-    use crate::qantodag::{
-        QantoBlock, QantoBlockCreationData, QantoDAG, QantoDagConfig, INITIAL_BLOCK_REWARD,
-        MAX_TRANSACTIONS_PER_BLOCK,
+    use super::*;
+    use crate::{
+        config::LoggingConfig,
+        mempool::Mempool,
+        miner::{Miner, MinerConfig},
+        persistence::{genesis_id_key, GENESIS_BLOCK_ID_KEY},
+        post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey},
+        qanto_storage::{QantoStorage, StorageConfig, WriteBatch},
+        qantodag::{
+            QantoBlock, QantoBlockCreationData, QantoDAG, QantoDagConfig, INITIAL_BLOCK_REWARD,
+            MAX_TRANSACTIONS_PER_BLOCK,
+        },
+        saga::PalletSaga,
+        transaction::{Input, Output},
+        types::{HomomorphicEncrypted, UTXO},
+        wallet::Wallet,
     };
-    use crate::saga::PalletSaga;
-
-    use crate::transaction::{Input, Output};
-    use crate::types::{HomomorphicEncrypted, UTXO};
-    use crate::wallet::Wallet;
 
     fn create_test_dag() -> Arc<QantoDAG> {
         let storage_config = StorageConfig {
@@ -753,11 +773,13 @@ mod tests {
             qanto_core::protocol_identity::validator_address_v2(1234, validator_pk.as_bytes())
                 .expect("validator address derivation");
         crate::transaction::GLOBAL_CHAIN_ID.store(1234, std::sync::atomic::Ordering::Relaxed);
-        // Register the V2 validator_id in DAG (what create_candidate_block validates against)
+        // Register the V2 validator_id in DAG (what create_candidate_block validates
+        // against)
         let dag_arc = create_test_dag_with_validator(validator_sk.clone(), validator_id_v2.clone());
         let miner_address = wallet_arc.address();
 
-        // Satisfy validator preconditions - register V2 validator_id (what create_candidate_block validates against)
+        // Satisfy validator preconditions - register V2 validator_id (what
+        // create_candidate_block validates against)
         dag_arc
             .add_test_validator(validator_id_v2.clone(), 50 * crate::Q_SCALE)
             .await
@@ -843,14 +865,16 @@ mod tests {
             CancellationToken::new(),
         );
 
-        // Create candidate block via SoloProducer's private method (accessible within module tests)
+        // Create candidate block via SoloProducer's private method (accessible within
+        // module tests)
         let candidate = solo
             .create_mining_candidate(&wallet_arc, &mempool_arc, &utxos_arc, &miner)
             .await
             .expect("Failed to create mining candidate");
 
         // Assert candidate block structure and that seeded transactions are included
-        // SoloProducer now uses V2 validator_id consistently with create_candidate_block validation
+        // SoloProducer now uses V2 validator_id consistently with
+        // create_candidate_block validation
         assert_eq!(candidate.chain_id, 0);
         assert_eq!(candidate.validator, validator_id_v2);
         assert_eq!(candidate.miner, candidate.validator);

@@ -8,16 +8,13 @@
 //! - ML-KEM-768 key generation, encapsulation, and decapsulation
 //! - Transaction validation throughput
 
-use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
-use std::hint::black_box;
-use std::time::Duration;
+use std::{hint::black_box, time::Duration};
 
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 // Re-export the types we need from the qanto library crate
 use qanto::post_quantum_crypto::{generate_pq_keypair, pq_verify};
-use qanto::signature_verification::verify_signatures_batch;
-use qanto::transaction::Transaction;
+use qanto::{signature_verification::verify_signatures_batch, transaction::Transaction};
 use qanto_core::qanto_native_crypto::{QantoKEMKeyPair, QantoPQPublicKey, QantoPQSignature};
-
 // Use OsRng for seeding to avoid from_entropy (which requires getrandom feature on rand_core)
 use rand::rngs::OsRng;
 use rand::SeedableRng;

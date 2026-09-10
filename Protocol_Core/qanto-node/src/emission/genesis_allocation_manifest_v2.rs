@@ -92,10 +92,11 @@ pub enum GenesisAllocationManifestErrorV2 {
 }
 
 impl GenesisAllocationManifestV2 {
-    /// Validates schema invariants, canonical ordering, unique recipients, exact
-    /// reserved bucket totals, the sealed 21B allocation equation, and the
-    /// externally selected activation network. Requiring the expected network
-    /// prevents a valid manifest from being replayed into another genesis.
+    /// Validates schema invariants, canonical ordering, unique recipients,
+    /// exact reserved bucket totals, the sealed 21B allocation equation,
+    /// and the externally selected activation network. Requiring the
+    /// expected network prevents a valid manifest from being replayed into
+    /// another genesis.
     pub fn validate_for_network(
         &self,
         expected_network_id: &str,

@@ -5,11 +5,12 @@
 //! length are committed so the same key cannot be replayed across domains,
 //! networks, suites, or ambiguous concatenations.
 
-use crate::qanto_native_crypto::QANTO_PQ_PUBLIC_KEY_LENGTH;
 use qanto_consensus_primitives::{consensus_parameters::SchemaVersion, hash_v2, DomainV2, HashV2};
 use sha3::{Digest, Sha3_256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+
+use crate::qanto_native_crypto::QANTO_PQ_PUBLIC_KEY_LENGTH;
 
 const ACCOUNT_DOMAIN_V2: &[u8] = b"QANTO\0ACCOUNT\0";
 const VALIDATOR_DOMAIN_V2: &[u8] = b"QANTO\0VALIDATOR\0";
@@ -36,7 +37,8 @@ pub enum IdentityError {
     AddressMismatch,
 }
 
-/// Derive the canonical account address for an ML-DSA-65 public key (V1 legacy).
+/// Derive the canonical account address for an ML-DSA-65 public key (V1
+/// legacy).
 pub fn account_address_v2(
     network_chain_id: u32,
     public_key: &[u8],
@@ -44,7 +46,8 @@ pub fn account_address_v2(
     derive_identity_v2(ACCOUNT_DOMAIN_V2, network_chain_id, public_key)
 }
 
-/// Derive the canonical validator address for an ML-DSA-65 public key (V1 legacy).
+/// Derive the canonical validator address for an ML-DSA-65 public key (V1
+/// legacy).
 ///
 /// Validators and accounts deliberately use distinct domains so an identifier
 /// cannot silently change roles without an explicit protocol rule.
@@ -55,7 +58,8 @@ pub fn validator_address_v2(
     derive_identity_v2(VALIDATOR_DOMAIN_V2, network_chain_id, public_key)
 }
 
-/// Validate an account address without leaking mismatch position information (V1 legacy).
+/// Validate an account address without leaking mismatch position information
+/// (V1 legacy).
 pub fn validate_account_address_v2(
     declared_address: &str,
     network_chain_id: u32,

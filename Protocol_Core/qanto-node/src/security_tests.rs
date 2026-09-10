@@ -1,19 +1,25 @@
-use crate::mempool::{Mempool, MempoolError};
-use crate::miner::U256;
-use crate::performance_optimizations::QantoDAGOptimizations;
-use crate::post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey};
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError, QantoDagConfig};
-use crate::saga::{GovernanceProposal, ProposalStatus, ProposalType};
-use crate::transaction::{
-    Input, Output, Transaction, TransactionConfig, TransactionError, TransactionKind,
-    GLOBAL_CHAIN_ID,
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, OnceLock,
 };
-use crate::types::{HomomorphicEncrypted, UTXO};
+
 use ahash::AHashMap as HashMap;
 use k256::ecdsa::signature::hazmat::PrehashSigner;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use tokio::sync::RwLock;
+
+use crate::{
+    mempool::{Mempool, MempoolError},
+    miner::U256,
+    performance_optimizations::QantoDAGOptimizations,
+    post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey},
+    qantodag::{QantoBlock, QantoDAG, QantoDAGError, QantoDagConfig},
+    saga::{GovernanceProposal, ProposalStatus, ProposalType},
+    transaction::{
+        Input, Output, Transaction, TransactionConfig, TransactionError, TransactionKind,
+        GLOBAL_CHAIN_ID,
+    },
+    types::{HomomorphicEncrypted, UTXO},
+};
 
 // Helper to create a valid signed non-coinbase transfer transaction (async)
 // Uses the first output's address as receiver, or a default if outputs empty
@@ -85,8 +91,9 @@ pub(crate) async fn bridge_claims_fail_closed() -> bool {
 pub(crate) fn get_storage_config(
     temp_path: &std::path::Path,
 ) -> crate::qanto_storage::StorageConfig {
-    use crate::qanto_storage::StorageConfig;
     use std::time::Duration;
+
+    use crate::qanto_storage::StorageConfig;
 
     StorageConfig {
         data_dir: temp_path.to_path_buf(),
@@ -112,24 +119,26 @@ pub(crate) fn get_storage_config(
 
 // Helper to create QantoDAG with a custom DB directory
 pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoDAG {
-    use crate::config::LoggingConfig;
-    use crate::difficulty_retarget::DifficultyState;
-    use crate::metrics::QantoMetrics as PerformanceMetrics;
-    use crate::mining_metrics::MiningMetrics;
-    use crate::optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator};
-    use crate::performance_monitoring::{PerformanceMonitor, PerformanceMonitoringConfig};
-    use crate::persistence::PersistenceWriter;
-    use crate::qanto_storage::AccountStateCache;
-    use crate::qanto_storage::QantoStorage;
-    use crate::saga::PalletSaga;
+    use std::{num::NonZeroUsize, sync::Arc as StdArc};
+
     use crossbeam::channel::bounded;
     use dashmap::DashMap;
     use lru::LruCache;
     use qanto_consensus_primitives::ConsensusParametersV2;
     use qanto_core::balance_stream::BalanceBroadcaster;
-    use std::num::NonZeroUsize;
-    use std::sync::Arc as StdArc;
     use tokio::sync::Semaphore;
+
+    use crate::{
+        config::LoggingConfig,
+        difficulty_retarget::DifficultyState,
+        metrics::QantoMetrics as PerformanceMetrics,
+        mining_metrics::MiningMetrics,
+        optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator},
+        performance_monitoring::{PerformanceMonitor, PerformanceMonitoringConfig},
+        persistence::PersistenceWriter,
+        qanto_storage::{AccountStateCache, QantoStorage},
+        saga::PalletSaga,
+    };
 
     let storage_config = get_storage_config(temp_path);
     let db = QantoStorage::new(storage_config).expect("Failed to create dummy QantoStorage");
@@ -308,7 +317,8 @@ async fn test_security_chain_id_replay_protection() {
     let res = tx.verify(&dag, &utxos).await;
 
     // If chain ID check is not enforced at this level, the test just passes
-    // The important thing is the create_valid_signed_tx succeeds without InvalidAddress
+    // The important thing is the create_valid_signed_tx succeeds without
+    // InvalidAddress
     let _ = res;
 
     // Try adding to mempool - need to recreate tx since verify consumed it
@@ -395,10 +405,12 @@ async fn test_security_bridge_claim_insufficient_quorum() {
     tx.metadata
         .insert("bridge_block_header".to_string(), "header".to_string());
 
-    // Generate a valid signature from an random relayer key (0 stake in validators map)
+    // Generate a valid signature from an random relayer key (0 stake in validators
+    // map)
     let signing_key = k256::ecdsa::SigningKey::random(&mut rand::thread_rng());
 
-    // Build signed message hash: Keccak256 of: source_chain + eth_tx_hash + amount + recipient
+    // Build signed message hash: Keccak256 of: source_chain + eth_tx_hash + amount
+    // + recipient
     let mut data_to_sign = Vec::new();
     data_to_sign.extend_from_slice("Ethereum".as_bytes());
     data_to_sign.extend_from_slice("0x123".as_bytes());
@@ -593,7 +605,8 @@ async fn test_security_stake_immediate_unstake_cooldown() {
     tx.metadata
         .insert("unstake_amount".to_string(), "500".to_string());
 
-    // Try unstaking claiming last stake epoch was 2 (cooldown is 10 epochs, 5 < 2 + 10)
+    // Try unstaking claiming last stake epoch was 2 (cooldown is 10 epochs, 5 < 2 +
+    // 10)
     tx.metadata
         .insert("last_stake_epoch".to_string(), "2".to_string());
 
@@ -632,7 +645,8 @@ async fn test_security_1000_vote_precision() {
         },
     );
 
-    // Simulate 1000 distinct voters with exact voting power of 123_456_789 (u128 scale 1e9)
+    // Simulate 1000 distinct voters with exact voting power of 123_456_789 (u128
+    // scale 1e9)
     for i in 0..1000 {
         let voter_addr = format!("voter_{}", i);
         dag.validators.insert(voter_addr.clone(), 123456789);
@@ -655,7 +669,8 @@ async fn test_security_1000_vote_precision() {
 
 #[tokio::test]
 async fn test_security_high_s_signature_rejected() {
-    // Construct Legacy transaction with extremely high-S value (all 0xff) to test EIP-2 rejection
+    // Construct Legacy transaction with extremely high-S value (all 0xff) to test
+    // EIP-2 rejection
     let mut stream = rlp::RlpStream::new_list(9);
     stream.append(&1u64); // nonce
     stream.append(&vec![1u8]); // gas_price
@@ -732,7 +747,8 @@ async fn test_security_node_restart_claim_replay() {
     let eth_addr_hex = format!("0x{}", hex::encode(eth_addr));
     let padded_validator = crate::transaction::pad_ethereum_address(&eth_addr_hex);
 
-    // 1. Boot 1st node instance at that DB path, register validator, and submit a bridge claim
+    // 1. Boot 1st node instance at that DB path, register validator, and submit a
+    //    bridge claim
     {
         let dag = new_dummy_with_storage_path(path);
         dag.validators.insert(padded_validator.clone(), 100);
@@ -779,7 +795,8 @@ async fn test_security_node_restart_claim_replay() {
         dag.shutdown().await.unwrap();
     } // dag is gracefully shut down and dropped here
 
-    // 2. Boot 2nd node instance at the same DB path, it should reload processed bridge claims
+    // 2. Boot 2nd node instance at the same DB path, it should reload processed
+    //    bridge claims
     {
         let dag2 = new_dummy_with_storage_path(path);
 
@@ -788,7 +805,8 @@ async fn test_security_node_restart_claim_replay() {
 
         let contains_claim = dag2.processed_bridge_claims.contains_key("Ethereum:0x123");
 
-        // Submit the same bridge claim transaction, it should be rejected immediately as duplicate
+        // Submit the same bridge claim transaction, it should be rejected immediately
+        // as duplicate
         let mut tx = Transaction::new_dummy();
         tx.metadata
             .insert("bridge_source_tx_hash".to_string(), "0x123".to_string());
@@ -823,13 +841,16 @@ async fn test_security_tampered_genesis_load() {
     let temp_dir = tempfile::tempdir().unwrap();
     let path = temp_dir.path();
 
-    // 1. Generate normal genesis and persist it to DB (explicitly, like block_producer test)
+    // 1. Generate normal genesis and persist it to DB (explicitly, like
+    //    block_producer test)
     let genesis_id = {
-        use crate::persistence::{genesis_id_key, GENESIS_BLOCK_ID_KEY};
-        use crate::post_quantum_crypto::generate_pq_keypair;
-        use crate::qanto_storage::WriteBatch;
-        use crate::qantodag::{QantoBlock, QantoBlockCreationData, INITIAL_BLOCK_REWARD};
-        use crate::types::HomomorphicEncrypted;
+        use crate::{
+            persistence::{genesis_id_key, GENESIS_BLOCK_ID_KEY},
+            post_quantum_crypto::generate_pq_keypair,
+            qanto_storage::WriteBatch,
+            qantodag::{QantoBlock, QantoBlockCreationData, INITIAL_BLOCK_REWARD},
+            types::HomomorphicEncrypted,
+        };
 
         let storage_config = get_storage_config(path);
         let db = crate::qanto_storage::QantoStorage::new(storage_config).unwrap();
@@ -893,7 +914,8 @@ async fn test_security_tampered_genesis_load() {
         genesis_key
     };
 
-    // 2. Tamper with the genesis block in storage: let's overwrite it with a modified block (different validator)
+    // 2. Tamper with the genesis block in storage: let's overwrite it with a
+    //    modified block (different validator)
     {
         let storage_config = get_storage_config(path);
         let db = crate::qanto_storage::QantoStorage::new(storage_config).unwrap();
@@ -910,7 +932,8 @@ async fn test_security_tampered_genesis_load() {
         db.flush().unwrap();
     }
 
-    // 3. Try booting node at the same DB path. It should validate the genesis fingerprint and fail
+    // 3. Try booting node at the same DB path. It should validate the genesis
+    //    fingerprint and fail
     {
         let saga = Arc::new(crate::saga::PalletSaga::new(
             #[cfg(feature = "infinite-strata")]
@@ -1092,7 +1115,8 @@ async fn test_security_signature_malleability_low_s_enforced() {
     let data = vec![1, 2, 3];
     let chain_id = 1234u64;
 
-    // 1. Build Legacy signing payload: [nonce, gas_price, gas_limit, to, value, data, chain_id, 0, 0]
+    // 1. Build Legacy signing payload: [nonce, gas_price, gas_limit, to, value,
+    //    data, chain_id, 0, 0]
     let mut stream = rlp::RlpStream::new_list(9);
     stream.append(&nonce);
     stream.append(&gas_price);
@@ -1110,7 +1134,8 @@ async fn test_security_signature_malleability_low_s_enforced() {
     hasher.update(&tx_to_hash);
     let msg_hash = hasher.finalize();
 
-    // 3. Sign hash using ECDSA (k256 automatically produces canonical low-S signature)
+    // 3. Sign hash using ECDSA (k256 automatically produces canonical low-S
+    //    signature)
     let (sig, recovery_id) = signing_key.sign_prehash(&msg_hash).unwrap();
     let sig_r = sig.r().to_bytes().to_vec();
     let sig_s = sig.s().to_bytes().to_vec();
@@ -1186,7 +1211,8 @@ async fn test_security_signature_malleability_low_s_enforced() {
 async fn test_security_supply_conservation() {
     let dag = QantoDAG::new_dummy_for_verification();
 
-    // Invariant: initial_supply + block_rewards + bridge_mints - burns == current_supply
+    // Invariant: initial_supply + block_rewards + bridge_mints - burns ==
+    // current_supply
     let initial_supply = dag.emission.read().await.current_supply();
     assert_eq!(initial_supply, 0);
 
@@ -1223,7 +1249,8 @@ async fn test_security_supply_conservation() {
         calculated_current_supply
     );
 
-    // 5. Verify supply cap (TOTAL_SUPPLY <= 21B QNTO) is strictly enforced under overflow/large mint attempts
+    // 5. Verify supply cap (TOTAL_SUPPLY <= 21B QNTO) is strictly enforced under
+    //    overflow/large mint attempts
     assert!(calculated_current_supply <= 21_000_000_000 * crate::emission::SCALE);
 
     // Trigger cap enforcement directly on the emission struct

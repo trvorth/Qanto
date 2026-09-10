@@ -13,12 +13,14 @@ fn v2_activation_guard_is_zero_in_private_profile() {
 #[test]
 fn v2_block_construction_compiles_and_uses_canonical_records() {
     // This test only verifies compilation and type correctness.
-    // Actual V2 block creation requires is_v2_active = true, which never happens in private profile.
-    // We test the code paths by temporarily setting ACTIVATION_HEIGHT = 1 in a test-only config.
+    // Actual V2 block creation requires is_v2_active = true, which never
+    // happens in private profile. We test the code paths by temporarily
+    // setting ACTIVATION_HEIGHT = 1 in a test-only config.
 
-    // Note: The real V2 integration tests run with a test-only ConsensusParametersV2
-    // where ACTIVATION_HEIGHT = 1. Those tests live in qanto-consensus-primitives.
-    // This test ensures the node crate compiles with V2 types.
+    // Note: The real V2 integration tests run with a test-only
+    // ConsensusParametersV2 where ACTIVATION_HEIGHT = 1. Those tests live
+    // in qanto-consensus-primitives. This test ensures the node crate
+    // compiles with V2 types.
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! Header-First Parallel Sync Protocol
 //!
-//! Implements efficient header chain synchronization using libp2p request-response.
-//! Peers request headers in ranges, then download blocks in parallel across multiple peers.
+//! Implements efficient header chain synchronization using libp2p
+//! request-response. Peers request headers in ranges, then download blocks in
+//! parallel across multiple peers.
 //!
 //! Protocol: /qanto/headers/2.0.0
 //! Request:  HeadersRequest { start_height, end_height }
@@ -10,13 +11,15 @@
 //! Sync phases:
 //!   HeaderDownload → BlockDownload (parallel across N peers) → Done
 
-use crate::qantodag::QantoBlock;
+use std::io;
+
 use async_trait::async_trait;
 use bincode::Options;
 use futures::prelude::*;
 use libp2p::request_response::Codec;
 use serde::{Deserialize, Serialize};
-use std::io;
+
+use crate::qantodag::QantoBlock;
 
 pub const HEADERS_PROTOCOL: &str = "/qanto/headers/2.0.0";
 pub const MAX_HEADERS_REQUEST_SIZE: usize = 128;

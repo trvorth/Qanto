@@ -1,5 +1,6 @@
-use reqwest::Client;
 use std::time::{Duration, Instant};
+
+use reqwest::Client;
 use tokio::task;
 
 #[tokio::main]

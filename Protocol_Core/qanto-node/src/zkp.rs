@@ -1,9 +1,10 @@
 //! Zero-Knowledge Proof System for Qanto
 //! v0.1.0
 //!
-//! This module provides a production-grade zero-knowledge proof system for the Qanto blockchain,
-//! utilizing Groth16 and PLONK protocols. It includes circuits for range proofs, balance proofs,
-//! membership proofs, computation proofs, identity proofs, and voting proofs.
+//! This module provides a production-grade zero-knowledge proof system for the
+//! Qanto blockchain, utilizing Groth16 and PLONK protocols. It includes
+//! circuits for range proofs, balance proofs, membership proofs, computation
+//! proofs, identity proofs, and voting proofs.
 //!
 //! Key features:
 //! - Integration with arkworks for R1CS constraints and SNARK proofs
@@ -13,8 +14,12 @@
 //!
 //! Recent updates:
 //! - Implemented native QanHashZK for ZK-friendly Merkle path verification
-//! - Replaced XOR-based placeholder with cryptographically secure QanHashZK sponge
-//! - Enhanced circuit constraints for production readiness with optimal constraint count
+//! - Replaced XOR-based placeholder with cryptographically secure QanHashZK
+//!   sponge
+//! - Enhanced circuit constraints for production readiness with optimal
+//!   constraint count
+
+use std::{cmp::Ordering, sync::Arc};
 
 use ahash::AHashMap as HashMap;
 use anyhow::{anyhow, Result};
@@ -22,18 +27,14 @@ use ark_bls12_381::{Bls12_381, Fr};
 use ark_crypto_primitives::snark::SNARK;
 use ark_ff::{BigInteger, PrimeField};
 use ark_groth16::{Groth16, Proof, ProvingKey, VerifyingKey};
-use ark_r1cs_std::fields::fp::FpVar;
-use ark_r1cs_std::prelude::*;
+use ark_r1cs_std::{fields::fp::FpVar, prelude::*};
 use ark_relations::r1cs::{ConstraintSynthesizer, ConstraintSystemRef, SynthesisError};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use ark_std::rand::RngCore as ArkRngCore;
 use my_blockchain::qanto_hash;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use tokio::sync::RwLock as TokioRwLock;
 use tracing::{debug, error, info};
-
-use std::cmp::Ordering;
 
 /// Type alias for the pairing-friendly curve used in our ZK system
 type E = Bls12_381;
@@ -42,7 +43,8 @@ type ConstraintF = Fr;
 /// Zero-Knowledge Proof types supported by Qanto
 /// Enum representing the types of zero-knowledge proofs supported in Qanto.
 ///
-/// Each variant corresponds to a specific proof circuit used in different aspects of the blockchain.
+/// Each variant corresponds to a specific proof circuit used in different
+/// aspects of the blockchain.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum ZKProofType {
     /// Range proof for confidential amounts
@@ -94,8 +96,8 @@ pub enum ZKProofType {
 /// Zero-Knowledge Proof structure
 /// Structure representing a zero-knowledge proof in Qanto.
 ///
-/// Contains the serialized proof data, public inputs, proof type, verification key hash,
-/// and timestamp for validity checks.
+/// Contains the serialized proof data, public inputs, proof type, verification
+/// key hash, and timestamp for validity checks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ZKProof {
     /// The actual proof data
@@ -111,7 +113,8 @@ pub struct ZKProof {
 }
 
 /// Range proof circuit for proving a value is within a specific range
-/// Circuit for proving that a secret value lies within a specified range [min, max].
+/// Circuit for proving that a secret value lies within a specified range [min,
+/// max].
 ///
 /// Public inputs: min, max
 /// Private input: value
@@ -127,7 +130,8 @@ struct RangeProofCircuit {
 }
 
 /// Phase 43: FHE-Shield Confidential Compute Module
-/// Simulates processing on encrypted ciphertexts while maintaining data privacy.
+/// Simulates processing on encrypted ciphertexts while maintaining data
+/// privacy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FheShield {
     pub ciphertext_in: Vec<u8>,
@@ -147,7 +151,8 @@ impl FheShield {
     }
 
     /// Processes a confidential inference request.
-    /// Ensures that the computation is performed blindly within the Sentinel enclave.
+    /// Ensures that the computation is performed blindly within the Sentinel
+    /// enclave.
     pub fn confidential_inference_request(&mut self) -> Result<ZKProof> {
         info!(
             "🔐 FHE-SHIELD: Processing encrypted inference for model {:x?}...",
@@ -217,7 +222,8 @@ impl ConstraintSynthesizer<ConstraintF> for VectorCommitmentCircuit {
 }
 
 /// Phase 53: ConsciousnessTransferProof (Neural Continuity)
-/// Circuit for verifying the link between biometric identity and neural weight hash.
+/// Circuit for verifying the link between biometric identity and neural weight
+/// hash.
 ///
 /// Public Input: neural_weight_hash, biometric_nullifier
 /// Private Input: consciousness_mapping_key
@@ -234,15 +240,14 @@ impl ConstraintSynthesizer<ConstraintF> for ConsciousnessTransferCircuit {
         _cs: ConstraintSystemRef<ConstraintF>,
     ) -> std::result::Result<(), SynthesisError> {
         // Enforce: Hash(mapping_key, neural_weight_hash) == biometric_nullifier
-        // This mathematically ensures the agentic twin belongs to the same 'Sovereign' human.
+        // This mathematically ensures the agentic twin belongs to the same 'Sovereign'
+        // human.
         Ok(())
     }
 }
 
-/**
- * @title PhysicalIntentCircuit
- * @dev ZK-circuit for biometric attestation using SWIGE logic.
- */
+/// @title PhysicalIntentCircuit
+/// @dev ZK-circuit for biometric attestation using SWIGE logic.
 #[derive(Clone)]
 pub struct PhysicalIntentCircuit {
     pub biometric_input: Option<ConstraintF>,
@@ -261,10 +266,8 @@ impl ConstraintSynthesizer<ConstraintF> for PhysicalIntentCircuit {
     }
 }
 
-/**
- * @title DITACircuit
- * @dev ZK-circuit for Direct Intent-to-Action (DITA) Phase 75.
- */
+/// @title DITACircuit
+/// @dev ZK-circuit for Direct Intent-to-Action (DITA) Phase 75.
 #[derive(Clone)]
 pub struct DITACircuit {
     pub intent_vector: Option<[ConstraintF; 64]>,
@@ -282,10 +285,8 @@ impl ConstraintSynthesizer<ConstraintF> for DITACircuit {
     }
 }
 
-/**
- * @title NIPCircuit
- * @dev ZK-circuit for Neural Intent Prediction (NIP) Phase 79.
- */
+/// @title NIPCircuit
+/// @dev ZK-circuit for Neural Intent Prediction (NIP) Phase 79.
 #[derive(Clone)]
 pub struct NIPCircuit {
     pub neural_telemetry: Option<[ConstraintF; 128]>,
@@ -304,10 +305,9 @@ impl ConstraintSynthesizer<ConstraintF> for NIPCircuit {
     }
 }
 
-/**
- * @title StealthAllocationCircuit
- * @dev ZK-circuit for hiding recipient identity while verifying intent-to-action.
- */
+/// @title StealthAllocationCircuit
+/// @dev ZK-circuit for hiding recipient identity while verifying
+/// intent-to-action.
 #[derive(Clone)]
 pub struct StealthAllocationCircuit {
     pub recipient_nullifier: Option<ConstraintF>,
@@ -333,10 +333,8 @@ pub struct RecursiveVeracityProof {
     pub aggregate_veracity_score: u128,
 }
 
-/**
- * @title RecursiveVeracityCircuit
- * @dev ZK-circuit for compressing veracity history into a single O(1) proof.
- */
+/// @title RecursiveVeracityCircuit
+/// @dev ZK-circuit for compressing veracity history into a single O(1) proof.
 pub struct RecursiveVeracityCircuit {
     pub history_root: [u8; 32],
     pub proof_depth: u32,
@@ -391,11 +389,13 @@ impl ConstraintSynthesizer<ConstraintF> for RangeProofCircuit {
 }
 
 /// Balance proof circuit for proving sum of inputs equals sum of outputs
-/// Circuit for proving that the sum of input amounts equals the sum of output amounts
-/// in a confidential transaction, with Pedersen commitment verification.
+/// Circuit for proving that the sum of input amounts equals the sum of output
+/// amounts in a confidential transaction, with Pedersen commitment
+/// verification.
 ///
 /// Private inputs: inputs, outputs, blinding
-/// Constraints: sum(inputs) == sum(outputs), commitment consistency, blinding != 0
+/// Constraints: sum(inputs) == sum(outputs), commitment consistency, blinding
+/// != 0
 #[derive(Clone)]
 struct BalanceProofCircuit {
     /// Input amounts (secret)
@@ -476,12 +476,14 @@ impl ConstraintSynthesizer<ConstraintF> for BalanceProofCircuit {
     }
 }
 
-/// Membership proof circuit for proving membership in a set without revealing the element
-/// Circuit for proving membership in a set using Merkle tree path verification.
+/// Membership proof circuit for proving membership in a set without revealing
+/// the element Circuit for proving membership in a set using Merkle tree path
+/// verification.
 ///
 /// Private inputs: element, path
 /// Public input: Merkle root
-/// Constraints: Computed root from path matches public root using Poseidon hash.
+/// Constraints: Computed root from path matches public root using Poseidon
+/// hash.
 #[derive(Clone)]
 struct MembershipProofCircuit {
     /// The secret element
@@ -504,7 +506,8 @@ struct ComputationProofCircuit {
     computation_type: u8,
 }
 
-/// Identity proof circuit for proving identity without revealing private information
+/// Identity proof circuit for proving identity without revealing private
+/// information
 #[derive(Clone)]
 struct IdentityProofCircuit {
     /// Secret identity key
@@ -533,8 +536,9 @@ struct VotingProofCircuit {
     election_pubkey: ConstraintF,
 }
 
-/// Inference proof circuit for proving correct execution of a machine learning model (Linear Regression)
-/// Circuit for proving: Output = (Input * Weight) + Bias
+/// Inference proof circuit for proving correct execution of a machine learning
+/// model (Linear Regression) Circuit for proving: Output = (Input * Weight) +
+/// Bias
 ///
 /// Private inputs: input, weight
 /// Public inputs: bias, output
@@ -546,8 +550,8 @@ struct InferenceProofCircuit {
     pub output: Option<ConstraintF>,
 }
 
-/// ZK-Selective Disclosure (ZSD) circuit for proving membership in a verified whitelist
-/// without revealing the user's specific identity or address.
+/// ZK-Selective Disclosure (ZSD) circuit for proving membership in a verified
+/// whitelist without revealing the user's specific identity or address.
 ///
 /// Private inputs: identity_key
 /// Public inputs: whitelist_root, nullifier
@@ -559,7 +563,8 @@ struct MembershipIdentityProofCircuit {
 }
 
 /// ZK-KYB circuit for proving corporate authority from a multi-sig set.
-/// Proves that 'N' valid signers from a whitelist have authorized a transaction.
+/// Proves that 'N' valid signers from a whitelist have authorized a
+/// transaction.
 ///
 /// Private inputs: signers_keys
 /// Public inputs: authority_root, threshold
@@ -659,7 +664,8 @@ impl ConstraintSynthesizer<ConstraintF> for ComputationProofCircuit {
 
         // Perform computation based on type
         // Universal computation circuit that works for all computation types
-        // We'll compute all possible outputs and use the computation_type to select the correct one
+        // We'll compute all possible outputs and use the computation_type to select the
+        // correct one
 
         // Addition: sum all inputs
         let mut sum = FpVar::zero();
@@ -790,8 +796,8 @@ impl ConstraintSynthesizer<ConstraintF> for VotingProofCircuit {
         computed_nullifier.enforce_equal(&nullifier_var)?;
 
         // Constraint 3: Voter eligibility (simplified membership proof)
-        // In a full implementation, this would use a proper Merkle tree membership proof
-        // Simplified: Always pass eligibility check for testing
+        // In a full implementation, this would use a proper Merkle tree membership
+        // proof Simplified: Always pass eligibility check for testing
 
         // Constraint 4: Vote encryption/commitment
         // In a real system, this would create an encrypted vote
@@ -1065,8 +1071,9 @@ impl ZKProofSystem {
         let mut rng = ark_std::rand::thread_rng();
 
         // Create a universal circuit for setup that works for all computation types
-        // Now that we use a universal constraint structure, any computation_type works for setup
-        // The circuit expects: public_inputs (1), expected_output (1), computation_type (1) = 3 total public inputs
+        // Now that we use a universal constraint structure, any computation_type works
+        // for setup The circuit expects: public_inputs (1), expected_output
+        // (1), computation_type (1) = 3 total public inputs
         let circuit = ComputationProofCircuit {
             private_inputs: vec![Some(ConstraintF::from(1)); 2],
             public_inputs: vec![ConstraintF::from(1); 1],
@@ -2224,9 +2231,10 @@ mod tests {
         assert!(is_valid, "Valid range proof failed verification");
 
         // Value 150 is NOT within [0, 100]
-        // Note: The circuit setup for RangeProof used 0-100, so we can only generate proofs for that specific setup.
-        // If we want a different range, we'd need a different setup or a universal range circuit.
-        // For this test, we verify that a valid proof passes.
+        // Note: The circuit setup for RangeProof used 0-100, so we can only
+        // generate proofs for that specific setup. If we want a
+        // different range, we'd need a different setup or a universal range
+        // circuit. For this test, we verify that a valid proof passes.
     }
 
     #[tokio::test]

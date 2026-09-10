@@ -12,6 +12,8 @@
     clippy::mutex_atomic,
     clippy::redundant_clone
 )]
+use std::{error::Error, num::NonZeroU32, sync::Arc};
+
 use futures::StreamExt;
 use governor::{Quota, RateLimiter};
 use libp2p::{
@@ -21,9 +23,6 @@ use libp2p::{
     swarm::{NetworkBehaviour, SwarmEvent},
     tcp, yamux, PeerId, SwarmBuilder,
 };
-use std::error::Error;
-use std::num::NonZeroU32;
-use std::sync::Arc;
 
 #[derive(NetworkBehaviour)]
 struct MeshBehaviour {

@@ -1,12 +1,16 @@
 //! Qanto Diagnostics Module
 //!
-//! Provides comprehensive debugging and diagnostic capabilities for the Qanto testnet,
-//! including mining loop monitoring, difficulty tracking, and strata state analysis.
+//! Provides comprehensive debugging and diagnostic capabilities for the Qanto
+//! testnet, including mining loop monitoring, difficulty tracking, and strata
+//! state analysis.
+
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
@@ -123,13 +127,23 @@ impl DiagnosticsEngine {
         if self.debug_mode {
             if params.success {
                 info!(
-                    "🎯 Mining Success - Attempt #{}: difficulty={}, time={} ms, hash_rate={:.2} H/s, nonce={}",
-                    params.attempt_id, params.difficulty, actual_time_ms, params.hash_rate, params.nonce
+                    "🎯 Mining Success - Attempt #{}: difficulty={}, time={} ms, hash_rate={:.2} \
+                     H/s, nonce={}",
+                    params.attempt_id,
+                    params.difficulty,
+                    actual_time_ms,
+                    params.hash_rate,
+                    params.nonce
                 );
             } else {
                 warn!(
-                    "⛏️  Mining Attempt #{}: difficulty={}, time={} ms, hash_rate={:.2} H/s, error={:?}",
-                    params.attempt_id, params.difficulty, actual_time_ms, params.hash_rate, params.error_message
+                    "⛏️  Mining Attempt #{}: difficulty={}, time={} ms, hash_rate={:.2} H/s, \
+                     error={:?}",
+                    params.attempt_id,
+                    params.difficulty,
+                    actual_time_ms,
+                    params.hash_rate,
+                    params.error_message
                 );
             }
 
@@ -155,13 +169,19 @@ impl DiagnosticsEngine {
         Ok(())
     }
 
-    ///Record strata state for infinite-strata debugging
+    /// Record strata state for infinite-strata debugging
     pub async fn record_strata_state(&self, params: StrataStateParams) -> Result<()> {
         if self.debug_mode {
             info!(
-                "🔮 Strata State - Layer {}/{}: VDF iterations={}, difficulty={}, proof_time={} ms, quantum_valid={}, sigs={}",
-                params.current_layer, params.layer_count, params.vdf_iterations, params.vdf_difficulty,
-                params.proof_verification_time_ms, params.quantum_state_valid, params.threshold_signatures_count
+                "🔮 Strata State - Layer {}/{}: VDF iterations={}, difficulty={}, proof_time={} \
+                 ms, quantum_valid={}, sigs={}",
+                params.current_layer,
+                params.layer_count,
+                params.vdf_iterations,
+                params.vdf_difficulty,
+                params.proof_verification_time_ms,
+                params.quantum_state_valid,
+                params.threshold_signatures_count
             );
         }
 
@@ -320,7 +340,9 @@ impl DiagnosticsEngine {
                     "Mining attempts taking too long: {} ms average",
                     stats.avg_time_ms
                 ),
-                recommendation: "Consider enabling adaptive difficulty or checking system resources".to_string(),
+                recommendation: "Consider enabling adaptive difficulty or checking system \
+                                 resources"
+                    .to_string(),
             });
         }
 
@@ -381,8 +403,9 @@ pub enum IssueSeverity {
 
 /// CLI integration helper functions
 pub mod cli {
-    use super::*;
     use clap::Args;
+
+    use super::*;
 
     /// CLI arguments for diagnostics
     #[derive(Args, Debug)]

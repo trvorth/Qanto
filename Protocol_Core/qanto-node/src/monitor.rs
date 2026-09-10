@@ -1,13 +1,15 @@
 // src/monitor.rs
 
-use crate::decentralization::PeerDiscoveryService;
-use crate::qanto_net::{PeerId, PeerInfo};
+use std::{sync::Arc, time::Duration};
+
 use ahash::AHashMap as HashMap;
 use qanto_core::qanto_p2p::{NetworkConfig, QantoP2P};
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::RwLock;
-use tokio::time;
+use tokio::{sync::RwLock, time};
+
+use crate::{
+    decentralization::PeerDiscoveryService,
+    qanto_net::{PeerId, PeerInfo},
+};
 
 /// Represents a discovered node to be monitored
 struct DiscoveredNode {

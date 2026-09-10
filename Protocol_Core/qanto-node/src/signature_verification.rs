@@ -8,11 +8,15 @@
 //! twice. Does NOT weaken any security checks — each signature is verified
 //! with the same rigor as single-transaction verification.
 
-use crate::transaction::Transaction;
+use std::{
+    hash::{Hash, Hasher},
+    sync::Mutex,
+};
+
 use ahash::AHashMap as HashMap;
 use rayon::prelude::*;
-use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
+
+use crate::transaction::Transaction;
 
 // --- LRU Cache for Verified Signatures ---
 const DEFAULT_CACHE_CAPACITY: usize = 4096;
@@ -198,11 +202,13 @@ impl Default for SignatureCache {
 /// the same rigor as `QuantumResistantSignature::verify`. The cache only
 /// avoids redundant computation for identical (pk, sig, message) tuples.
 pub fn verify_signatures_batch(txs: &[Transaction]) -> Vec<bool> {
-    use crate::post_quantum_crypto::pq_verify;
-    use crate::qanto_native_crypto::{QantoPQPublicKey, QantoPQSignature};
-
     // Global cache — lazily initialized.
     use std::sync::OnceLock;
+
+    use crate::{
+        post_quantum_crypto::pq_verify,
+        qanto_native_crypto::{QantoPQPublicKey, QantoPQSignature},
+    };
     static CACHE: OnceLock<SignatureCache> = OnceLock::new();
     let cache = CACHE.get_or_init(SignatureCache::default);
 
@@ -250,8 +256,7 @@ pub fn verify_signatures_batch(txs: &[Transaction]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::post_quantum_crypto::generate_pq_keypair;
-    use crate::transaction::Transaction;
+    use crate::{post_quantum_crypto::generate_pq_keypair, transaction::Transaction};
 
     #[test]
     fn test_verify_signatures_batch_all_valid() {

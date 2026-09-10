@@ -1,19 +1,23 @@
-use crate::keystore::{
-    get_key_material, record_failed_unlock, unlock_wallet_impl, validate_unlocked_identity,
-    WalletSessionState, WALLET_NETWORK_CHAIN_ID,
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::{Read, Write},
+    net::TcpStream,
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
 use bincode::Options;
 use my_blockchain::qanto_hash;
 #[cfg(feature = "pqcrypto-legacy")]
 use pqcrypto_traits::sign::{DetachedSignature as _, SecretKey as _};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tokio::time::timeout;
+
+use crate::keystore::{
+    get_key_material, record_failed_unlock, unlock_wallet_impl, validate_unlocked_identity,
+    WalletSessionState, WALLET_NETWORK_CHAIN_ID,
+};
 
 const DEFAULT_GAS_LIMIT: u64 = 50_000;
 const DEFAULT_GAS_PRICE: u128 = 1;
@@ -692,20 +696,26 @@ pub async fn subscribe_transactions_impl(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::app::get_wallet_balance;
-    use crate::keystore::{create_wallet_impl, keystore_path};
-    use qanto_core::protocol_identity::account_address_v2;
-    use qanto_core::qanto_native_crypto::QantoPQPrivateKey;
-    use rand::rngs::StdRng;
-    use rand::SeedableRng;
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::TcpStream,
+        path::PathBuf,
+    };
+
+    use qanto_core::{
+        protocol_identity::account_address_v2, qanto_native_crypto::QantoPQPrivateKey,
+    };
+    use rand::{rngs::StdRng, SeedableRng};
     use serde_json::Value;
-    use std::fs;
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    use std::path::PathBuf;
     use tauri::test::mock_app;
     use tokio::time::sleep;
+
+    use super::*;
+    use crate::{
+        app::get_wallet_balance,
+        keystore::{create_wallet_impl, keystore_path},
+    };
 
     const LIVE_RPC_ADDR: &str = "127.0.0.1:50051";
     const LIVE_API_ADDR: &str = "127.0.0.1:8081";
@@ -767,7 +777,8 @@ mod tests {
         stream
             .write_all(
                 format!(
-                    "POST /rpc HTTP/1.1\r\nHost: {LIVE_API_ADDR}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "POST /rpc HTTP/1.1\r\nHost: {LIVE_API_ADDR}\r\nContent-Type: \
+                     application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )

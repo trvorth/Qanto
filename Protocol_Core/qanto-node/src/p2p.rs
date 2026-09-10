@@ -10,16 +10,20 @@
 //! - Peer-to-peer message exchange
 //! - Network event handling
 
-use crate::config::P2pConfig;
-use crate::mempool::Mempool;
-use crate::node::PeerCache;
-use crate::qantodag::{QantoBlock, QantoDAG};
-use crate::saga::CarbonOffsetCredential;
-use crate::transaction::Transaction;
-use crate::types::{QuantumResistantSignature, UTXO};
+use std::{
+    collections::VecDeque,
+    convert::Infallible,
+    env,
+    error::Error as StdError,
+    fs,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use ahash::{AHashMap as HashMap, AHashSet as HashSet};
+use bincode;
 use futures::stream::StreamExt;
 use governor::{clock::DefaultClock, state::keyed::DashMapStateStore, Quota, RateLimiter};
-use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey};
 // Removed HMAC import - using custom implementation with qanto_hash
 use hex;
 use libp2p::{
@@ -27,39 +31,40 @@ use libp2p::{
     identity,
     kad::{store::MemoryStore, Behaviour as KadBehaviour, Event as KadEvent},
     noise,
+    request_response::{
+        Behaviour as RequestResponseBehaviour, Event as RequestResponseEvent,
+        Message as RequestResponseMessage, ProtocolSupport,
+    },
     swarm::{NetworkBehaviour, SwarmEvent},
     yamux, Multiaddr, PeerId, Swarm, SwarmBuilder,
 };
-// QDS request-response imports
-use crate::qds::{QDSCodec, QDSRequest, QDSResponse, QDS_PROTOCOL};
-use libp2p::request_response::{
-    Behaviour as RequestResponseBehaviour, Event as RequestResponseEvent,
-    Message as RequestResponseMessage, ProtocolSupport,
-};
 use my_blockchain::qanto_hash;
 use nonzero_ext::nonzero;
-
-use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-use bincode;
 use prometheus::{register_int_counter, IntCounter};
 use prost::Message;
+use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey};
 use qanto_rpc::server::generated as proto;
-use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
-use std::env;
-use std::error::Error as StdError;
-use std::fs;
 // (removed) use std::hash::Hash;
 use rand::Rng;
-use std::collections::VecDeque;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{
     sync::{mpsc, RwLock},
     time::interval,
 };
 use tracing::{error, info, instrument, warn};
+
+// QDS request-response imports
+use crate::qds::{QDSCodec, QDSRequest, QDSResponse, QDS_PROTOCOL};
+use crate::{
+    config::P2pConfig,
+    mempool::Mempool,
+    node::PeerCache,
+    qantodag::{QantoBlock, QantoDAG},
+    saga::CarbonOffsetCredential,
+    transaction::Transaction,
+    types::{QuantumResistantSignature, UTXO},
+};
 
 const MAX_MESSAGE_SIZE: usize = 2_000_000;
 const MIN_PEERS_FOR_MESH: usize = 1;
@@ -190,22 +195,26 @@ impl NetworkMessage {
         dotenvy::dotenv().ok();
         let secret = env::var("HMAC_SECRET").unwrap_or_else(|_| DEFAULT_HMAC_SECRET.to_string());
         if secret == DEFAULT_HMAC_SECRET {
-            warn!("SECURITY: Using default HMAC secret. This is not secure for production. Please set the HMAC_SECRET environment variable.");
+            warn!(
+                "SECURITY: Using default HMAC secret. This is not secure for production. Please \
+                 set the HMAC_SECRET environment variable."
+            );
         }
         secret
     }
 
-    /// Fail-closed check: returns an error if the HMAC secret is not explicitly configured.
-    /// Call once at P2P startup. The default secret is public knowledge, so accepting it
-    /// would allow any attacker to forge authenticated P2P messages.
+    /// Fail-closed check: returns an error if the HMAC secret is not explicitly
+    /// configured. Call once at P2P startup. The default secret is public
+    /// knowledge, so accepting it would allow any attacker to forge
+    /// authenticated P2P messages.
     pub fn ensure_hmac_secret_configured() -> Result<(), P2PError> {
         dotenvy::dotenv().ok();
         let secret = env::var("HMAC_SECRET").unwrap_or_else(|_| DEFAULT_HMAC_SECRET.to_string());
         if secret == DEFAULT_HMAC_SECRET || secret.is_empty() {
             return Err(P2PError::HmacSecret(
-                "HMAC_SECRET environment variable is not set or is empty. \
-                 A secret MUST be configured before starting the P2P node. \
-                 The default value is public knowledge and provides no security."
+                "HMAC_SECRET environment variable is not set or is empty. A secret MUST be \
+                 configured before starting the P2P node. The default value is public knowledge \
+                 and provides no security."
                     .to_string(),
             ));
         }
@@ -732,7 +741,8 @@ impl P2PServer {
         };
 
         info!(
-            "P2P Gossipsub config: heartbeat_interval={}ms, mesh_n_low={}, mesh_n={}, mesh_n_high={}, mesh_outbound_min={}",
+            "P2P Gossipsub config: heartbeat_interval={}ms, mesh_n_low={}, mesh_n={}, \
+             mesh_n_high={}, mesh_outbound_min={}",
             p2p_config.heartbeat_interval,
             p2p_config.mesh_n_low,
             p2p_config.mesh_n,
@@ -772,8 +782,9 @@ impl P2PServer {
         topic_prefix: &str,
         gossipsub: &mut gossipsub::Behaviour,
     ) -> Result<Vec<IdentTopic>, P2PError> {
-        // FIX: Scope topics by topic_prefix (network_id) to prevent cross-network pollution.
-        // Two testnets on the same LAN would otherwise share gossip topics.
+        // FIX: Scope topics by topic_prefix (network_id) to prevent cross-network
+        // pollution. Two testnets on the same LAN would otherwise share gossip
+        // topics.
         let topics_str = [
             &format!("/{}/blocks/1", topic_prefix),
             &format!("/{}/utxo/1", topic_prefix),
@@ -1024,7 +1035,8 @@ impl P2PServer {
                                 {
                                     Ok(_) => {
                                         info!(
-                                            "Queued direct block {} at height {} from peer {} for DAG processing",
+                                            "Queued direct block {} at height {} from peer {} for \
+                                             DAG processing",
                                             block_id, block_height, peer
                                         );
                                         QDSResponse::Ack {
@@ -1037,7 +1049,8 @@ impl P2PServer {
                                     }
                                     Err(e) => {
                                         warn!(
-                                            "Failed to queue direct block {} at height {} from peer {}: {}",
+                                            "Failed to queue direct block {} at height {} from \
+                                             peer {}: {}",
                                             block_id, block_height, peer, e
                                         );
                                         QDSResponse::Ack {
@@ -1065,9 +1078,10 @@ impl P2PServer {
                                 confirmed_balance,
                             } => {
                                 info!(
-                                        "Received QDS balance response from {}: address={} confirmed_balance={}",
-                                        peer, address, confirmed_balance
-                                    );
+                                    "Received QDS balance response from {}: address={} \
+                                     confirmed_balance={}",
+                                    peer, address, confirmed_balance
+                                );
                             }
                             QDSResponse::Ack { accepted, detail } => {
                                 info!(
@@ -1178,7 +1192,8 @@ impl P2PServer {
                             self.pending_block_broadcasts.pop_front();
                         }
                         warn!(
-                            "Queueing block {} for deferred broadcast because the block topic has no mesh peers yet",
+                            "Queueing block {} for deferred broadcast because the block topic has \
+                             no mesh peers yet",
                             block.id
                         );
                         self.pending_block_broadcasts.push_back(block);
@@ -1603,7 +1618,8 @@ impl P2PServer {
         }
 
         info!(
-            "Flushing {} deferred block broadcasts now that the block topic has {} publish-ready peers",
+            "Flushing {} deferred block broadcasts now that the block topic has {} publish-ready \
+             peers",
             self.pending_block_broadcasts.len(),
             self.block_topic_publish_ready_peer_count()
         );
@@ -1825,8 +1841,10 @@ pub(crate) fn convert_internal_block_to_proto(
 pub(crate) fn convert_proto_block(
     pb: proto::QantoBlock,
 ) -> Result<crate::qantodag::QantoBlock, String> {
-    use crate::qantodag::{CrossChainSwap, SmartContract, SwapState};
-    use crate::types::{HomomorphicEncrypted, QuantumResistantSignature};
+    use crate::{
+        qantodag::{CrossChainSwap, SmartContract, SwapState},
+        types::{HomomorphicEncrypted, QuantumResistantSignature},
+    };
 
     if pb.protocol_version != u32::from(crate::qantodag::QANTO_BLOCK_PROTOCOL_VERSION_V2) {
         return Err(format!(
@@ -2008,15 +2026,15 @@ fn convert_proto_credential(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::Arc;
 
-    use libp2p::gossipsub::IdentTopic;
-    use libp2p::{gossipsub, identity, PeerId};
+    use libp2p::{gossipsub, gossipsub::IdentTopic, identity, PeerId};
     use prost::Message;
     use qanto_rpc::server::generated as proto;
     use serial_test::serial;
-    use std::sync::Arc;
     use tokio::sync::mpsc;
+
+    use super::*;
 
     fn gen_peer_id() -> PeerId {
         let kp = identity::Keypair::generate_ed25519();
@@ -2079,7 +2097,8 @@ mod tests {
             }),
         };
 
-        // Sanity-check: locally verify HMAC and signature match what the handler expects
+        // Sanity-check: locally verify HMAC and signature match what the handler
+        // expects
         let expected_hmac =
             NetworkMessage::compute_hmac(&msg.payload_bytes, &hmac_secret).expect("expected hmac");
         assert_eq!(
@@ -2430,24 +2449,27 @@ mod tests {
     // --- TEST-INTEGRITY-001 remediation (Cycle 023) ---
     //
     // The four tests above validate `ensure_hmac_secret_configured()` in isolation.
-    // A Cycle 023 mutation experiment proved they ALL still pass when the production
-    // call site is deleted, so on their own they are NOT closure evidence for NET-001.
+    // A Cycle 023 mutation experiment proved they ALL still pass when the
+    // production call site is deleted, so on their own they are NOT closure
+    // evidence for NET-001.
     //
     // The two probes below close that gap by asserting the enforcement is actually
-    // WIRED INTO the production startup paths. They read the committed source and fail
-    // if either call site disappears. This is deliberately a source-level assertion:
-    // `Node::start()` and `P2PServer::new()` both require a full node/swarm to invoke,
-    // which is not constructible in a unit test, so a behavioural probe here would
-    // either be a no-op or would silently stop exercising the guard.
+    // WIRED INTO the production startup paths. They read the committed source and
+    // fail if either call site disappears. This is deliberately a source-level
+    // assertion: `Node::start()` and `P2PServer::new()` both require a full
+    // node/swarm to invoke, which is not constructible in a unit test, so a
+    // behavioural probe here would either be a no-op or would silently stop
+    // exercising the guard.
     //
     // IMPORTANT: these probes MUST strip comments before matching. A first attempt
-    // searched the raw source and was defeated by its own negative control — commenting
-    // the call site out left the text present inside the comment, so the probe still
-    // passed. `active_code_lines` below removes line comments so that only live code
-    // can satisfy the assertion.
+    // searched the raw source and was defeated by its own negative control —
+    // commenting the call site out left the text present inside the comment, so
+    // the probe still passed. `active_code_lines` below removes line comments
+    // so that only live code can satisfy the assertion.
 
-    /// Returns the source with `//`-comment content removed, so substring assertions
-    /// match only executable code and cannot be satisfied by a commented-out call.
+    /// Returns the source with `//`-comment content removed, so substring
+    /// assertions match only executable code and cannot be satisfied by a
+    /// commented-out call.
     fn active_code_lines(src: &str) -> String {
         src.lines()
             .map(|line| match line.find("//") {
@@ -2459,8 +2481,8 @@ mod tests {
     }
 
     /// Guards the pre-spawn gate in `Node::start()`. If this fails, a
-    /// misconfigured node reverts to fail-degraded behaviour: it keeps running and
-    /// retries P2P init forever instead of aborting startup.
+    /// misconfigured node reverts to fail-degraded behaviour: it keeps running
+    /// and retries P2P init forever instead of aborting startup.
     #[test]
     fn hmac_secret_gate_is_wired_into_node_startup() {
         let node_src = active_code_lines(include_str!("node.rs"));
@@ -2468,9 +2490,9 @@ mod tests {
         let gate = "crate::p2p::NetworkMessage::ensure_hmac_secret_configured()?;";
         assert!(
             node_src.contains(gate),
-            "NET-001-A REGRESSION: the fail-closed HMAC gate is missing from node.rs \
-             (or is commented out). Without it, `P2PServer::new()`'s error is swallowed \
-             by the unbounded retry loop and the node runs on with P2P permanently disabled."
+            "NET-001-A REGRESSION: the fail-closed HMAC gate is missing from node.rs (or is \
+             commented out). Without it, `P2PServer::new()`'s error is swallowed by the unbounded \
+             retry loop and the node runs on with P2P permanently disabled."
         );
 
         // The gate must precede service spawning to actually abort startup.
@@ -2480,13 +2502,14 @@ mod tests {
             .expect("node.rs must spawn service tasks");
         assert!(
             gate_pos < first_spawn,
-            "NET-001-A REGRESSION: the HMAC gate must run BEFORE any service task is \
-             spawned, otherwise startup is not fail-closed."
+            "NET-001-A REGRESSION: the HMAC gate must run BEFORE any service task is spawned, \
+             otherwise startup is not fail-closed."
         );
     }
 
-    /// Guards the defence-in-depth check inside `P2PServer::new()` so the P2P layer
-    /// cannot be constructed with an unconfigured secret even if called directly.
+    /// Guards the defence-in-depth check inside `P2PServer::new()` so the P2P
+    /// layer cannot be constructed with an unconfigured secret even if
+    /// called directly.
     #[test]
     fn hmac_secret_check_is_wired_into_p2p_server_new() {
         let p2p_src = active_code_lines(include_str!("p2p.rs"));
@@ -2501,17 +2524,17 @@ mod tests {
 
         assert!(
             marker_pos.is_some(),
-            "NET-001 REGRESSION: `P2PServer::new()` no longer validates HMAC_SECRET \
-             (or the call is commented out). Any direct constructor call could start \
-             P2P with the public default secret."
+            "NET-001 REGRESSION: `P2PServer::new()` no longer validates HMAC_SECRET (or the call \
+             is commented out). Any direct constructor call could start P2P with the public \
+             default secret."
         );
 
         // It must be an early guard, before the swarm is built.
         if let (Some(m), Some(swarm)) = (marker_pos, body.find("PeerId::from_public_key")) {
             assert!(
                 m < swarm,
-                "NET-001 REGRESSION: the HMAC check must guard the top of \
-                 `P2PServer::new()`, before any P2P resource is constructed."
+                "NET-001 REGRESSION: the HMAC check must guard the top of `P2PServer::new()`, \
+                 before any P2P resource is constructed."
             );
         }
     }

@@ -4,9 +4,10 @@
 //!
 //! Measures throughput of all V2 hash domains and frame encoding.
 
+use std::hint::black_box;
+
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use qanto_consensus_primitives::hash::{encode_hash_frame_v2, hash_v2, DomainV2, HashV2};
-use std::hint::black_box;
 
 /// Benchmark: hash_v2 across all domains with small payload
 fn bench_hash_v2_all_domains(c: &mut Criterion) {

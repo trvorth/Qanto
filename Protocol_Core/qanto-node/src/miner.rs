@@ -2,8 +2,8 @@
 //! v0.1.0 - Deterministic PoW
 //!
 //! This version implements a production-grade, deterministic Proof-of-Work
-//! target calculation, removing all floating-point arithmetic from the consensus-
-//! critical path to eliminate nondeterminism and precision loss.
+//! target calculation, removing all floating-point arithmetic from the
+//! consensus- critical path to eliminate nondeterminism and precision loss.
 
 #![allow(
     dead_code,
@@ -18,26 +18,36 @@
     clippy::mutex_atomic,
     clippy::redundant_clone
 )]
-use crate::config::LoggingConfig;
-use crate::deterministic_mining::get_nonce_with_deterministic_fallback;
-use crate::mining_celebration::{on_block_mined, MiningCelebrationParams};
-use crate::qantodag::{QantoBlock, QantoDAG};
-use crate::set_metric;
-use crate::shutdown::{ShutdownController, ShutdownPhase, ShutdownSignal};
-use crate::telemetry::increment_hash_attempts;
+use std::{
+    ops::Div,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
 use anyhow::Result;
 use hex;
-use my_blockchain::qanhash::{MiningConfig, MiningDevice, QanhashMiner};
-use my_blockchain::qanto_standalone::hash::QantoHash;
+use my_blockchain::{
+    qanhash::{MiningConfig, MiningDevice, QanhashMiner},
+    qanto_standalone::hash::QantoHash,
+};
 use qanto_consensus_primitives::consensus_parameters::{is_v2_active, ConsensusParametersV2};
 use regex::Regex;
-use std::ops::Div;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 use tokio::sync::broadcast;
 use tracing::{debug, info, instrument, span, warn, Level};
+
+use crate::{
+    config::LoggingConfig,
+    deterministic_mining::get_nonce_with_deterministic_fallback,
+    mining_celebration::{on_block_mined, MiningCelebrationParams},
+    qantodag::{QantoBlock, QantoDAG},
+    set_metric,
+    shutdown::{ShutdownController, ShutdownPhase, ShutdownSignal},
+    telemetry::increment_hash_attempts,
+};
 
 // Threshold below use a lightweight single-threaded fast path
 // to minimize overhead during performance tests and very low difficulty runs.
@@ -72,7 +82,8 @@ pub enum MiningError {
     UnsafeAcceleratorDisabled,
 }
 
-/// Result type for mining operations that can either find a nonce or be cancelled
+/// Result type for mining operations that can either find a nonce or be
+/// cancelled
 #[derive(Debug, Clone)]
 pub enum MiningResult {
     /// Mining found a valid nonce with the resulting hash
@@ -180,8 +191,8 @@ impl Clone for Miner {
 pub struct U256([u64; 4]);
 
 impl U256 {
-    pub const ZERO: U256 = U256([0, 0, 0, 0]);
     pub const MAX: U256 = U256([u64::MAX, u64::MAX, u64::MAX, u64::MAX]);
+    pub const ZERO: U256 = U256([0, 0, 0, 0]);
 
     pub fn is_zero(&self) -> bool {
         self.0[0] == 0 && self.0[1] == 0 && self.0[2] == 0 && self.0[3] == 0
@@ -244,7 +255,8 @@ impl U256 {
         U256([d0, d1, d2, d3])
     }
 
-    /// Multiply U256 by a u64, returning the result and a boolean indicating overflow.
+    /// Multiply U256 by a u64, returning the result and a boolean indicating
+    /// overflow.
     fn mul_u64(self, rhs: u64) -> (Self, bool) {
         let mut res = [0u64; 4];
         let mut carry = 0u128;
@@ -287,6 +299,7 @@ impl From<u128> for U256 {
 
 impl Div<U256> for U256 {
     type Output = Self;
+
     fn div(self, rhs: Self) -> Self::Output {
         // Note: This implementation assumes division won't fail in practice
         // For production use, consider returning Result or using checked division
@@ -387,14 +400,18 @@ impl Miner {
         let effective_use_gpu = false;
         let effective_zk_enabled = config.zk_enabled && cfg!(feature = "zk");
         if config.zk_enabled && !effective_zk_enabled {
-            warn!("ZK proofs enabled in config but 'zk' feature is not compiled. Disabling ZK for this session.");
+            warn!(
+                "ZK proofs enabled in config but 'zk' feature is not compiled. Disabling ZK for \
+                 this session."
+            );
         }
 
         // Consensus containment: accelerators are untrusted until every
         // candidate is CPU-recomputed and cross-backend KATs pass.
         let mining_device = MiningDevice::Cpu;
 
-        // Determine effective thread count: default to (CPU cores - 1) if config.threads == 0
+        // Determine effective thread count: default to (CPU cores - 1) if
+        // config.threads == 0
         let default_threads = num_cpus::get().saturating_sub(1).max(1);
         let effective_threads = if config.threads == 0 {
             default_threads
@@ -406,7 +423,7 @@ impl Miner {
             device: mining_device,
             thread_count: Some(effective_threads),
             batch_size: Some(1024 * 1024), // Use 1M for GPU throughput
-            max_iterations: Some(config.target_block_time * 1_000_000), // Limit iterations based on target block time
+            max_iterations: Some(config.target_block_time * 1_000_000), /* Limit iterations based on target block time */
             enable_simd: true,                                          // Enable SIMD optimizations
         };
 
@@ -445,9 +462,10 @@ impl Miner {
         })
     }
 
-    /// Solves the Proof-of-Work for a given block template by finding a valid nonce.
-    /// This is the primary mining function called by the node's mining loop.
-    /// It modifies the block in-place with the found nonce and effort.
+    /// Solves the Proof-of-Work for a given block template by finding a valid
+    /// nonce. This is the primary mining function called by the node's
+    /// mining loop. It modifies the block in-place with the found nonce and
+    /// effort.
     pub fn solve_pow_v1(&self, block_template: &mut QantoBlock) -> Result<(), MiningError> {
         block_template.ensure_unsealed_candidate()?;
         let mut solve_start = Instant::now();
@@ -522,7 +540,8 @@ impl Miner {
         block_template: &mut QantoBlock,
         consensus_params: &ConsensusParametersV2,
     ) -> Result<(), MiningError> {
-        // V2 mining uses the same mining algorithm but with V2-specific target calculation and validation
+        // V2 mining uses the same mining algorithm but with V2-specific target
+        // calculation and validation
         block_template.ensure_unsealed_candidate()?;
         let mut solve_start = Instant::now();
         let adaptive_timeout = Duration::from_secs(self.target_block_time * 2);
@@ -713,7 +732,8 @@ impl Miner {
                 ]);
                 block_template.effort = effort as u128;
                 debug!(
-                    "PoW solved for block ID (pre-hash) {} with nonce {} and effort {}. Block is ready for finalization.",
+                    "PoW solved for block ID (pre-hash) {} with nonce {} and effort {}. Block is \
+                     ready for finalization.",
                     block_template.id, found_nonce, effort
                 );
 
@@ -726,13 +746,13 @@ impl Miner {
                     block_height: block_template.height,
                     block_hash: hex::encode(&final_hash[..8]), // First 8 bytes as hex
                     nonce: found_nonce,
-                    difficulty: block_template.difficulty as u128 / crate::QANTO_SCALE, // Convert for display
+                    difficulty: block_template.difficulty as u128 / crate::QANTO_SCALE, /* Convert for display */
                     transactions_count: block_template.transactions.len(),
                     mining_time: Duration::from_secs(30), // Approximate mining time
                     effort,
                     total_blocks_mined: 1,
                     chain_id: 0,
-                    block_reward: 50 * crate::transaction::SMALLEST_UNITS_PER_QAN, // 50 QAN unified 9-decimal units
+                    block_reward: 50 * crate::transaction::SMALLEST_UNITS_PER_QAN, /* 50 QAN unified 9-decimal units */
                     compact: false,
                 };
 
@@ -771,7 +791,8 @@ impl Miner {
                 ]);
                 block_template.effort = effort as u128;
                 debug!(
-                    "V2 PoW solved for block ID (pre-hash) {} with nonce {} and effort {}. Block is ready for finalization.",
+                    "V2 PoW solved for block ID (pre-hash) {} with nonce {} and effort {}. Block \
+                     is ready for finalization.",
                     block_template.id, found_nonce, effort
                 );
 
@@ -784,13 +805,13 @@ impl Miner {
                     block_height: block_template.height,
                     block_hash: hex::encode(&final_hash[..8]), // First 8 bytes as hex
                     nonce: found_nonce,
-                    difficulty: block_template.difficulty as u128 / crate::QANTO_SCALE, // Convert for display
+                    difficulty: block_template.difficulty as u128 / crate::QANTO_SCALE, /* Convert for display */
                     transactions_count: block_template.transactions.len(),
                     mining_time: Duration::from_secs(30), // Approximate mining time
                     effort,
                     total_blocks_mined: 1,
                     chain_id: consensus_params.chain_id, // V2 chain ID
-                    block_reward: 50 * crate::transaction::SMALLEST_UNITS_PER_QAN, // 50 QAN unified 9-decimal units
+                    block_reward: 50 * crate::transaction::SMALLEST_UNITS_PER_QAN, /* 50 QAN unified 9-decimal units */
                     compact: false,
                 };
 
@@ -819,7 +840,8 @@ impl Miner {
         let start_time = SystemTime::now();
 
         // Adaptive timeout based on difficulty and target block time
-        // For very low difficulties (< 1.0), use a modest timeout to accommodate feature-enabled builds
+        // For very low difficulties (< 1.0), use a modest timeout to accommodate
+        // feature-enabled builds
         let adaptive_timeout = if block_template.difficulty < crate::QANTO_SCALE as u64 {
             // Allow up to 10s to avoid false timeouts when extra features are enabled
             Duration::from_secs(10)
@@ -842,13 +864,15 @@ impl Miner {
 
         self.log_mining_start(block_template);
 
-        // Check cancellation before expensive DAG fetch to ensure responsive setup phase
+        // Check cancellation before expensive DAG fetch to ensure responsive setup
+        // phase
         if cancellation_token.is_cancelled() {
             debug!("Mining cancelled during setup - aborting before DAG fetch");
             return Err(MiningError::TimeoutOrCancelled);
         }
 
-        // Fetch pre-cached DAG for the current block's epoch to eliminate regeneration bottleneck
+        // Fetch pre-cached DAG for the current block's epoch to eliminate regeneration
+        // bottleneck
         let qdag = {
             use my_blockchain::qanhash::get_qdag_sync;
             let block_index = block_template.height; // Use block height as index
@@ -940,8 +964,9 @@ impl Miner {
         self.process_mining_result(block_template, mining_result)
     }
 
-    /// Extremely lightweight single-threaded mining loop for very low difficulty blocks.
-    /// Avoids per-call threadpool/runtime setup to maximize throughput in performance tests.
+    /// Extremely lightweight single-threaded mining loop for very low
+    /// difficulty blocks. Avoids per-call threadpool/runtime setup to
+    /// maximize throughput in performance tests.
     fn mine_cpu_fast_path(
         &self,
         block_template: &QantoBlock,
@@ -1191,7 +1216,8 @@ impl Miner {
                 const BATCH_SIZE: u64 = 10; // Smaller batch for better responsiveness
 
                 loop {
-                    // Early termination if solution found by another thread or cancellation requested
+                    // Early termination if solution found by another thread or cancellation
+                    // requested
                     if found_signal.load(Ordering::Relaxed)
                         || completion_flag.load(Ordering::Relaxed)
                         || cancellation_token.is_cancelled()
@@ -1491,7 +1517,8 @@ impl Miner {
         let mut test_block = block_template.clone();
         test_block.nonce = current_nonce;
 
-        // Use canonical PoW hash method and direct Consensus validation for perfect symmetry
+        // Use canonical PoW hash method and direct Consensus validation for perfect
+        // symmetry
         let pow_hash = test_block.hash_for_pow();
         crate::consensus::Consensus::is_pow_valid(pow_hash.as_bytes(), test_block.difficulty)
     }
@@ -1518,7 +1545,8 @@ impl Miner {
         context.hashes_tried.fetch_add(1, Ordering::Relaxed);
         increment_hash_attempts();
 
-        // Fast cancellation check (every 10,000 hashes instead of 1,000 for better performance)
+        // Fast cancellation check (every 10,000 hashes instead of 1,000 for better
+        // performance)
         let count = context.hashes_tried.load(Ordering::Relaxed);
         if count.is_multiple_of(10_000)
             && self.handle_cancellation_check(&context.cancellation_token, &context.found_signal)
@@ -1602,9 +1630,10 @@ impl Miner {
     }
 
     /// Calculates the PoW target from a fixed-point difficulty value using
-    /// deterministic, fixed-point integer arithmetic. This is a consensus-critical function.
-    /// Formula: target = (max_target * scale) / difficulty
-    /// Using higher precision (split division) to avoid truncation issues.
+    /// deterministic, fixed-point integer arithmetic. This is a
+    /// consensus-critical function. Formula: target = (max_target * scale)
+    /// / difficulty Using higher precision (split division) to avoid
+    /// truncation issues.
     pub fn calculate_target_from_difficulty(difficulty_value: u64) -> [u8; 32] {
         // A difficulty of 0 is invalid and results in the easiest possible target.
         if difficulty_value == 0 {
@@ -1623,7 +1652,8 @@ impl Miner {
 
         // target = (U256::MAX * scale) / difficulty
         // Split division to avoid U256 overflow during multiplication:
-        // target = (MAX / difficulty) * scale + ((MAX % difficulty) * scale) / difficulty
+        // target = (MAX / difficulty) * scale + ((MAX % difficulty) * scale) /
+        // difficulty
 
         let (quotient, remainder) = U256::MAX
             .div_rem(actual_difficulty_int)
@@ -1689,7 +1719,8 @@ impl Miner {
         false
     }
 
-    /// Enhanced solve_pow_with_cancellation that integrates with shutdown controller
+    /// Enhanced solve_pow_with_cancellation that integrates with shutdown
+    /// controller
     pub fn solve_pow_with_shutdown_integration(
         &mut self,
         block_template: &mut QantoBlock,
@@ -1786,7 +1817,8 @@ impl Miner {
                     winning_nonce, total_hashes
                 );
 
-                // Create a hash from the winning nonce for compatibility with process_mining_result
+                // Create a hash from the winning nonce for compatibility with
+                // process_mining_result
                 let mut hash = [0u8; 32];
                 hash[0..8].copy_from_slice(&winning_nonce.to_be_bytes());
                 hash[8..16].copy_from_slice(&total_hashes.to_be_bytes());
@@ -1799,7 +1831,8 @@ impl Miner {
 
             nonce = nonce.wrapping_add(1);
             hashes_tried.fetch_add(1, Ordering::Relaxed);
-            // Removed extra mining_attempts increment to avoid double counting; try_nonce() already increments this metric per attempt.
+            // Removed extra mining_attempts increment to avoid double counting; try_nonce()
+            // already increments this metric per attempt.
 
             // Periodic checks for performance and hash-rate sampling
             let count = hashes_tried.load(Ordering::Relaxed);
@@ -1960,7 +1993,8 @@ pub async fn mine_cpu_with_dag_inner(
             let mut current_nonce = thread_start_nonce;
 
             loop {
-                // Early termination if solution found by another thread or cancellation requested
+                // Early termination if solution found by another thread or cancellation
+                // requested
                 if found_signal.load(Ordering::Relaxed)
                     || completion_flag.load(Ordering::Relaxed)
                     || cancellation_token.is_cancelled()

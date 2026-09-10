@@ -6,10 +6,7 @@
 //! - Signature verification properties
 //! - Hash properties
 
-use proptest::prelude::*;
-
 // ─── Transaction serialization roundtrip ───────────────────────────────────
-
 use my_blockchain::{
     qanto_standalone::{
         hash::QantoHash,
@@ -17,6 +14,7 @@ use my_blockchain::{
     },
     Transaction,
 };
+use proptest::prelude::*;
 
 fn arb_hash() -> impl Strategy<Value = QantoHash> {
     any::<[u8; 32]>().prop_map(QantoHash::new)

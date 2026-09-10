@@ -1,12 +1,13 @@
 //! File-based delivery state repository adapter.
 
-use async_trait::async_trait;
-use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
+use std::{collections::HashMap, fs, path::PathBuf};
 
-use crate::error::{RelayerResult, StateError};
-use crate::ports::DeliveryStateRepository;
+use async_trait::async_trait;
+
+use crate::{
+    error::{RelayerResult, StateError},
+    ports::DeliveryStateRepository,
+};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

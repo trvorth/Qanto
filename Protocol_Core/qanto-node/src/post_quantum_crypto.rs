@@ -1,15 +1,16 @@
 // post_quantum_crypto.rs
 // Qanto's post-quantum cryptography module
 
+use std::{
+    error::Error,
+    time::{Duration, Instant, SystemTime},
+};
+
 pub use qanto_core::qanto_native_crypto::{
     HybridSignature, PostQuantumEngine, PqcScheme, QantoCryptoEngine, QantoPQPrivateKey,
     QantoPQPublicKey, QantoPQSignature, QantoSignatureAlgorithm,
 };
-use rand::rngs::OsRng;
-use rand::RngCore;
-use rand::SeedableRng;
-use std::error::Error;
-use std::time::{Duration, Instant, SystemTime};
+use rand::{rngs::OsRng, RngCore, SeedableRng};
 
 /// Error type for post-quantum operations
 #[derive(Debug)]

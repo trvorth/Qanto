@@ -1,19 +1,23 @@
 //! Qanto Compatibility Layer
 //! v0.1.0 - Initial Version
 //!
-//! This module provides compatibility interfaces that match external cryptographic
-//! libraries but use qanto-native implementations underneath. This allows for
-//! seamless replacement of external dependencies without changing existing code.
+//! This module provides compatibility interfaces that match external
+//! cryptographic libraries but use qanto-native implementations underneath.
+//! This allows for seamless replacement of external dependencies without
+//! changing existing code.
 
-use crate::qanto_native_crypto::*;
+use std::fmt;
+
 use rand::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
-use std::fmt;
+
+use crate::qanto_native_crypto::*;
 
 /// Substrate sp_core compatibility module
 pub mod sp_core {
-    use super::*;
     use rand::Rng;
+
+    use super::*;
 
     /// H256 hash type compatible with sp_core::H256
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,7 +104,8 @@ pub use crate::qanto_native_crypto::{
 };
 
 /// Ed25519 Compatibility Module
-/// Provides the same interface as ed25519_dalek but uses qanto-native implementation
+/// Provides the same interface as ed25519_dalek but uses qanto-native
+/// implementation
 pub mod ed25519_dalek {
     use super::*;
 
@@ -113,7 +118,8 @@ pub mod ed25519_dalek {
         inner: QantoEd25519PrivateKey,
     }
 
-    /// Compatible VerifyingKey that matches ed25519_dalek::VerifyingKey interface
+    /// Compatible VerifyingKey that matches ed25519_dalek::VerifyingKey
+    /// interface
     #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub struct VerifyingKey {
         inner: QantoEd25519PublicKey,
@@ -134,7 +140,8 @@ pub mod ed25519_dalek {
         ///
         /// # Returns
         ///
-        /// A Result containing the SigningKey or an error if the bytes are invalid.
+        /// A Result containing the SigningKey or an error if the bytes are
+        /// invalid.
         pub fn from_bytes(bytes: &[u8]) -> std::result::Result<Self, SignatureError> {
             let inner = QantoEd25519PrivateKey::from_bytes(bytes)?;
             Ok(Self { inner })
@@ -198,7 +205,8 @@ pub mod ed25519_dalek {
         ///
         /// # Returns
         ///
-        /// A Result containing the VerifyingKey or an error if the bytes are invalid.
+        /// A Result containing the VerifyingKey or an error if the bytes are
+        /// invalid.
         pub fn from_bytes(bytes: &[u8]) -> std::result::Result<Self, SignatureError> {
             let inner = QantoEd25519PublicKey::from_bytes(bytes)?;
             Ok(Self { inner })
@@ -237,11 +245,13 @@ pub mod ed25519_dalek {
         ///
         /// # Arguments
         ///
-        /// * `bytes` - The raw bytes representing the signature (must be 64 bytes)
+        /// * `bytes` - The raw bytes representing the signature (must be 64
+        ///   bytes)
         ///
         /// # Returns
         ///
-        /// A Result containing the Signature or an error if the bytes are invalid.
+        /// A Result containing the Signature or an error if the bytes are
+        /// invalid.
         pub fn from_bytes(bytes: &[u8]) -> std::result::Result<Self, SignatureError> {
             if bytes.len() != 64 {
                 return Err(QantoNativeCryptoError::InvalidSignatureLength {
@@ -257,7 +267,8 @@ pub mod ed25519_dalek {
 
         /// Converts the signature to its byte representation.
         ///
-        /// Returns the signature as a 64-byte array in the standard Ed25519 format.
+        /// Returns the signature as a 64-byte array in the standard Ed25519
+        /// format.
         ///
         /// # Returns
         ///
@@ -270,8 +281,8 @@ pub mod ed25519_dalek {
     /// Signer trait implementation for SigningKey
     /// A trait for cryptographic signing operations.
     ///
-    /// This trait provides a generic interface for signing messages with various
-    /// signature algorithms.
+    /// This trait provides a generic interface for signing messages with
+    /// various signature algorithms.
     pub trait Signer<S> {
         /// Signs a message and returns the signature.
         ///
@@ -295,8 +306,8 @@ pub mod ed25519_dalek {
     /// Verifier trait implementation for VerifyingKey
     /// A trait for cryptographic signature verification operations.
     ///
-    /// This trait provides a generic interface for verifying signatures with various
-    /// signature algorithms.
+    /// This trait provides a generic interface for verifying signatures with
+    /// various signature algorithms.
     pub trait Verifier<S> {
         /// The error type returned when verification fails.
         type Error;
@@ -309,7 +320,8 @@ pub mod ed25519_dalek {
         ///
         /// # Returns
         ///
-        /// `Ok(())` if the signature is valid, or an error if verification fails.
+        /// `Ok(())` if the signature is valid, or an error if verification
+        /// fails.
         fn verify(&self, message: &[u8], signature: &S) -> std::result::Result<(), Self::Error>;
     }
 
@@ -352,8 +364,9 @@ pub mod pqcrypto_compat {
 
     /// MLDSA (Dilithium) compatibility module
     pub mod mldsa65 {
-        use super::*;
         use rand::rngs::OsRng;
+
+        use super::*;
 
         /// A secret key for ML-DSA-65 (Dilithium) digital signatures.
         ///
@@ -413,7 +426,8 @@ pub mod pqcrypto_compat {
         }
 
         impl DetachedSignature {
-            /// Creates a new DetachedSignature from a Qanto post-quantum signature.
+            /// Creates a new DetachedSignature from a Qanto post-quantum
+            /// signature.
             ///
             /// # Arguments
             ///
@@ -421,7 +435,8 @@ pub mod pqcrypto_compat {
             ///
             /// # Returns
             ///
-            /// A new DetachedSignature instance wrapping the provided signature.
+            /// A new DetachedSignature instance wrapping the provided
+            /// signature.
             pub fn new(inner: QantoPQSignature) -> Self {
                 Self { inner }
             }
@@ -717,10 +732,11 @@ pub mod pqcrypto_compat {
     }
 }
 
-/// ECDSA P-256 compatibility module providing drop-in replacements for p256 crate types.
+/// ECDSA P-256 compatibility module providing drop-in replacements for p256
+/// crate types.
 ///
-/// This module provides signing and verification functionality using the P-256 elliptic curve
-/// with Qanto's native cryptographic implementations underneath.
+/// This module provides signing and verification functionality using the P-256
+/// elliptic curve with Qanto's native cryptographic implementations underneath.
 pub mod ecdsa {
     use super::*;
 
@@ -869,8 +885,8 @@ pub mod pqcrypto_classicmceliece {
 
     /// Classic McEliece 8192128 post-quantum key encapsulation mechanism.
     ///
-    /// This module provides compatibility with the Classic McEliece cryptographic
-    /// scheme for post-quantum key encapsulation.
+    /// This module provides compatibility with the Classic McEliece
+    /// cryptographic scheme for post-quantum key encapsulation.
     pub mod mceliece8192128 {
         use super::*;
 
@@ -939,12 +955,13 @@ pub mod pqcrypto_classicmceliece {
 
         /// Generate a Classic McEliece 8192128 key pair.
         ///
-        /// Returns a tuple containing the public key and secret key for post-quantum
-        /// key encapsulation mechanism operations.
+        /// Returns a tuple containing the public key and secret key for
+        /// post-quantum key encapsulation mechanism operations.
         ///
         /// # Returns
         ///
-        /// A tuple `(PublicKey, SecretKey)` representing the generated key pair.
+        /// A tuple `(PublicKey, SecretKey)` representing the generated key
+        /// pair.
         pub fn keypair() -> (PublicKey, SecretKey) {
             // Reference implementation - would use actual Classic McEliece in production
             let public = PublicKey {
@@ -1227,7 +1244,8 @@ pub mod pqcrypto_hqc {
 
 /// ML-DSA compatibility re-export
 ///
-/// Provides a direct re-export of the ML-DSA implementation from pqcrypto_compat.
+/// Provides a direct re-export of the ML-DSA implementation from
+/// pqcrypto_compat.
 pub mod pqcrypto_mldsa {
     /// ML-DSA-65 parameter set
     pub mod mldsa65 {
@@ -1455,7 +1473,8 @@ pub mod libp2p_identity {
 
     /// Public key for libp2p identity
     ///
-    /// Currently supports Ed25519 public keys using qanto-native implementations.
+    /// Currently supports Ed25519 public keys using qanto-native
+    /// implementations.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum PublicKey {
         /// Ed25519 public key variant

@@ -13,7 +13,8 @@ async fn main() -> anyhow::Result<()> {
     if let Ok(_processor) = TokenProcessor::new(&script_path) {
         println!("RTK TokenProcessor initialized successfully");
         // Example integration: process a raw context stream
-        // let _clean_output = _processor.process_stream("raw_context_stream_to_be_killed");
+        // let _clean_output =
+        // _processor.process_stream("raw_context_stream_to_be_killed");
     } else {
         println!(
             "Warning: Failed to initialize RTK TokenProcessor. Check if {} exists.",

@@ -1,16 +1,17 @@
-use crate::{config::Config, node::Node, wallet::Wallet};
-use clap::{Arg, ArgAction, Command};
-use secrecy::SecretString;
-use std::fs::{create_dir_all, OpenOptions};
-use std::io::{self, Write};
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::Mutex;
-use tracing_subscriber::prelude::*;
-use tracing_subscriber::{fmt, EnvFilter};
+use std::{
+    fs::{create_dir_all, OpenOptions},
+    io::{self, Write},
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
+use clap::{Arg, ArgAction, Command};
 #[cfg(feature = "dhat-heap")]
 use dhat;
+use secrecy::SecretString;
+use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+
+use crate::{config::Config, node::Node, wallet::Wallet};
 
 #[cfg(feature = "dhat-heap")]
 #[global_allocator]
@@ -302,6 +303,7 @@ impl Write for LockedWriter {
             .map_err(|_| io::Error::other("log file mutex poisoned"))?;
         f.write(buf)
     }
+
     fn flush(&mut self) -> io::Result<()> {
         let mut f = self
             .file

@@ -9,11 +9,16 @@
 //! - Sub-millisecond latency optimization
 //! - Continuous mining synchronization
 
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::time::{interval_at, Instant as TokioInstant, Interval, MissedTickBehavior};
 use tracing::{debug, error, info, warn};
 
@@ -295,10 +300,12 @@ pub struct BlockTimingCoordinator {
     last_adjustment_time: AtomicU64,
     // New: Predictive scheduling fields
     moving_average_window: Arc<std::sync::Mutex<VecDeque<u64>>>, // Block time moving average
-    predicted_next_block_time: AtomicU64, // Predicted optimal next block time
+    predicted_next_block_time: AtomicU64,                        /* Predicted optimal next block
+                                                                  * time */
     difficulty_adjustment_factor: Arc<std::sync::Mutex<u128>>, // Dynamic difficulty multiplier
-    consecutive_fast_blocks: AtomicU64,   // Counter for consecutive fast blocks
-    consecutive_slow_blocks: AtomicU64,   // Counter for consecutive slow blocks
+    consecutive_fast_blocks: AtomicU64,                        /* Counter for consecutive fast
+                                                                * blocks */
+    consecutive_slow_blocks: AtomicU64, // Counter for consecutive slow blocks
 }
 
 impl Default for BlockTimingCoordinator {
@@ -332,7 +339,10 @@ impl BlockTimingCoordinator {
 
     /// Start all timing systems with predictive scheduling
     pub async fn start(&self) {
-        info!("Starting BlockTimingCoordinator for 32+ BPS with predictive scheduling and adaptive difficulty");
+        info!(
+            "Starting BlockTimingCoordinator for 32+ BPS with predictive scheduling and adaptive \
+             difficulty"
+        );
         self.block_timer.start();
         self.mining_timer.start();
         self.tx_processing_timer.start();
@@ -366,6 +376,7 @@ impl BlockTimingCoordinator {
             self.update_predictive_scheduling().await;
         }
     }
+
     /// Safe weighted average calculation using integer math
     fn weighted_average(values: &[u64], weights: &[u128]) -> Option<u128> {
         if values.is_empty() || weights.is_empty() || values.len() != weights.len() {
@@ -409,7 +420,8 @@ impl BlockTimingCoordinator {
 
     /// Update predictive scheduling based on recent block times
     async fn update_predictive_scheduling(&self) {
-        // Compute prediction while holding the lock, but ensure we drop the guard before any await
+        // Compute prediction while holding the lock, but ensure we drop the guard
+        // before any await
         let mut has_enough_samples = false;
 
         if let Ok(window) = self.moving_average_window.lock() {
@@ -569,10 +581,12 @@ impl BlockTimingCoordinator {
         // Apply load-based fine-tuning (more aggressive)
         if load_factor > 85 * crate::Q_SCALE / 100 {
             // High load - be more conservative
-            new_interval = new_interval.max(30_000); // At least 30ms under high load
+            new_interval = new_interval.max(30_000); // At least 30ms under high
+                                                     // load
         } else if load_factor < 25 * crate::Q_SCALE / 100 {
             // Low load - can be very aggressive
-            new_interval = new_interval.min(20_000); // At most 20ms under low load (50 BPS)
+            new_interval = new_interval.min(20_000); // At most 20ms under low
+                                                     // load (50 BPS)
         }
 
         // Only adjust if change is significant (>3% or >1ms) - more responsive
@@ -643,7 +657,8 @@ impl BlockTimingCoordinator {
         duration
     }
 
-    /// Signal that a block was successfully mined - allows immediate next mining cycle
+    /// Signal that a block was successfully mined - allows immediate next
+    /// mining cycle
     pub fn signal_block_mined(&self) {
         info!("TIMING: Block mined signal received - resetting timer for immediate tick");
         // Reset the block timer to allow immediate next cycle
@@ -851,14 +866,16 @@ pub mod timing_utils {
         // Mining interval validation
         if mining_interval_us > block_time_us / 2 {
             return Err(format!(
-                "Mining interval {mining_interval_us}μs is too large for block time {block_time_us}μs"
+                "Mining interval {mining_interval_us}μs is too large for block time \
+                 {block_time_us}μs"
             ));
         }
 
         // Transaction quantum validation
         if tx_quantum_us > block_time_us / 10 {
             return Err(format!(
-                "Transaction quantum {tx_quantum_us}μs is too large for block time {block_time_us}μs"
+                "Transaction quantum {tx_quantum_us}μs is too large for block time \
+                 {block_time_us}μs"
             ));
         }
 

@@ -5,40 +5,49 @@
 //! data feeds to smart contracts.
 //!
 //! Key Features:
-//! - Decentralized Oracle Aggregation: Multiple nodes aggregate data from various sources.
-//! - Post-Quantum Security: Utilizes native Qanto post-quantum cryptography for secure data transmission.
-//! - Smart Contract Integration: Allows smart contracts to request and verify data feeds.
-//! - Resilient Consensus: Implements a robust consensus mechanism for secure data aggregation.
+//! - Decentralized Oracle Aggregation: Multiple nodes aggregate data from
+//!   various sources.
+//! - Post-Quantum Security: Utilizes native Qanto post-quantum cryptography for
+//!   secure data transmission.
+//! - Smart Contract Integration: Allows smart contracts to request and verify
+//!   data feeds.
+//! - Resilient Consensus: Implements a robust consensus mechanism for secure
+//!   data aggregation.
 //! - Scalability: Designed to handle a large number of nodes and data requests.
 //! - Extensibility: Easily adaptable to support new data sources and use cases.
 //!
 //! --- Module Components ---
 //!
-//! - `InfiniteStrataNode`: The main struct that implements the node's functionality.
+//! - `InfiniteStrataNode`: The main struct that implements the node's
+//!   functionality.
 //! - `OracleAggregator`: Manages the aggregation of data from multiple oracles.
 //! - `DataFeedRegistry`: Registers and tracks data feeds provided by the node.
-//! - `ConsensusMechanism`: Implements the consensus algorithm for secure data aggregation.
-//! - `PostQuantumCrypto`: Utilizes native Qanto post-quantum cryptography for secure communication.
-//! - `QuantumResistantKeyManager`: Implements a sophisticated key management system with rotation support.
+//! - `ConsensusMechanism`: Implements the consensus algorithm for secure data
+//!   aggregation.
+//! - `PostQuantumCrypto`: Utilizes native Qanto post-quantum cryptography for
+//!   secure communication.
+//! - `QuantumResistantKeyManager`: Implements a sophisticated key management
+//!   system with rotation support.
 //! - `NodeRegistry`: Maintains a registry of all nodes in the network.
 
-use crate::post_quantum_crypto::{generate_pq_keypair, pq_verify};
-use anyhow::{anyhow, Result};
-use my_blockchain::qanto_hash;
-use num_bigint::BigUint;
-use num_traits::One;
-use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature};
-
-use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{atomic::AtomicU64, Arc},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+use anyhow::{anyhow, Result};
+use my_blockchain::qanto_hash;
+use num_bigint::BigUint;
+use num_traits::One;
+use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature};
+use serde::{Deserialize, Serialize};
 use sysinfo::System;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
+
+use crate::post_quantum_crypto::{generate_pq_keypair, pq_verify};
 
 // --- Constants ---
 pub const MIN_UPTIME_HEARTBEAT_SECS: u64 = 30;
@@ -215,9 +224,9 @@ impl Default for NodeConfig {
     }
 }
 
-/// Represents a decentralized network of oracles. In this standalone simulation,
-/// it's a shared state that all ISNM instances can interact with, mimicking a
-/// P2P gossip network.
+/// Represents a decentralized network of oracles. In this standalone
+/// simulation, it's a shared state that all ISNM instances can interact with,
+/// mimicking a P2P gossip network.
 #[derive(Debug, Default)]
 pub struct DecentralizedOracleAggregator {
     heartbeats: RwLock<HashMap<String, Heartbeat>>,
@@ -279,7 +288,7 @@ pub struct InfiniteStrataNode {
     pub zero_knowledge_proofs: Arc<RwLock<Vec<ZKProof>>>,
     pub testnet_mode: TestnetMode,
     current_epoch: Arc<RwLock<u64>>, // Add current epoch tracking
-    epoch_performance_metrics: Arc<RwLock<HashMap<u64, EpochPerformanceMetrics>>>, // Add epoch metrics
+    epoch_performance_metrics: Arc<RwLock<HashMap<u64, EpochPerformanceMetrics>>>, /* Add epoch metrics */
 }
 
 /// Performance metrics collected per epoch
@@ -432,7 +441,8 @@ impl VDFState {
         }
     }
 
-    /// Performs the heavy VDF computation. This is a pure function designed to be run in a blocking context.
+    /// Performs the heavy VDF computation. This is a pure function designed to
+    /// be run in a blocking context.
     fn run_computation_blocking(
         input: &[u8],
         time_parameter: u64,
@@ -564,12 +574,14 @@ impl VDFState {
 
         if result {
             debug!(
-                "VDF verification successful with {} iterations (difficulty factor: {}, testnet mode: {:?})",
+                "VDF verification successful with {} iterations (difficulty factor: {}, testnet \
+                 mode: {:?})",
                 adjusted_time, self.difficulty_factor, self.testnet_mode
             );
         } else {
             warn!(
-                "VDF verification failed with {} iterations (difficulty factor: {}, testnet mode: {:?})",
+                "VDF verification failed with {} iterations (difficulty factor: {}, testnet mode: \
+                 {:?})",
                 adjusted_time, self.difficulty_factor, self.testnet_mode
             );
         }
@@ -701,7 +713,8 @@ impl InfiniteStrataNode {
             zero_knowledge_proofs: Arc::new(RwLock::new(Vec::new())),
             testnet_mode,
             current_epoch: Arc::new(RwLock::new(0)), // Initialize current epoch
-            epoch_performance_metrics: Arc::new(RwLock::new(HashMap::new())), // Initialize epoch metrics
+            epoch_performance_metrics: Arc::new(RwLock::new(HashMap::new())), /* Initialize epoch
+                                                      * metrics */
         }
     }
 
@@ -844,8 +857,12 @@ impl InfiniteStrataNode {
             / recent_epochs.len() as u64;
 
         info!(
-            "Epoch Performance Summary (last {} epochs): avg_score={}, avg_cpu={} units, avg_memory={} units",
-            recent_epochs.len(), avg_performance_score, avg_cpu_usage, avg_memory_usage
+            "Epoch Performance Summary (last {} epochs): avg_score={}, avg_cpu={} units, \
+             avg_memory={} units",
+            recent_epochs.len(),
+            avg_performance_score,
+            avg_cpu_usage,
+            avg_memory_usage
         );
 
         Ok(())
@@ -1000,11 +1017,13 @@ impl InfiniteStrataNode {
             .and_then(|r| r.checked_div(crate::QANTO_SCALE))
             .unwrap_or(0);
 
-        Ok((multiplier, redistributed_reward as u64 as u128)) // Ensuring type consistency
+        Ok((multiplier, redistributed_reward as u64 as u128)) // Ensuring type
+                                                              // consistency
     }
 
     /// Detects potential quantum threats or anomalies in the network
-    /// This is a critical security function that helps protect against quantum attacks
+    /// This is a critical security function that helps protect against quantum
+    /// attacks
     pub async fn detect_quantum_threats(
         &self,
         network_proofs: &HashMap<String, MultiSignatureProof>,
@@ -1026,7 +1045,11 @@ impl InfiniteStrataNode {
             if let Some(local_proof) = local_sigs.get(node_id) {
                 // Check for signature length anomalies (potential quantum forgery)
                 if proof.aggregate_signature.len() != local_proof.aggregate_signature.len() {
-                    warn!("Quantum signature anomaly detected from node {}: signature length mismatch", node_id);
+                    warn!(
+                        "Quantum signature anomaly detected from node {}: signature length \
+                         mismatch",
+                        node_id
+                    );
                     potential_threats.push(node_id.clone());
                     continue;
                 }
@@ -1035,7 +1058,11 @@ impl InfiniteStrataNode {
                 if proof.threshold != local_proof.threshold
                     || proof.total_signers != local_proof.total_signers
                 {
-                    warn!("Threshold inconsistency detected from node {}: possible Byzantine behavior", node_id);
+                    warn!(
+                        "Threshold inconsistency detected from node {}: possible Byzantine \
+                         behavior",
+                        node_id
+                    );
                     potential_threats.push(node_id.clone());
                     continue;
                 }
@@ -1118,15 +1145,20 @@ impl InfiniteStrataNode {
 
             if mean_deviation > mean_threshold {
                 warn!(
-                    "Statistical anomaly detected in ZK proof challenges: mean deviation {} exceeds threshold {}",
+                    "Statistical anomaly detected in ZK proof challenges: mean deviation {} \
+                     exceeds threshold {}",
                     mean_deviation, mean_threshold
                 );
-                info!("This may indicate a quantum computing attack attempting to bias the random challenges");
+                info!(
+                    "This may indicate a quantum computing attack attempting to bias the random \
+                     challenges"
+                );
             }
 
             if variance_deviation_scaled > variance_threshold {
                 warn!(
-                    "Variance anomaly detected in ZK proof challenges: variance deviation {} exceeds threshold {}",
+                    "Variance anomaly detected in ZK proof challenges: variance deviation {} \
+                     exceeds threshold {}",
                     variance_deviation_scaled, variance_threshold
                 );
                 info!("This may indicate systematic manipulation of challenge generation");
@@ -1172,7 +1204,8 @@ impl InfiniteStrataNode {
         Ok(potential_threats)
     }
 
-    /// Responds to detected quantum threats by taking appropriate security measures
+    /// Responds to detected quantum threats by taking appropriate security
+    /// measures
     pub async fn respond_to_quantum_threats(&self, threat_node_ids: &[String]) -> Result<()> {
         if threat_node_ids.is_empty() {
             return Ok(());
@@ -1239,7 +1272,8 @@ impl InfiniteStrataNode {
     }
 
     /// Verifies a Quantum State Verification proof from another node
-    /// This is a critical security function that validates the integrity of the network
+    /// This is a critical security function that validates the integrity of the
+    /// network
     pub async fn verify_quantum_state_proof(
         &self,
         node_id: &str,
@@ -1355,6 +1389,7 @@ impl InfiniteStrataNode {
             validity_percentage_scaled, valid_count, total_proofs
         );
 
-        Ok(validity_percentage_scaled) // Return as a fraction scaled by QANTO_SCALE
+        Ok(validity_percentage_scaled) // Return as a fraction scaled by
+                                       // QANTO_SCALE
     }
 }

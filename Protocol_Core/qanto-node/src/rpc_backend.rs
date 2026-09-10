@@ -11,22 +11,23 @@
     clippy::mutex_atomic,
     clippy::redundant_clone
 )]
-use ahash::AHashMap as HashMap;
-use serde::Deserialize;
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
+use ahash::AHashMap as HashMap;
 use async_trait::async_trait;
+use qanto_rpc::server::generated as proto;
+use serde::Deserialize;
 use sha3::{Digest, Keccak256};
 use tokio::sync::{broadcast, mpsc, RwLock};
 
-use crate::mempool::Mempool;
-use crate::p2p::P2PCommand;
-use crate::persistence::{balance_key, decode_balance};
-use crate::qantodag::QantoDAG;
-use crate::types::UTXO;
-use crate::websocket_server::BalanceEvent;
-use qanto_rpc::server::generated as proto;
+use crate::{
+    mempool::Mempool,
+    p2p::P2PCommand,
+    persistence::{balance_key, decode_balance},
+    qantodag::QantoDAG,
+    types::UTXO,
+    websocket_server::BalanceEvent,
+};
 
 #[derive(Clone, Debug)]
 pub enum RpcTransactionUpdate {
@@ -469,7 +470,8 @@ impl qanto_rpc::RpcBackend for NodeRpcBackend {
                         total = total.saturating_add(utxo.amount);
                     }
                 }
-                // If UTXO scan yielded a value, update cache and use it. Otherwise, fallback to storage.
+                // If UTXO scan yielded a value, update cache and use it. Otherwise, fallback to
+                // storage.
                 if total > 0 {
                     let mut cache = self.balance_cache.write().await;
                     cache.insert(address.clone(), total);

@@ -1,12 +1,12 @@
 #[cfg(feature = "zk")]
+use std::io;
+
+#[cfg(feature = "zk")]
 use bellman::{Circuit, ConstraintSystem, LinearCombination, SynthesisError};
 #[cfg(feature = "zk")]
 use bls12_381::Scalar;
-
 #[cfg(feature = "zk")]
 use my_blockchain::qanto_hash;
-#[cfg(feature = "zk")]
-use std::io;
 
 #[cfg(feature = "zk")]
 #[derive(Debug)]

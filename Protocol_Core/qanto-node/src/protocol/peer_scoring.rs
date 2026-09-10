@@ -1,7 +1,7 @@
 //! Latency-Aware Peer Scoring (P1-D)
 //!
-//! Implements peer quality scoring for intelligent peer selection in block relay,
-//! header sync, and compact block operations. Peers are scored based on:
+//! Implements peer quality scoring for intelligent peer selection in block
+//! relay, header sync, and compact block operations. Peers are scored based on:
 //!
 //!   1. RTT latency (EWMA update on each relay event)
 //!   2. Block relay success rate (success / total)
@@ -10,10 +10,13 @@
 //! Selection: score = 1.0 / max(rtt_ms, 1) * success_rate
 //! Higher scores = better peers. Stale peers decay over time.
 
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+
 use libp2p::PeerId;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 /// EWMA smoothing factor for RTT updates (alpha = 0.2 means 80% old + 20% new)
 pub const RTT_EWMA_ALPHA: f64 = 0.2;
@@ -54,7 +57,8 @@ impl PeerScore {
         }
     }
 
-    /// Update RTT using EWMA: new_rtt = (1-alpha) * old_rtt + alpha * measured_rtt
+    /// Update RTT using EWMA: new_rtt = (1-alpha) * old_rtt + alpha *
+    /// measured_rtt
     pub fn update_rtt(&self, measured_rtt_ms: f64) {
         let measured_rtt_ms = measured_rtt_ms.clamp(0.0, MAX_RTT_MS);
         let old_rtt = self.rtt_ms.load(Ordering::Relaxed) as f64;
@@ -159,9 +163,9 @@ impl PeerScoring {
     pub fn update_rtt(&mut self, peer: &PeerId, rtt_ms: f64) {
         let score = self.get_or_create(peer);
         score.update_rtt(rtt_ms);
-        // Update timestamp (we can't mutate last_updated through AtomicU64 pattern)
-        // The score struct uses Instant which can't be atomic; this is managed by
-        // the owning HashMap
+        // Update timestamp (we can't mutate last_updated through AtomicU64
+        // pattern) The score struct uses Instant which can't be atomic;
+        // this is managed by the owning HashMap
     }
 
     /// Record a successful relay from a peer
@@ -327,7 +331,8 @@ mod tests {
         let mut scoring = PeerScoring::new(0.01, 5); // require score >= 0.01
 
         let peer = PeerId::random();
-        // With 10000ms RTT and no successes, score = 1.0/10000 * 0.5 = 0.00005 (below threshold)
+        // With 10000ms RTT and no successes, score = 1.0/10000 * 0.5 = 0.00005 (below
+        // threshold)
         scoring.update_rtt(&peer, 10000.0);
 
         // Only neutral success rate (no relays) → score = 1/10000 * 0.5 = 0.00005

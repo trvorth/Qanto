@@ -1,7 +1,12 @@
+use std::{
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
@@ -165,21 +170,29 @@ impl MiningMetrics {
         let retry_count = self.retry_count.load(Ordering::Relaxed);
 
         info!(
-            "MINING METRICS: Blocks: {}, Success Rate: {:.1}%, Avg Time: {:.2}s, Rate: {:.2} blocks/hr",
+            "MINING METRICS: Blocks: {}, Success Rate: {:.1}%, Avg Time: {:.2}s, Rate: {:.2} \
+             blocks/hr",
             blocks_mined, success_rate, avg_time, mining_rate
         );
 
         if failed_attempts > 0 {
             info!(
-                "MINING FAILURES: Total: {}, Errors: {}, Panics: {}, Rejections: {}, Timeouts: {}, Retries: {}",
-                failed_attempts, mining_errors, task_panics, block_rejections, mempool_timeouts, retry_count
+                "MINING FAILURES: Total: {}, Errors: {}, Panics: {}, Rejections: {}, Timeouts: \
+                 {}, Retries: {}",
+                failed_attempts,
+                mining_errors,
+                task_panics,
+                block_rejections,
+                mempool_timeouts,
+                retry_count
             );
         }
 
         // Warn if success rate is low
         if success_rate < 80.0 && blocks_mined + failed_attempts > 10 {
             warn!(
-                "MINING PERFORMANCE WARNING: Success rate is low at {:.1}%. Consider investigating mining issues.",
+                "MINING PERFORMANCE WARNING: Success rate is low at {:.1}%. Consider \
+                 investigating mining issues.",
                 success_rate
             );
         }

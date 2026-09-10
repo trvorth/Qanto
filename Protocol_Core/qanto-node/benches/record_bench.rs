@@ -5,18 +5,20 @@
 //! Measures encoding/decoding throughput for the canonical record format,
 //! which is the hot path for transaction validation and hashing.
 
+use std::hint::black_box;
+
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use qanto_consensus_primitives::{
     record::{CanonicalRecord, WireType},
     v2_records::TX_BODY_SPECS,
 };
-use std::hint::black_box;
 
 // ─────────────────────────────────────────────────────────────────────
 // CanonicalRecord Benchmarks
 // ─────────────────────────────────────────────────────────────────────
 
-/// Build a typical transaction body record (11 fields) like transaction_body_v2.
+/// Build a typical transaction body record (11 fields) like
+/// transaction_body_v2.
 fn build_transaction_body_record() -> CanonicalRecord {
     let mut record = CanonicalRecord::new();
     record.push_u8(1, 0).unwrap(); // kind: Transfer

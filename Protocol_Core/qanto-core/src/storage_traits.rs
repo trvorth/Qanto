@@ -1,8 +1,10 @@
 //! Test-double friendly traits for expensive operations
-//! This module defines traits that can be mocked for testing to avoid expensive operations
+//! This module defines traits that can be mocked for testing to avoid expensive
+//! operations
+
+use async_trait::async_trait;
 
 use crate::qanto_storage::{QantoStorageError, StorageStats, WriteBatch};
-use async_trait::async_trait;
 
 /// Trait for storage operations that can be mocked
 #[cfg_attr(test, mockall::automock)]

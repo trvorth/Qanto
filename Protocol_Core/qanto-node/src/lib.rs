@@ -1,5 +1,7 @@
 #![recursion_limit = "512"]
 // The primary modules that define the Qanto node and its behavior.
+#![allow(clippy::incompatible_msrv)]
+
 pub mod adaptive_mining;
 pub mod analytics_dashboard;
 pub mod block_producer;
@@ -56,7 +58,8 @@ pub mod metrics_server;
 pub mod monitor;
 pub mod qanto;
 pub mod qanto_ai_metrics;
-// Re-export core modules from the `qanto-core` crate instead of duplicating them.
+// Re-export core modules from the `qanto-core` crate instead of duplicating
+// them.
 pub use qanto_core::{
     qanto_compat, qanto_native_crypto, qanto_net, qanto_p2p, qanto_serde, qanto_storage,
     storage_adapter, storage_traits,
@@ -77,8 +80,9 @@ pub mod infinite_strata_node;
 #[cfg(feature = "zk")]
 pub mod zkp;
 
-// Provide a lightweight stub for the `zkp` module when the `zk` feature is disabled,
-// so dependent modules can compile without pulling in heavy Arkworks dependencies.
+// Provide a lightweight stub for the `zkp` module when the `zk` feature is
+// disabled, so dependent modules can compile without pulling in heavy Arkworks
+// dependencies.
 #[cfg(not(feature = "zk"))]
 #[path = "zkp_stub.rs"]
 pub mod zkp;
@@ -140,7 +144,8 @@ pub const SCORE_SCALE: i128 = 1_000_000_000;
 // ═══════════════════════════════════════════════════════════════════════════════
 // CANONICAL TOKENOMICS — MATHEMATICALLY SEALED AT THE KERNEL LEVEL
 // These constants are the single source of truth for QNTO supply distribution.
-// Any module that needs supply constants MUST reference these or emission::TOTAL_SUPPLY.
+// Any module that needs supply constants MUST reference these or
+// emission::TOTAL_SUPPLY.
 // ═══════════════════════════════════════════════════════════════════════════════
 /// 21 Billion QNTO total supply (9-decimal fixed-point)
 pub const MAX_TOTAL_SUPPLY: u128 = 21_000_000_000 * Q_SCALE;

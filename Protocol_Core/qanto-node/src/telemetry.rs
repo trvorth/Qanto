@@ -1,16 +1,22 @@
 //! Telemetry module for Qanto blockchain
-//! Provides centralized telemetry collection and reporting with configurable intervals.
+//! Provides centralized telemetry collection and reporting with configurable
+//! intervals.
 
-use crate::metrics::{get_global_metrics, QantoMetrics};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
 use serde::Serialize;
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 use tokio::time::interval;
 use tracing::{debug, info};
+
+use crate::metrics::{get_global_metrics, QantoMetrics};
 
 /// Global static counter for hash attempts - incremented per hash attempt
 pub static HASH_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
@@ -174,9 +180,11 @@ pub fn format_hash_rate(mut hash_rate_hps: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::time::Duration;
+
     use tokio::time::sleep;
+
+    use super::*;
 
     #[test]
     fn test_hash_rate_calculation() {
@@ -322,7 +330,8 @@ mod tests {
             handle.join().unwrap();
         }
 
-        // Check that all attempts were recorded (allowing for some variance due to global state)
+        // Check that all attempts were recorded (allowing for some variance due to
+        // global state)
         let final_count = get_hash_attempts();
         assert!(
             final_count >= 5000,
@@ -445,7 +454,8 @@ pub fn get_live_metrics() -> NodeTelemetry {
     }
 }
 
-/// Retrieve process-specific CPU usage (%), resident memory (bytes), and open file descriptor count.
+/// Retrieve process-specific CPU usage (%), resident memory (bytes), and open
+/// file descriptor count.
 pub fn get_process_metrics() -> (f32, u64, u64) {
     let mut sys = SYS.lock().unwrap();
     let pid = sysinfo::get_current_pid().ok();
@@ -487,7 +497,8 @@ pub struct ConsensusHealth {
     pub avg_block_interval: f64,
 }
 
-/// Computes the consensus health metrics from active DAG blocks along the canonical GHOST path.
+/// Computes the consensus health metrics from active DAG blocks along the
+/// canonical GHOST path.
 pub fn get_consensus_health(dag: &crate::qantodag::QantoDAG) -> ConsensusHealth {
     let canonical_path = dag.get_canonical_path_for_chain(0);
 

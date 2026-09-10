@@ -54,8 +54,9 @@ pub const GENESIS_DIFFICULTY: u128 = QANTO_SCALE * 1000; // 1e12 — testnet, an
 /// Slow-start interval: first N blocks use reduced difficulty for fair launch
 pub const SLOW_START_INTERVAL: u64 = 100;
 
-/// Slow-start multiplier: difficulty is divided by this factor during slow-start
-/// Set to 1 to disable slow-start (uniform difficulty across all heights)
+/// Slow-start multiplier: difficulty is divided by this factor during
+/// slow-start Set to 1 to disable slow-start (uniform difficulty across all
+/// heights)
 pub const SLOW_START_DIVISOR: u128 = 1; // Disabled for testnet uniformity
 
 /// Difficulty retarget state persisted per chain
@@ -103,7 +104,8 @@ pub fn get_required_difficulty(state: &DifficultyState, height: u64) -> u128 {
 /// Call this for each accepted block (after validation).
 pub fn record_solve_time(state: &mut DifficultyState, solve_time_ms: u64, height: u64) {
     // Update EMA: new_ema = alpha * sample + (1 - alpha) * old_ema
-    // Fixed-point: ema = (alpha_num * sample + (alpha_den - alpha_num) * ema) / alpha_den
+    // Fixed-point: ema = (alpha_num * sample + (alpha_den - alpha_num) * ema) /
+    // alpha_den
     state.ema_solve_time_ms = (EMA_ALPHA_NUM * solve_time_ms
         + (EMA_ALPHA_DEN - EMA_ALPHA_NUM) * state.ema_solve_time_ms)
         / EMA_ALPHA_DEN;
@@ -155,8 +157,8 @@ fn retarget(state: &mut DifficultyState, height: u64) {
     state.epoch_accumulated_ms = 0;
 }
 
-/// Validate that a block's difficulty matches the required difficulty for its height.
-/// Used in `is_valid_block` consensus check.
+/// Validate that a block's difficulty matches the required difficulty for its
+/// height. Used in `is_valid_block` consensus check.
 pub fn validate_block_difficulty(
     state: &DifficultyState,
     block_difficulty: u64,
@@ -176,8 +178,8 @@ pub fn validate_block_difficulty(
 /// target = (2^256 - 1) / difficulty, but we use a simplified form for QanHash.
 pub fn difficulty_to_target(difficulty: u128) -> [u8; 32] {
     // QanHash uses a 256-bit target. The practical upper bound for difficulty
-    // is much smaller than 2^256, so we can compute: target = MAX_TARGET / difficulty
-    // where MAX_TARGET = 2^256 - 1 ≈ [0xFF; 32]
+    // is much smaller than 2^256, so we can compute: target = MAX_TARGET /
+    // difficulty where MAX_TARGET = 2^256 - 1 ≈ [0xFF; 32]
     // For implementation simplicity, we use the inverse scaling approach:
     // target_bytes[i] = 0xFF * (QANTO_SCALE / difficulty) capped at 0xFF
     let scale = QANTO_SCALE.saturating_mul(255) / difficulty.max(1);

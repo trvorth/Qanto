@@ -3,8 +3,11 @@
 //! v0.1.0 - Hardened & Corrected
 //! This version provides a complete, standalone cryptographic implementation
 //! to replace all external cryptographic dependencies. It includes a critical
-//! fix for the post-quantum signature scheme and introduces security enhancements
-//! like constant-time comparisons to mitigate side-channel attacks.
+//! fix for the post-quantum signature scheme and introduces security
+//! enhancements like constant-time comparisons to mitigate side-channel
+//! attacks.
+
+use std::fmt;
 
 use dilithium::{
     packing,
@@ -23,7 +26,6 @@ use ed25519_dalek::{
 use my_blockchain::qanto_hash;
 use rand::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -662,9 +664,10 @@ impl QantoPQPublicKey {
     }
 
     /// Verifies a post-quantum signature.
-    /// This function implements a correct hash-based verification scheme. It re-calculates
-    /// the 'S' portion of the signature using public data and compares it to the 'S' portion
-    /// provided in the signature itself. This replaces the flawed "reconstruction" method.
+    /// This function implements a correct hash-based verification scheme. It
+    /// re-calculates the 'S' portion of the signature using public data and
+    /// compares it to the 'S' portion provided in the signature itself.
+    /// This replaces the flawed "reconstruction" method.
     /// Verify post-quantum signature against message
     #[cfg(feature = "pqcrypto-legacy")]
     pub fn verify(&self, message: &[u8], signature: &QantoPQSignature) -> CryptoResult<()> {
@@ -721,8 +724,8 @@ impl QantoPQPrivateKey {
         QantoPQPublicKey(public_key)
     }
 
-    /// Creates a post-quantum signature using a correct hash-based `R | S` scheme.
-    /// This replaces the previously flawed signing logic.
+    /// Creates a post-quantum signature using a correct hash-based `R | S`
+    /// scheme. This replaces the previously flawed signing logic.
     /// Sign message with post-quantum private key
     #[cfg(feature = "pqcrypto-legacy")]
     pub fn sign(&self, message: &[u8]) -> CryptoResult<QantoPQSignature> {
@@ -893,8 +896,7 @@ impl QantoKEMKeyPair {
         &self,
         rng: &mut R,
     ) -> CryptoResult<(QantoKEMCiphertext, QantoKEMSharedSecret)> {
-        use ml_kem::kem::Encapsulate;
-        use ml_kem::EncodedSizeUser;
+        use ml_kem::{kem::Encapsulate, EncodedSizeUser};
         let ek_bytes =
             ml_kem::Encoded::<ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>>::try_from(
                 self.public_key.as_bytes(),
@@ -916,8 +918,7 @@ impl QantoKEMKeyPair {
         &self,
         ciphertext: &QantoKEMCiphertext,
     ) -> CryptoResult<QantoKEMSharedSecret> {
-        use ml_kem::kem::Decapsulate;
-        use ml_kem::EncodedSizeUser;
+        use ml_kem::{kem::Decapsulate, EncodedSizeUser};
         let dk_bytes =
             ml_kem::Encoded::<ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>>::try_from(
                 self.private_key.as_bytes(),
@@ -944,8 +945,7 @@ pub fn kem_encapsulate<R: CryptoRng + RngCore>(
     public_key: &QantoKEMPublicKey,
     rng: &mut R,
 ) -> CryptoResult<(QantoKEMCiphertext, QantoKEMSharedSecret)> {
-    use ml_kem::kem::Encapsulate;
-    use ml_kem::EncodedSizeUser;
+    use ml_kem::{kem::Encapsulate, EncodedSizeUser};
     let ek_bytes =
         ml_kem::Encoded::<ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>>::try_from(
             public_key.as_bytes(),
@@ -966,8 +966,7 @@ pub fn kem_decapsulate(
     private_key: &QantoKEMPrivateKey,
     ciphertext: &QantoKEMCiphertext,
 ) -> CryptoResult<QantoKEMSharedSecret> {
-    use ml_kem::kem::Decapsulate;
-    use ml_kem::EncodedSizeUser;
+    use ml_kem::{kem::Decapsulate, EncodedSizeUser};
     let dk_bytes =
         ml_kem::Encoded::<ml_kem::kem::DecapsulationKey<ml_kem::MlKem768Params>>::try_from(
             private_key.as_bytes(),
@@ -1135,7 +1134,8 @@ impl QantoCryptoEngine for PostQuantumEngine {
 impl QantoCryptoEngine for PostQuantumEngine {
     fn generate_keypair(_scheme: PqcScheme) -> (Vec<u8>, Vec<u8>) {
         // ML-KEM-768 production path is handled by qanto_native_crypto::QantoKeyPair.
-        // Legacy PQCrypto crate disabled; return empty keypairs to make the stub explicit.
+        // Legacy PQCrypto crate disabled; return empty keypairs to make the stub
+        // explicit.
         (Vec::new(), Vec::new())
     }
 
@@ -1151,7 +1151,8 @@ impl QantoNativeCrypto {
         Self
     }
 
-    /// Generate key pair for specified algorithm using cryptographically secure RNG
+    /// Generate key pair for specified algorithm using cryptographically secure
+    /// RNG
     pub fn generate_keypair<R: CryptoRng + RngCore>(
         &self,
         algorithm: QantoSignatureAlgorithm,
@@ -1242,9 +1243,9 @@ impl AsRef<[u8]> for QantoPQPublicKey {
 
 #[cfg(test)]
 mod tests {
+    use rand::{rngs::StdRng, SeedableRng};
+
     use super::*;
-    use rand::rngs::StdRng;
-    use rand::SeedableRng;
 
     #[test]
     fn ed25519_standard_round_trip_works() {
@@ -1341,7 +1342,8 @@ mod tests {
         let (ciphertext, shared_secret) =
             kem_encapsulate(&keypair1.public_key, &mut rng).expect("encapsulation should succeed");
 
-        // Using the wrong private key to decapsulate - ML-KEM always "succeeds" but produces a different secret
+        // Using the wrong private key to decapsulate - ML-KEM always "succeeds" but
+        // produces a different secret
         let wrong_secret = kem_decapsulate(&keypair2.private_key, &ciphertext)
             .expect("decapsulation always succeeds in ML-KEM");
 

@@ -1,20 +1,30 @@
 // src/qanto.rs
 
-use crate::config::Config;
-use crate::diagnostics::{cli::DiagnosticsArgs, DiagnosticsEngine};
-use crate::node::Node;
-use crate::password_utils::prompt_for_password;
-use crate::wallet::Wallet;
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use signal_hook::{consts::SIGINT, consts::SIGTERM, iterator::Signals};
-use std::fs;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use signal_hook::{
+    consts::{SIGINT, SIGTERM},
+    iterator::Signals,
+};
 use tracing::{error, info};
-use tracing_subscriber::prelude::*;
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+
+use crate::{
+    config::Config,
+    diagnostics::{cli::DiagnosticsArgs, DiagnosticsEngine},
+    node::Node,
+    password_utils::prompt_for_password,
+    wallet::Wallet,
+};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Qanto Node CLI", long_about = None)]
@@ -199,7 +209,10 @@ pub async fn run() -> Result<()> {
             // honors the QANTO_OMEGA_DISABLE environment flag.
             if node_config.omega_disabled {
                 std::env::set_var("QANTO_OMEGA_DISABLE", "true");
-                info!("ΛΣ-ΩMEGA pre-transaction gate disabled by node configuration (testnet policy).");
+                info!(
+                    "ΛΣ-ΩMEGA pre-transaction gate disabled by node configuration (testnet \
+                     policy)."
+                );
             }
 
             let bootnodes_opt = if bootnode.is_empty() {
@@ -249,7 +262,8 @@ pub async fn run() -> Result<()> {
             }
 
             info!("Node running seamlessly without interactive password prompt.");
-            // Use environment variable if set, otherwise default to empty password for seamless startup
+            // Use environment variable if set, otherwise default to empty password for
+            // seamless startup
             let password_str = std::env::var("WALLET_PASSWORD").unwrap_or_else(|_| String::new());
             let password = secrecy::SecretString::new(password_str.trim().to_string());
             info!("Wallet password loaded (defaulting to empty if not provided)");
@@ -373,7 +387,8 @@ pub async fn run() -> Result<()> {
                 info!("Debug mode enabled with comprehensive diagnostics");
             }
 
-            // Default peer cache under the node data dir so multiple local nodes do not collide.
+            // Default peer cache under the node data dir so multiple local nodes do not
+            // collide.
             let peer_cache_path =
                 peer_cache.unwrap_or_else(|| format!("{}/peer_cache.json", node_config.data_dir));
 

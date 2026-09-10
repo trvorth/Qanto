@@ -1,9 +1,10 @@
-use anyhow::{anyhow, Result};
-use secrecy::{ExposeSecret, SecretString};
 use std::io::{self, Write};
 
-/// Unified password reading function that ensures consistent behavior across all binaries.
-/// This function:
+use anyhow::{anyhow, Result};
+use secrecy::{ExposeSecret, SecretString};
+
+/// Unified password reading function that ensures consistent behavior across
+/// all binaries. This function:
 /// 1. First checks for WALLET_PASSWORD environment variable
 /// 2. Trims whitespace and newlines from environment variable
 /// 3. Falls back to interactive prompt if no environment variable
@@ -54,8 +55,9 @@ pub fn prompt_for_password(confirm: bool, message: Option<&str>) -> Result<Secre
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::env;
+
+    use super::*;
 
     #[test]
     fn test_env_password_trimming() {
@@ -70,7 +72,8 @@ mod tests {
 
     #[test]
     fn test_empty_env_password() {
-        // Test that empty environment variable passwords are now permitted for seamless node startup
+        // Test that empty environment variable passwords are now permitted for seamless
+        // node startup
         env::set_var("WALLET_PASSWORD", "   \n  ");
         let result = prompt_for_password(false, None);
         assert!(result.is_ok());

@@ -1,22 +1,31 @@
 #![allow(clippy::mutex_atomic)]
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Key, Nonce,
+};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
 use hkdf::Hkdf;
 use qanto_consensus_primitives::consensus_parameters::SchemaVersion;
-use qanto_core::protocol_identity::{
-    account_address_v2, validate_account_address_v2, validator_id_v2, IDENTITY_VERSION_V2,
+use qanto_core::{
+    protocol_identity::{
+        account_address_v2, validate_account_address_v2, validator_id_v2, IDENTITY_VERSION_V2,
+    },
+    qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey},
 };
-use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey};
-use rand::rngs::{OsRng, StdRng};
-use rand::{RngCore, SeedableRng};
+use rand::{
+    rngs::{OsRng, StdRng},
+    RngCore, SeedableRng,
+};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tauri::Manager;
 use tokio::sync::Mutex;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -700,19 +709,20 @@ pub async fn get_key_material(state: &WalletSessionState) -> Option<UnlockedKeyM
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::{ffi::OsString, path::PathBuf};
+
     #[cfg(feature = "pqcrypto-legacy")]
     use pqcrypto_dilithium::dilithium3;
     #[cfg(feature = "pqcrypto-legacy")]
     use pqcrypto_traits::sign::{PublicKey, SecretKey};
     use qanto_core::qanto_native_crypto::QANTO_PQ_PUBLIC_KEY_LENGTH;
-    use std::ffi::OsString;
-    use std::path::PathBuf;
     use tauri::test::mock_app;
     use zeroize::Zeroize;
 
-    const TEST_MNEMONIC: &str =
-        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    use super::*;
+
+    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                                 abandon abandon abandon about";
     const TEST_PASSWORD: &str = "Qanto#IdentityV2";
     const LEGACY_ED25519_DERIVE_INFO: &[u8] = b"qanto-wallet-ed25519-v1";
     static APP_DATA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
