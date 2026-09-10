@@ -38,6 +38,8 @@ pub mod qanto_net;
 pub mod qanto_p2p;
 pub mod qanto_serde;
 pub mod qanto_storage;
+pub mod secure_compare;
+pub mod secure_memory;
 pub mod storage_adapter;
 pub mod storage_traits;
 

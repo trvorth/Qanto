@@ -1,0 +1,62 @@
+[package]
+name = "qanto-fuzz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+# Exclude from the main workspace to avoid affecting workspace tests
+
+[dependencies]
+qanto-consensus-primitives = { path = "../Protocol_Core/qanto-consensus-primitives" }
+qanto-core = { path = "../Protocol_Core/qanto-core" }
+libfuzzer-sys = "0.4"
+serde_json = "1.0"
+bincode = "1.3"
+hex = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+
+[[bin]]
+name = "fuzz_canonical_record"
+path = "fuzz_targets/fuzz_canonical_record.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_transaction"
+path = "fuzz_targets/fuzz_transaction.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_hash_frame"
+path = "fuzz_targets/fuzz_hash_frame.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_secure_compare"
+path = "fuzz_targets/fuzz_secure_compare.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_secure_memory"
+path = "fuzz_targets/fuzz_secure_memory.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_bridge_security"
+path = "fuzz_targets/fuzz_bridge_security.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_finality_gadget"
+path = "fuzz_targets/fuzz_finality_gadget.rs"
+test = false
+doc = false
