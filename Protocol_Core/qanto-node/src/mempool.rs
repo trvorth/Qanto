@@ -7,7 +7,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicUsize, AtomicU64, Ordering},
         Arc,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -2270,7 +2270,7 @@ impl LockFreePqcMempool {
 
 impl Default for LockFreePqcMempool {
     fn default() -> Self {
-        Self::new()
+        Self::new(4096)
     }
 }
 

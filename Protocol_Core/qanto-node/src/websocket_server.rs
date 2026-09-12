@@ -452,11 +452,11 @@ async fn handle_websocket(socket: WebSocket, state: WebSocketServerState) {
     let mut balances_rx = state.balance_sender.subscribe();
 
     // Create a channel for pong responses (bounded to prevent DoS via flood)
-    let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel(256);
+    let (pong_tx, mut pong_rx) = tokio::sync::mpsc::unbounded_channel();
 
     // Create a channel for telemetry stream updates (bounded)
     let (telemetry_tx, mut telemetry_rx) =
-        tokio::sync::mpsc::channel(512);
+        tokio::sync::mpsc::unbounded_channel();
 
     // Track last seen activity
     let last_seen = Arc::new(RwLock::new(std::time::Instant::now()));

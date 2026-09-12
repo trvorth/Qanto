@@ -8,7 +8,7 @@ fn bench_pqc_mempool_burst(c: &mut Criterion) {
     group.bench_function("burst_10k_txs", |b| {
         b.iter_batched(
             || {
-                let mempool = LockFreePqcMempool::new();
+                let mempool = LockFreePqcMempool::new(4096);
                 for _ in 0..10_000 {
                     // Simulating ~5KB payload
                     mempool.push_task(SigVerificationTask {

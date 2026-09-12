@@ -7,6 +7,7 @@ pub mod analytics_dashboard;
 pub mod block_producer;
 pub mod config;
 pub mod consensus;
+pub mod finality_gadget;
 pub mod decentralization;
 pub mod decoupled_producer;
 pub mod deterministic_mining;

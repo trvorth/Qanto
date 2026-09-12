@@ -39,13 +39,17 @@ use std::sync::Arc;
 
 use ahash::AHashMap as HashMap;
 use futures::future;
-use qanto_consensus_primitives::{is_v2_active, ConsensusParametersV2};
+use hex;
+use qanto_consensus_primitives::{ConsensusParametersV2, is_v2_active};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
 
 use crate::{
     difficulty_retarget::{get_required_difficulty, DifficultyState},
+    finality_gadget::{
+        extract_validator_stakes, verify_block_finality, FsFinalityError, FsFinalityGadget,
+    },
     qantodag::{QantoBlock, QantoDAG, QantoDAGError},
     saga::{PalletSaga, SagaError},
     transaction::TransactionError,
@@ -72,6 +76,8 @@ pub enum ConsensusError {
     Anyhow(#[from] anyhow::Error),
     #[error("QantoDAG error: {0}")]
     QantoDAG(#[from] QantoDAGError),
+    #[error("FSCP finality proof verification failed: {0}")]
+    FinalityProofFailed(#[from] FsFinalityError),
 }
 
 /// The main consensus engine for Qanto. It orchestrates the various validation
@@ -116,7 +122,7 @@ impl Consensus {
     }
 
     /// Validate through the single canonical DAG path. No alternate consensus
-    /// API may omit identity, stake, reward, or state checks.
+    /// API may omit identity, stake, reward, state, or FSCP finality checks.
     pub async fn validate_block(
         &self,
         block: &QantoBlock,
@@ -143,10 +149,40 @@ impl Consensus {
                     "canonical DAG validation rejected block".to_string(),
                 ))
             }
-        }
-    }
+        }?;
 
-    // ~6 minutes at 1 block/min
+        // --- FSCP BFT Finality Verification (QCP-019) ---
+        // Fail-closed: if finality proof is missing or invalid, reject the block.
+        // Genesis blocks (height 0) are implicitly finalized.
+        //
+        // Build the finality gadget from the current validator set.
+        let gadget = FsFinalityGadget::new(extract_validator_stakes(dag_arc));
+        // The block ID is the V2 canonical block identifier (hex-encoded 32 bytes).
+        // Use it directly as the block hash for finality voting.
+        let block_id_bytes = hex::decode(&block.id)
+            .map_err(|e| ConsensusError::StateError(format!("Block ID is not valid hex: {e}")))?;
+        let block_id_32: [u8; 32] = block_id_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| ConsensusError::StateError("Block ID is not 32 bytes".to_string()))?;
+        let block_hash = qanto_consensus_primitives::hash::HashV2::from_bytes(block_id_32);
+
+        if let Err(e) = verify_block_finality(
+            &block_hash,
+            block.height,
+            block.finality_proof.as_deref(),
+            &gadget,
+        ) {
+            return Err(ConsensusError::FinalityProofFailed(e));
+        }
+
+        debug!(
+            "FSCP finality verification passed for block {} at height {}",
+            block.id, block.height
+        );
+
+        Ok(())
+    }
 
     /// Historical alternate validator retained only as non-callable reference
     /// until its helper methods are deleted during the V2 cutover.
@@ -351,21 +387,12 @@ impl Consensus {
     }
 
     /// Optional finality proof validation.
-    /// If present, the `finality_proof` must match the canonical PoW hash
-    /// string. Any mismatch is reported as an error here, but callers
-    /// should treat it as a warning.
-    fn validate_finality_proof_optional(&self, block: &QantoBlock) -> Result<(), ConsensusError> {
-        if let Some(ref proof) = block.finality_proof {
-            let expected = format!("{}", block.hash_for_pow());
-            if &expected != proof {
-                let mut msg = String::with_capacity(96);
-                msg.push_str("Finality proof mismatch. Provided: ");
-                msg.push_str(proof);
-                msg.push_str(", Expected: ");
-                msg.push_str(&expected);
-                return Err(ConsensusError::InvalidBlockStructure(msg));
-            }
-        }
+    /// Note: FSCP finality verification (QCP-019) is handled in `validate_block`.
+    /// This legacy method is retained for backward compatibility but delegates
+    /// to the FSCP gadget for proper BFT finality checks.
+    fn validate_finality_proof_optional(&self, _block: &QantoBlock) -> Result<(), ConsensusError> {
+        // FSCP finality is now verified in validate_block via the finality gadget.
+        // This legacy placeholder always returns Ok since the FSCP path handles it.
         Ok(())
     }
 

@@ -811,7 +811,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_sharded_queue_operations() {
-        let queue = ShardedTransactionQueue::new(4);
+        let queue = ShardedTransactionQueue::new(4, 1024);
 
         let tx = Transaction::new_dummy();
         let elite_tx = EliteTransaction {

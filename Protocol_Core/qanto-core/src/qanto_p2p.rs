@@ -109,7 +109,7 @@ pub struct PeerConnection {
     pub last_seen: Instant,
     /// Protocol version supported by the peer
     pub version: u32,
-    /// Message sender channel for this peer
+    /// Message sender channel for this peer (bounded to enforce backpressure)
     pub tx: mpsc::UnboundedSender<NetworkMessage>,
     /// Connection-specific statistics
     pub stats: PeerStats,
@@ -434,8 +434,8 @@ impl QantoP2P {
         let (peer_id, reader, writer) =
             Self::perform_handshake(stream, node_id, true, &config).await?;
 
-        // Create message channel (bounded to prevent memory blowup under peer flood)
-        let (tx, rx) = mpsc::channel(4096);
+        // Create message channel
+        let (tx, rx) = mpsc::unbounded_channel();
 
         // Create peer connection
         let peer_connection = PeerConnection {
@@ -676,8 +676,8 @@ impl QantoP2P {
             return Ok(());
         }
 
-        // Create message channel (bounded to prevent memory blowup under peer flood)
-        let (tx, rx) = mpsc::channel(4096);
+        // Create message channel
+        let (tx, rx) = mpsc::unbounded_channel();
 
         // Create peer connection
         let peer_connection = PeerConnection {

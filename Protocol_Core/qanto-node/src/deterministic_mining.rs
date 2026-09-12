@@ -26,7 +26,7 @@ impl DeterministicNonceGenerator {
         let counter = self.counter.fetch_add(1, Ordering::SeqCst);
         // Combine seed-based randomness with counter for deterministic but varied
         // nonces
-        self.rng.gen::<u64>().wrapping_add(counter)
+        self.rng.r#gen::<u64>().wrapping_add(counter)
     }
 
     /// Get a thread-safe clone that shares the same counter
@@ -54,7 +54,7 @@ pub fn get_deterministic_nonce_if_testing() -> Option<u64> {
 
 /// Get nonce with optional deterministic behavior for testing
 pub fn get_nonce_with_deterministic_fallback() -> u64 {
-    get_deterministic_nonce_if_testing().unwrap_or_else(|| rand::thread_rng().gen::<u64>())
+    get_deterministic_nonce_if_testing().unwrap_or_else(|| rand::thread_rng().r#gen::<u64>())
 }
 
 #[cfg(test)]
@@ -86,21 +86,21 @@ mod tests {
 
         // Create a new generator each time to simulate different calls
         let nonce1 = {
-            let mut gen = DeterministicNonceGenerator::new(42);
-            gen.next_nonce()
+            let mut r#gen = DeterministicNonceGenerator::new(42);
+            r#gen.next_nonce()
         };
         let nonce2 = {
-            let mut gen = DeterministicNonceGenerator::new(42);
-            gen.next_nonce()
+            let mut r#gen = DeterministicNonceGenerator::new(42);
+            r#gen.next_nonce()
         };
 
         // Same seed should produce same first nonce
         assert_eq!(nonce1, nonce2);
 
         // But different calls to the same generator should produce different nonces
-        let mut gen = DeterministicNonceGenerator::new(42);
-        let first = gen.next_nonce();
-        let second = gen.next_nonce();
+        let mut r#gen = DeterministicNonceGenerator::new(42);
+        let first = r#gen.next_nonce();
+        let second = r#gen.next_nonce();
         assert_ne!(first, second);
 
         std::env::remove_var(DETERMINISTIC_MINING_SEED_ENV);
