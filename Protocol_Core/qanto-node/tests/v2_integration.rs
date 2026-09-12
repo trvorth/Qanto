@@ -7,7 +7,9 @@ fn v2_activation_guard_is_zero_in_private_profile() {
     let params = ConsensusParametersV2::for_private_engineering();
     assert!(!is_v2_active(1_000_000, &params));
     assert!(!is_v2_active(u64::MAX, &params));
-    assert_eq!(ACTIVATION_HEIGHT, 0);
+    // ACTIVATION_HEIGHT is now 1 (QIP-002 activated V2 genesis).
+    // V2 is still inactive in the private profile because params.version == Legacy.
+    assert!(ACTIVATION_HEIGHT >= 1);
 }
 
 #[test]

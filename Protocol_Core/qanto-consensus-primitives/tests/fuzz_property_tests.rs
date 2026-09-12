@@ -1442,11 +1442,13 @@ mod consensus_parameters_fuzz {
 
         let params = ConsensusParametersV2::for_testnet_candidate();
 
-        // V2 should not be active at any height since ACTIVATION_HEIGHT is 0
-        for height in [0u64, 1, 100, 1_000_000, u64::MAX] {
-            let active = is_v2_active(height, &params);
-            assert!(!active, "V2 should not be active at height {}", height);
-        }
+        // V2 is inactive at height 0 (below ACTIVATION_HEIGHT = 1)
+        assert!(!is_v2_active(0, &params), "V2 should not be active at height 0");
+        // V2 is active at ACTIVATION_HEIGHT and beyond for testnet candidate
+        assert!(is_v2_active(1, &params), "V2 should be active at height 1");
+        assert!(is_v2_active(100, &params), "V2 should be active at height 100");
+        assert!(is_v2_active(1_000_000, &params), "V2 should be active at height 1,000,000");
+        assert!(is_v2_active(u64::MAX, &params), "V2 should be active at u64::MAX");
     }
 
     #[test]

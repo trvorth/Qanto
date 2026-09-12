@@ -1449,10 +1449,11 @@ mod state_adversarial_tests {
 
     #[test]
     fn test_v2_activation_not_active_at_zero() {
-        // Verify V2 is not active at height 0
+        // Verify V2 is not active at height 0 (below activation height)
         let params = ConsensusParametersV2::for_testnet_candidate();
         assert!(!is_v2_active(0, &params));
-        assert!(!is_v2_active(ACTIVATION_HEIGHT, &params));
+        // V2 is now active at ACTIVATION_HEIGHT (height 1) for testnet candidate
+        assert!(is_v2_active(ACTIVATION_HEIGHT, &params));
     }
 
     #[test]

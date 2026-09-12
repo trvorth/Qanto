@@ -838,9 +838,11 @@ mod chain_id_tests {
         let params = ConsensusParametersV2::for_testnet_candidate();
         assert_eq!(params.chain_id, 0x5141_4E54);
 
-        // V2 is not active (ACTIVATION_HEIGHT = 0)
+        // V2 is inactive at height 0 (below activation height of 1)
         assert!(!is_v2_active(0, &params));
-        assert!(!is_v2_active(u64::MAX, &params));
+        // V2 is active at ACTIVATION_HEIGHT and beyond for testnet candidate
+        assert!(is_v2_active(ACTIVATION_HEIGHT, &params));
+        assert!(is_v2_active(u64::MAX, &params));
     }
 
     #[test]

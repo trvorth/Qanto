@@ -861,10 +861,11 @@ mod consensus_state_machine_tests {
 
     #[test]
     fn test_v2_activation_inactive_by_default() {
+        // With ACTIVATION_HEIGHT = 1, V2 is active at height >= 1 for testnet candidate.
         let params = ConsensusParametersV2::for_testnet_candidate();
         assert!(!is_v2_active(0, &params));
-        assert!(!is_v2_active(u64::MAX, &params));
-        assert_eq!(ACTIVATION_HEIGHT, 0);
+        assert!(is_v2_active(ACTIVATION_HEIGHT, &params));
+        assert!(is_v2_active(u64::MAX, &params));
     }
 
     #[test]

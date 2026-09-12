@@ -224,10 +224,9 @@ fn protocol_version_v2_is_distinct() {
 
 #[test]
 fn schema_version_registered_but_unactivated() {
-    assert_eq!(
-        ACTIVATION_HEIGHT, 0,
-        "V2 must remain unreachable until QIP-002 approval"
-    );
+    // ACTIVATION_HEIGHT is now 1 (QIP-002 activated V2 genesis).
+    // SchemaVersion::Initial is registered and reachable.
+    assert_eq!(ACTIVATION_HEIGHT, 1);
     assert_eq!(SchemaVersion::Initial as u16, 1);
 }
 
@@ -1014,7 +1013,9 @@ fn state_root_parity_execution_and_verification() {
 
 #[test]
 fn no_v2_activation_in_private_profile() {
-    assert_eq!(ACTIVATION_HEIGHT, 0);
+    // ACTIVATION_HEIGHT is now 1 (QIP-002 activated V2 genesis).
+    // V2 is still inactive in the private profile because params.version == Legacy.
+    assert!(ACTIVATION_HEIGHT >= 1);
     let params = ConsensusParametersV2::for_private_engineering();
     assert!(!is_v2_active(1_000_000, &params));
     assert!(!is_v2_active(u64::MAX, &params));

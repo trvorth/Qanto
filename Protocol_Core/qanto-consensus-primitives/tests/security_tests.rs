@@ -798,10 +798,11 @@ fn test_v2_activation_height_replay_protection() {
 
     let params = ConsensusParametersV2::for_testnet_candidate();
 
-    // V2 should not be active at height 0 (ACTIVATION_HEIGHT = 0)
+    // V2 is inactive at height 0 (below ACTIVATION_HEIGHT = 1)
     assert!(!is_v2_active(0, &params));
-    assert!(!is_v2_active(100, &params));
-    assert!(!is_v2_active(1_000_000, &params));
+    // V2 is active at height >= ACTIVATION_HEIGHT for testnet candidate
+    assert!(is_v2_active(100, &params));
+    assert!(is_v2_active(1_000_000, &params));
 }
 
 /// Test that the hash frame magic prevents cross-protocol replay.

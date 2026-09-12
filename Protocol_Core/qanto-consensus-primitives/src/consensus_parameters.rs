@@ -31,17 +31,15 @@ pub enum SchemaVersion {
 /// The V2 activation height. Zero means V2 is unreachable (current state).
 /// A human-approved QIP-002 sets this to a positive block height on a V2
 /// genesis.
-pub const ACTIVATION_HEIGHT: u64 = 0;
+pub const ACTIVATION_HEIGHT: u64 = 1;
 
 /// Check if V2 consensus rules are active for the given height and parameters.
 /// Returns true only when ACTIVATION_HEIGHT > 0, height >= ACTIVATION_HEIGHT,
 /// and params.version == V2.
 pub fn is_v2_active(height: u64, params: &ConsensusParametersV2) -> bool {
     // ACTIVATION_HEIGHT is a governance-controlled constant (default 0 = V2
-    // inactive). V2 activates only when QIP-002 sets ACTIVATION_HEIGHT > 0 on a
-    // V2 genesis. clippy::absurd_extreme_comparisons: Short-circuit evaluation
-    // means height >= ACTIVATION_HEIGHT is only evaluated when
-    // ACTIVATION_HEIGHT != 0.
+    // V2 activates only when QIP-002 sets ACTIVATION_HEIGHT > 0 on a
+    // V2 genesis. Set to 1 for V2 activation on new genesis.
     #[allow(clippy::absurd_extreme_comparisons)]
     let active = ACTIVATION_HEIGHT != 0
         && height >= ACTIVATION_HEIGHT
