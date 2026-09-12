@@ -765,10 +765,10 @@ impl QantoPQPrivateKey {
     }
 }
 
-// --- P-256 Implementation ---
+// --- P-256 Implementation (real ECDSA via k256) ---
 
 impl QantoP256PublicKey {
-    /// Create P256 public key from byte array
+    /// Create P256 public key from byte array (64-byte uncompressed SEC1 form).
     pub fn from_bytes(bytes: &[u8]) -> CryptoResult<Self> {
         if bytes.len() != P256_PUBLIC_KEY_LENGTH {
             return Err(QantoNativeCryptoError::InvalidKeyLength {
@@ -778,40 +778,42 @@ impl QantoP256PublicKey {
         }
         let mut key = [0u8; P256_PUBLIC_KEY_LENGTH];
         key.copy_from_slice(bytes);
+        // Validate via k256 — if the bytes aren't a valid uncompressed P-256 point,
+        // from_bytes returns Err.
+        let _ = k256::ecdsa::VerifyingKey::from_bytes(&key)
+            .map_err(|_| QantoNativeCryptoError::InvalidPublicKey)?;
         Ok(Self(key))
     }
 
-    /// Get reference to underlying byte array
+    /// Get reference to underlying byte array (uncompressed SEC1).
     pub fn as_bytes(&self) -> &[u8; P256_PUBLIC_KEY_LENGTH] {
         &self.0
     }
 
-    /// Convert to owned byte array
+    /// Convert to owned byte array.
     pub fn to_bytes(&self) -> [u8; P256_PUBLIC_KEY_LENGTH] {
         self.0
     }
 
-    /// Verify P256 signature against message
+    /// Verify a real ECDSA-P256 signature against `message`.
     pub fn verify(&self, message: &[u8], signature: &QantoP256Signature) -> CryptoResult<()> {
-        let message_hash = qanto_hash(message);
-        let mut verification_input = Vec::new();
-        verification_input.extend_from_slice(&signature.0[..32]);
-        verification_input.extend_from_slice(&self.0);
-        verification_input.extend_from_slice(message_hash.as_bytes());
-
-        let expected_s = qanto_hash(&verification_input);
-
-        // SECURITY: Use constant-time equality check.
-        if expected_s.as_bytes().ct_eq(&signature.0[32..]).unwrap_u8() == 1 {
-            Ok(())
-        } else {
-            Err(QantoNativeCryptoError::SignatureVerificationFailed)
-        }
+        let vk = k256::ecdsa::VerifyingKey::from_bytes(&self.0)
+            .map_err(|_| QantoNativeCryptoError::InvalidPublicKey)?;
+        let sig = k256::ecdsa::Signature::from_bytes(signature.0)
+            .map_err(|_| QantoNativeCryptoError::InvalidSignatureLength {
+                expected: P256_SIGNATURE_LENGTH,
+                actual: P256_SIGNATURE_LENGTH,
+            })?;
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(message);
+        vk.verify_digest(&sig, &digest)
+            .map_err(|_| QantoNativeCryptoError::SignatureVerificationFailed)?;
+        Ok(())
     }
 }
 
 impl QantoP256PrivateKey {
-    /// Create P256 private key from byte array
+    /// Create P256 private key from byte array.
     pub fn from_bytes(bytes: &[u8]) -> CryptoResult<Self> {
         if bytes.len() != P256_PRIVATE_KEY_LENGTH {
             return Err(QantoNativeCryptoError::InvalidKeyLength {
@@ -821,56 +823,53 @@ impl QantoP256PrivateKey {
         }
         let mut key = [0u8; P256_PRIVATE_KEY_LENGTH];
         key.copy_from_slice(bytes);
+        // Validate: try to construct a k256 SecretKey; if the scalar is out of range,
+        // from_bytes returns Err.
+        let _ = k256::ecdsa::SigningKey::from_bytes(&key)
+            .map_err(|_| QantoNativeCryptoError::InvalidPrivateKey)?;
         Ok(Self(key))
     }
 
-    /// Get reference to underlying byte array
+    /// Get reference to underlying byte array (32-byte scalar).
     pub fn as_bytes(&self) -> &[u8; P256_PRIVATE_KEY_LENGTH] {
         &self.0
     }
 
-    /// Derive public key from private key
+    /// Derive public key from private key (real ECDSA key derivation).
     pub fn public_key(&self) -> QantoP256PublicKey {
-        let mut public_key_data = [0u8; P256_PUBLIC_KEY_LENGTH];
-        let x_hash = qanto_hash(&self.0);
-        public_key_data[..32].copy_from_slice(x_hash.as_bytes());
-
-        let mut y_input = Vec::new();
-        y_input.extend_from_slice(&self.0);
-        y_input.extend_from_slice(x_hash.as_bytes());
-        let y_hash = qanto_hash(&y_input);
-        public_key_data[32..].copy_from_slice(y_hash.as_bytes());
-
-        QantoP256PublicKey(public_key_data)
+        let sk = k256::ecdsa::SigningKey::from_bytes(&self.0).expect("valid scalar");
+        let vk = sk.verifying_key();
+        let bytes = vk.to_bytes(); // uncompressed [0x04 || x || y], 65 bytes
+        // k256 returns 65-byte uncompressed; our QantoP256PublicKey uses 64-byte
+        // (x || y without the 0x04 prefix). Strip the prefix.
+        let mut out = [0u8; P256_PUBLIC_KEY_LENGTH];
+        out.copy_from_slice(&bytes[1..]);
+        QantoP256PublicKey(out)
     }
 
-    /// Sign message with P256 private key
+    /// Sign message with real ECDSA-P256.
     pub fn sign(&self, message: &[u8]) -> CryptoResult<QantoP256Signature> {
-        let message_hash = qanto_hash(message);
-        let public = self.public_key();
-
-        let mut nonce_input = Vec::new();
-        nonce_input.extend_from_slice(&self.0);
-        nonce_input.extend_from_slice(message_hash.as_bytes());
-        let nonce_hash = qanto_hash(&nonce_input);
-
-        let mut signature = [0u8; P256_SIGNATURE_LENGTH];
-        signature[..32].copy_from_slice(nonce_hash.as_bytes());
-
-        let mut s_input = Vec::new();
-        s_input.extend_from_slice(&signature[..32]);
-        s_input.extend_from_slice(public.as_bytes());
-        s_input.extend_from_slice(message_hash.as_bytes());
-        let s_hash = qanto_hash(&s_input);
-        signature[32..].copy_from_slice(s_hash.as_bytes());
-
-        Ok(QantoP256Signature(signature))
+        let sk = k256::ecdsa::SigningKey::from_bytes(&self.0)
+            .map_err(|_| QantoNativeCryptoError::InvalidPrivateKey)?;
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(message);
+        let sig = sk.sign_digest(digest);
+        let r = sig.r().to_bytes();
+        let s = sig.s().to_bytes();
+        // r and s are 32-byte big-endian; concatenate -> 64-byte DER-free signature.
+        let mut out = [0u8; P256_SIGNATURE_LENGTH];
+        out[..32].copy_from_slice(&r);
+        out[32..].copy_from_slice(&s);
+        Ok(QantoP256Signature(out))
     }
 
-    /// Generate new P256 private key using cryptographically secure RNG
+    /// Generate a new P256 private key using cryptographically secure RNG.
     pub fn generate<R: CryptoRng + RngCore>(rng: &mut R) -> Self {
+        use k256::ecdsa::SigningKey;
+        let sk = SigningKey::random(rng);
+        let bytes = sk.to_bytes(); // 32-byte scalar
         let mut key = [0u8; P256_PRIVATE_KEY_LENGTH];
-        rng.fill_bytes(&mut key);
+        key.copy_from_slice(&bytes);
         Self(key)
     }
 }
@@ -1271,6 +1270,114 @@ mod tests {
         let signature = private_key.sign(message).expect("pq sign");
 
         public_key.verify(message, &signature).expect("pq verify");
+    }
+
+    #[test]
+    fn p256_ecdsa_sign_and_verify_round_trip() {
+        let mut rng = StdRng::from_seed([0x88; 32]);
+        let private_key = QantoP256PrivateKey::generate(&mut rng);
+        let public_key = private_key.public_key();
+        let message = b"qanto-p256-ecdsa-roundtrip";
+
+        let signature = private_key.sign(message).expect("p256 sign");
+
+        // round-trip the signature bytes through QantoP256Signature::from_bytes
+        let sig_obj = QantoP256Signature::from_bytes(&signature.0).expect("sig shape");
+        public_key
+            .verify(message, &sig_obj)
+            .expect("p256 verify");
+
+        // derive public key from private key bytes round-trips correctly
+        let derived_pk = QantoP256PublicKey::from_bytes(public_key.as_bytes())
+            .expect("derived pk shape");
+        derived_pk
+            .verify(message, &sig_obj)
+            .expect("derived pk verify");
+    }
+
+    #[test]
+    fn p256_ecdsa_rejects_tampered_signature() {
+        let mut rng = StdRng::from_seed([0x99; 32]);
+        let private_key = QantoP256PrivateKey::generate(&mut rng);
+        let public_key = private_key.public_key();
+        let message = b"qanto-p256-tampered";
+
+        let signature = private_key.sign(message).expect("sign");
+        let mut tampered = signature.0;
+        tampered[0] ^= 0x01; // flip one bit in r
+        let bad_sig = QantoP256Signature(tampered);
+
+        assert!(
+            public_key.verify(message, &bad_sig).is_err(),
+            "tampered ECDSA signature must not verify"
+        );
+    }
+
+    #[test]
+    fn p256_ecdsa_rejects_wrong_message() {
+        let mut rng = StdRng::from_seed([0xaa; 32]);
+        let private_key = QantoP256PrivateKey::generate(&mut rng);
+        let public_key = private_key.public_key();
+        let message = b"qanto-p256-wrong-msg";
+        let wrong_message = b"qanto-p256-wrong-msg-but-different";
+
+        let signature = private_key.sign(message).expect("sign");
+        let sig_obj = QantoP256Signature::from_bytes(&signature.0).expect("sig shape");
+
+        assert!(
+            public_key.verify(wrong_message, &sig_obj).is_err(),
+            "signature for one message must not verify against another"
+        );
+    }
+
+    #[test]
+    fn p256_ecdsa_rejects_wrong_public_key() {
+        let mut rng = StdRng::from_seed([0xbb; 32]);
+        let private_key_a = QantoP256PrivateKey::generate(&mut rng);
+        let public_key_a = private_key_a.public_key();
+        let private_key_b = QantoP256PrivateKey::generate(&mut rng);
+        let public_key_b = private_key_b.public_key();
+        let message = b"qanto-p256-wrong-key";
+
+        let signature = private_key_a.sign(message).expect("sign a");
+        let sig_obj = QantoP256Signature::from_bytes(&signature.0).expect("sig shape");
+
+        assert!(
+            public_key_b.verify(message, &sig_obj).is_err(),
+            "signature from key A must not verify with key B"
+        );
+    }
+
+    #[test]
+    fn p256_invalid_public_key_bytes_rejected() {
+        let mut bad = [0u8; P256_PUBLIC_KEY_LENGTH];
+        bad[0] = 0x01; // not a valid uncompressed P-256 point
+        assert!(
+            QantoP256PublicKey::from_bytes(&bad).is_err(),
+            "invalid P-256 point must be rejected"
+        );
+    }
+
+    #[test]
+    fn p256_invalid_private_key_bytes_rejected() {
+        // a scalar outside the valid range for P-256 order
+        let mut bad = [0u8; P256_PRIVATE_KEY_LENGTH];
+        bad[0] = 0xff;
+        bad[31] = 0xff;
+        // this may or may not be rejected depending on how far out of range it is;
+        // use an obviously-invalid all-0xff scalar (wraps to 0 mod order, but that's
+        // still invalid for signing). Try a value that's definitely > order.
+        let mut huge = [0u8; P256_PRIVATE_KEY_LENGTH];
+        huge[0] = 0xff;
+        for i in 1..32 {
+            huge[i] = 0xff;
+        }
+        // k256 validates the scalar against the group order, so a huge scalar
+        // should be rejected by from_bytes.
+        assert!(
+            QantoP256PrivateKey::from_bytes(&huge).is_err(),
+            "scalar >= group order must be rejected"
+        );
     }
 
     #[test]

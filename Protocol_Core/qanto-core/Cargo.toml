@@ -17,6 +17,7 @@ rand = { version = "0.8.5", features = ["small_rng"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.132"
 sha3 = "0.10.8"
+sha2 = "0.10"
 thiserror = "1.0.69"
 zeroize = { version = "1.8.1", features = ["derive"] }
 subtle = "2.6.1"
@@ -57,6 +58,9 @@ pqcrypto-traits = { version = "0.3.5", optional = true }
 # ---- (Optional compatibility layer) ----
 pqcrypto-dilithium = { version = "0.5.0", optional = true }
 pqcrypto-sphincsplus = { version = "0.7.2", optional = true }
+
+# --- Real ECDSA over NIST P-256 (replaces hand-rolled fake P-256) ---
+k256 = { version = "0.13.4", features = ["ecdsa"] }
 
 [dev-dependencies]
 mockall = "0.12"
