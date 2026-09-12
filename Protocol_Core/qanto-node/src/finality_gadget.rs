@@ -159,10 +159,7 @@ impl FsFinalityGadget {
             .insert(vote.height);
 
         // Store the vote
-        self.votes
-            .entry(vote.height)
-            .or_default()
-            .push(vote);
+        self.votes.entry(vote.height).or_default().push(vote);
 
         Ok(())
     }
@@ -323,6 +320,9 @@ pub fn generate_finality_proof(cert: &FsFinalityCertificate) -> String {
         proof_bytes.extend_from_slice(vote.validator_id.as_bytes());
         proof_bytes.extend_from_slice(&vote.height.to_be_bytes());
         proof_bytes.extend_from_slice(vote.block_hash.as_bytes());
+        // Include signature length + signature bytes
+        proof_bytes.extend_from_slice(&(vote.signature.len() as u32).to_be_bytes());
+        proof_bytes.extend_from_slice(&vote.signature);
     }
     hex::encode(proof_bytes)
 }
@@ -334,8 +334,8 @@ pub fn decode_finality_proof(
 ) -> Option<FsFinalityCertificate> {
     let bytes = hex::decode(proof_str).ok()?;
 
-    if bytes.len() < 48 {
-        // Minimum: height(8) + block_hash(32) + total_stake(8) + voting_stake(8)
+    if bytes.len() < 56 {
+        // Minimum: height(8) + block_hash(32) + total_stake(16) + voting_stake(16)
         return None;
     }
 
@@ -361,6 +361,18 @@ pub fn decode_finality_proof(
         let vote_block_hash_bytes: [u8; 32] = bytes[cursor..cursor + 32].try_into().ok()?;
         cursor += 32;
 
+        // Read signature length and signature
+        if cursor + 4 > bytes.len() {
+            break;
+        }
+        let sig_len = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().ok()?) as usize;
+        cursor += 4;
+        if cursor + sig_len > bytes.len() {
+            break;
+        }
+        let signature = bytes[cursor..cursor + sig_len].to_vec();
+        cursor += sig_len;
+
         let validator_id = HashV2::from_bytes(validator_id_bytes);
         let vote_block_hash = HashV2::from_bytes(vote_block_hash_bytes);
 
@@ -368,7 +380,7 @@ pub fn decode_finality_proof(
             validator_id,
             height: vote_height,
             block_hash: vote_block_hash,
-            signature: vec![], // Proof encoding doesn't include signatures
+            signature,
         });
     }
 
@@ -511,12 +523,8 @@ mod tests {
         let mut gadget = FsFinalityGadget::new(validators);
 
         let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
-        gadget
-            .submit_vote(make_vote(v0_id, block_hash, 1))
-            .unwrap();
-        gadget
-            .submit_vote(make_vote(v1_id, block_hash, 1))
-            .unwrap();
+        gadget.submit_vote(make_vote(v0_id, block_hash, 1)).unwrap();
+        gadget.submit_vote(make_vote(v1_id, block_hash, 1)).unwrap();
         gadget.try_finalize(1, block_hash).unwrap();
 
         let cert = gadget.build_certificate(1, block_hash).unwrap();
