@@ -1182,8 +1182,9 @@ impl Miner {
             .build()
             .map_err(|e| MiningError::ThreadPool(e.to_string()))?;
 
-        // Use async channels for better integration with tokio
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        // Use async channels for better integration with tokio.
+        // Bounded to prevent unbounded memory growth if the receiver is slow.
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1024);
         let completion_flag = Arc::new(AtomicBool::new(false));
         let found_signal = Arc::new(AtomicBool::new(false));
         let hashes_tried = Arc::new(AtomicU64::new(0));
@@ -1955,8 +1956,9 @@ pub async fn mine_cpu_with_dag_inner(
         .build()
         .map_err(|e| MiningError::ThreadPool(e.to_string()))?;
 
-    // Use async channels for better integration with tokio
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    // Use async channels for better integration with tokio.
+    // Bounded to prevent unbounded memory growth if the receiver is slow.
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(1024);
     let completion_flag = Arc::new(AtomicBool::new(false));
     let found_signal = Arc::new(AtomicBool::new(false));
     let hashes_tried = Arc::new(AtomicU64::new(0));

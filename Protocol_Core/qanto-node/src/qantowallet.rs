@@ -312,7 +312,7 @@ async fn get_balance_p2p(p2p_client: &Option<Arc<QantoP2P>>, address: String) ->
     p2p.broadcast(MessageType::Custom(1), Bytes::from(payload))?;
 
     // Aggregate incoming balance updates without printing running totals
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u128>();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let handler = Arc::new(move |msg: NetworkMessage, _peer: QantoHash| -> Result<()> {
         if msg.msg_type == MessageType::Custom(2) {
             let response: BalanceResponse = bincode::deserialize(&msg.payload)?;

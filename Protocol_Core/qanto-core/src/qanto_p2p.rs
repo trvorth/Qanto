@@ -434,8 +434,8 @@ impl QantoP2P {
         let (peer_id, reader, writer) =
             Self::perform_handshake(stream, node_id, true, &config).await?;
 
-        // Create message channel
-        let (tx, rx) = mpsc::unbounded_channel();
+        // Create message channel (bounded to prevent memory blowup under peer flood)
+        let (tx, rx) = mpsc::channel(4096);
 
         // Create peer connection
         let peer_connection = PeerConnection {
@@ -676,8 +676,8 @@ impl QantoP2P {
             return Ok(());
         }
 
-        // Create message channel
-        let (tx, rx) = mpsc::unbounded_channel();
+        // Create message channel (bounded to prevent memory blowup under peer flood)
+        let (tx, rx) = mpsc::channel(4096);
 
         // Create peer connection
         let peer_connection = PeerConnection {

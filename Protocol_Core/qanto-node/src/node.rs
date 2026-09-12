@@ -672,7 +672,6 @@ impl Node {
                     // twice was causing unnecessary CPU load and stalling the
                     // miner.
                 }
-                #[allow(unreachable_code)]
                 Ok(())
             });
 
@@ -1199,7 +1198,6 @@ impl Node {
                         }
                     }
                 }
-                #[allow(unreachable_code)]
                 Ok(())
             };
             let _balance_bridge_task_handle = join_set.spawn(balance_bridge_task);
@@ -1329,7 +1327,6 @@ impl Node {
                     let analytics_data = saga_for_broadcast.get_analytics_dashboard_data().await;
                     ws_state.broadcast_analytics_data(&analytics_data).await;
                 }
-                #[allow(unreachable_code)]
                 Ok(())
             }
         };

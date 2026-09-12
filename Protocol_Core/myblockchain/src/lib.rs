@@ -207,7 +207,7 @@ pub mod qanto_standalone {
     pub mod parallel {
         use std::{sync::Arc, thread};
 
-        use crossbeam_channel::{unbounded, Sender};
+        use crossbeam_channel::{Sender, bounded};
 
         type Job = Box<dyn FnOnce() + Send + 'static>;
         pub struct ThreadPool {
@@ -219,7 +219,8 @@ pub mod qanto_standalone {
             pub fn new(size: usize) -> Self {
                 // Optimize thread pool size for resource efficiency
                 let optimal_size = size.min(num_cpus::get()).max(2); // Cap at CPU cores, minimum 2
-                let (sender, receiver) = unbounded::<Job>();
+                // Bounded channel to prevent unbounded job queue growth
+                let (sender, receiver) = bounded::<Job>(8192);
                 let receiver = Arc::new(std::sync::Mutex::new(receiver));
 
                 let mut workers = Vec::with_capacity(optimal_size);
