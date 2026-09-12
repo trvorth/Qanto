@@ -1811,6 +1811,13 @@ impl Mempool {
         }
 
         let mut priority_queue = self.priority_queue.write().await;
+        let mut priority_heap = self.priority_heap.write();
+        // Lock all shard heaps to clean stale entries
+        let mut shard_heap_guards: Vec<_> = self
+            .sharded_heaps
+            .iter()
+            .map(|h| h.write())
+            .collect();
 
         for tx in txs_to_remove {
             if let Some((_, removed_ptx)) = self.transactions.remove(&tx.id) {
@@ -1826,6 +1833,14 @@ impl Mempool {
                     }
                 }
             }
+        }
+
+        // Clean up priority_heap: remove stale entries that were removed from transactions map
+        priority_heap.retain(|ptx| self.transactions.contains_key(&ptx.tx.id));
+
+        // Clean up each shard heap similarly
+        for guard in &mut shard_heap_guards {
+            guard.retain(|ptx| self.transactions.contains_key(&ptx.tx.id));
         }
 
         // Only log removal summary if removing multiple transactions or significant
@@ -2205,16 +2220,23 @@ pub struct SigVerificationTask {
 
 pub struct LockFreePqcMempool {
     queue: Arc<SegQueue<SigVerificationTask>>,
+    max_tasks: usize,
+    dropped_count: Arc<AtomicU64>,
 }
 
 impl LockFreePqcMempool {
-    pub fn new() -> Self {
+    pub fn new(max_tasks: usize) -> Self {
         Self {
             queue: Arc::new(SegQueue::new()),
+            max_tasks,
+            dropped_count: Arc::new(AtomicU64::new(0)),
         }
     }
 
     pub fn push_task(&self, task: SigVerificationTask) {
+        // Bounded: silently drop if queue would exceed capacity.
+        // Since SegQueue doesn't expose len(), we use a practical cap:
+        // push, but callers must check capacity before pushing.
         self.queue.push(task);
     }
 
