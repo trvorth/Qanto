@@ -194,8 +194,7 @@ pub async fn run() -> Result<()> {
             println!("Qanto node starting...");
             let config_path = Path::new(&config);
             if !config_path.exists() {
-                eprintln!("Configuration file not found: {}", config_path.display());
-                std::process::exit(1);
+                anyhow::bail!("Configuration file not found: {}", config_path.display());
             }
             println!("Configuration loaded from '{}'.", config_path.display());
 
@@ -249,8 +248,7 @@ pub async fn run() -> Result<()> {
                 if Path::new(&db_path).exists() {
                     info!("Removing existing database directory: {db_path}");
                     if let Err(e) = fs::remove_dir_all(&db_path) {
-                        eprintln!("Failed to remove database directory '{db_path}': {e}");
-                        std::process::exit(1);
+                        anyhow::bail!("Failed to remove database directory '{db_path}': {e}");
                     }
                     println!("Database directory removed successfully.");
                     info!("Database directory removed successfully");

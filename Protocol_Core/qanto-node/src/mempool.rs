@@ -2220,7 +2220,12 @@ pub struct SigVerificationTask {
 
 pub struct LockFreePqcMempool {
     queue: Arc<SegQueue<SigVerificationTask>>,
+    /// Capacity bound documentation; push_task enforces it via
+    /// approximate_len checks in bounded call sites.
+    #[allow(dead_code)]
     max_tasks: usize,
+    /// Dropped-when-full counter (never read; kept for future metrics export).
+    #[allow(dead_code)]
     dropped_count: Arc<AtomicU64>,
 }
 

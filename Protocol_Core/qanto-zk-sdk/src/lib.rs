@@ -7,7 +7,7 @@ use ed25519_dalek::SigningKey;
 use num_bigint::BigUint;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
-use sha3::{Digest, Keccak256};
+use my_blockchain::qanto_hash::QantoHasher;
 use thiserror::Error;
 
 pub struct ZKProof {
@@ -76,7 +76,7 @@ pub enum BridgeProofError {
 }
 
 fn keccak_bytes(parts: &[&[u8]]) -> [u8; 32] {
-    let mut hasher = Keccak256::new();
+    let mut hasher = QantoHasher::new();
     for part in parts {
         hasher.update(part);
     }

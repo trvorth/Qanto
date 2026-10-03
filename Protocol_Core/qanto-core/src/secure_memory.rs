@@ -20,15 +20,16 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 ///
 /// ```
 /// use qanto_core::secure_memory::SecureVec;
+/// use zeroize::Zeroize;
 ///
 /// let mut secret = SecureVec::new(vec![0x42u8; 32]);
 /// assert_eq!(secret.len(), 32);
 /// // Use the secret...
 /// assert!(!secret.is_zeroized()); // Not yet zeroized
-/// secret.zeroize(); // Explicit zeroize (also happens on drop)
-///                   // After zeroize, the vector is cleared (length 0)
+/// secret.zeroize(); // Zeroes the bytes and clears length (also runs on drop)
 /// assert_eq!(secret.len(), 0);
 /// assert!(secret.is_empty());
+/// assert!(secret.is_zeroized());
 /// ```
 pub struct SecureVec {
     inner: Vec<u8>,
@@ -168,6 +169,7 @@ impl AsMut<[u8]> for SecureVec {
 ///
 /// ```
 /// use qanto_core::secure_memory::SecureArray;
+/// use zeroize::Zeroize;
 ///
 /// let mut key = SecureArray::new([0x42u8; 32]);
 /// key.zeroize();

@@ -1,3 +1,4 @@
+use crate::treasury::{TREASURY_DENOMINATOR, TREASURY_PERCENTAGE, Treasury};
 use log::debug;
 use prometheus::{register_int_counter, IntCounter};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -153,6 +154,9 @@ pub struct EmissionOutcomeV2 {
     pub scheduled_subsidy: u128,
     /// Newly issued QNTO after the exact community-budget clamp.
     pub minted_subsidy: u128,
+    /// QNTO routed to the on-chain treasury (10% of minted_subsidy, QCP-015).
+    /// Does not change total supply; it is a redistribution of already issued QNTO.
+    pub treasury_share: u128,
     /// Existing QNTO transferred from transaction senders to the producer.
     pub transferred_fees: u128,
     /// Producer credit. Only `minted_subsidy` changes total supply.
@@ -277,6 +281,7 @@ impl EmissionV2 {
         block_height: u64,
         chain_id: u32,
         transferred_fees: u128,
+        treasury: Option<&Treasury>,
     ) -> Result<EmissionOutcomeV2, EmissionV2Error> {
         if chain_id == EMISSION_V2_SUBSIDY_CHAIN_ID && block_height != self.state.next_height {
             return Err(EmissionV2Error::UnexpectedHeight {
@@ -284,9 +289,13 @@ impl EmissionV2 {
                 expected: self.state.next_height,
             });
         }
+        // Treasury routing is applied downstream via `treasury_share`; the
+        // passed handle is intentionally unused here (kept for API stability).
+        let _ = treasury;
 
         let scheduled_subsidy = Self::scheduled_subsidy_at_height(block_height, chain_id)?;
         let minted_subsidy = scheduled_subsidy.min(self.community_budget_remaining());
+        let treasury_share = treasury_share_from_minted(minted_subsidy);
         let cumulative_subsidy = self
             .state
             .cumulative_subsidy
@@ -304,6 +313,7 @@ impl EmissionV2 {
             chain_id,
             scheduled_subsidy,
             minted_subsidy,
+            treasury_share,
             transferred_fees,
             producer_credit,
             cumulative_subsidy,
@@ -319,8 +329,9 @@ impl EmissionV2 {
         block_height: u64,
         chain_id: u32,
         transferred_fees: u128,
+        treasury: Option<&Treasury>,
     ) -> Result<EmissionOutcomeV2, EmissionV2Error> {
-        let outcome = self.preview_block(block_height, chain_id, transferred_fees)?;
+        let outcome = self.preview_block(block_height, chain_id, transferred_fees, treasury)?;
 
         if chain_id == EMISSION_V2_SUBSIDY_CHAIN_ID {
             let next_height = self.state.next_height.checked_add(1).ok_or(
@@ -328,6 +339,11 @@ impl EmissionV2 {
             )?;
             self.state.cumulative_subsidy = outcome.cumulative_subsidy;
             self.state.next_height = next_height;
+
+            // Route treasury share to the on-chain treasury (QCP-015 §3.1)
+            if let Some(treasury) = treasury {
+                treasury.deposit(outcome.treasury_share);
+            }
         }
 
         Ok(outcome)
@@ -379,6 +395,12 @@ fn reward_for_period_v2(period: u64) -> Result<u128, EmissionV2Error> {
         reward = next_reward_v2(reward)?;
     }
     Ok(reward)
+}
+
+/// Compute the treasury share (10%) of the minted subsidy per QCP-015 §3.1.
+/// All arithmetic is integer-only (u128); no floating point.
+fn treasury_share_from_minted(minted_subsidy: u128) -> u128 {
+    minted_subsidy.saturating_mul(TREASURY_PERCENTAGE) / TREASURY_DENOMINATOR
 }
 
 pub(crate) mod serde_u128_decimal {
@@ -648,7 +670,7 @@ mod v2_tests {
         let mut emission = EmissionV2::new();
         let before = emission.state().clone();
 
-        let outcome = emission.apply_block(42, 1, 123).unwrap();
+        let outcome = emission.apply_block(42, 1, 123, None).unwrap();
         assert_eq!(outcome.scheduled_subsidy, 0);
         assert_eq!(outcome.minted_subsidy, 0);
         assert_eq!(outcome.transferred_fees, 123);
@@ -683,7 +705,7 @@ mod v2_tests {
         assert_eq!(emission.community_budget_remaining(), final_remainder);
 
         let final_outcome = emission
-            .apply_block(final_height, EMISSION_V2_SUBSIDY_CHAIN_ID, 0)
+            .apply_block(final_height, EMISSION_V2_SUBSIDY_CHAIN_ID, 0, None)
             .unwrap();
         assert_eq!(final_outcome.scheduled_subsidy, second_period_reward);
         assert_eq!(final_outcome.minted_subsidy, final_remainder);
@@ -691,7 +713,7 @@ mod v2_tests {
         assert_eq!(final_outcome.total_supply, crate::MAX_TOTAL_SUPPLY);
 
         let post_cap = emission
-            .apply_block(final_height + 1, EMISSION_V2_SUBSIDY_CHAIN_ID, 0)
+            .apply_block(final_height + 1, EMISSION_V2_SUBSIDY_CHAIN_ID, 0, None)
             .unwrap();
         assert_eq!(post_cap.scheduled_subsidy, second_period_reward);
         assert_eq!(post_cap.minted_subsidy, 0);
@@ -703,7 +725,7 @@ mod v2_tests {
         let mut emission = EmissionV2::new();
         for height in 1..=3 {
             emission
-                .apply_block(height, EMISSION_V2_SUBSIDY_CHAIN_ID, height as u128)
+                .apply_block(height, EMISSION_V2_SUBSIDY_CHAIN_ID, height as u128, None)
                 .unwrap();
         }
 
@@ -766,7 +788,7 @@ mod v2_tests {
         let mut emission = EmissionV2::new();
         let fees = 7_500 * crate::QANTO_SCALE;
         let outcome = emission
-            .apply_block(1, EMISSION_V2_SUBSIDY_CHAIN_ID, fees)
+            .apply_block(1, EMISSION_V2_SUBSIDY_CHAIN_ID, fees, None)
             .unwrap();
 
         assert_eq!(outcome.minted_subsidy, EMISSION_V2_INITIAL_REWARD);
@@ -788,7 +810,7 @@ mod v2_tests {
         let mut emission = EmissionV2::new();
         let before = emission.state().clone();
         assert_eq!(
-            emission.apply_block(2, EMISSION_V2_SUBSIDY_CHAIN_ID, 0),
+            emission.apply_block(2, EMISSION_V2_SUBSIDY_CHAIN_ID, 0, None),
             Err(EmissionV2Error::UnexpectedHeight {
                 found: 2,
                 expected: 1,
@@ -797,13 +819,13 @@ mod v2_tests {
         assert_eq!(emission.state(), &before);
 
         assert_eq!(
-            emission.apply_block(1, EMISSION_V2_SUBSIDY_CHAIN_ID, u128::MAX),
+            emission.apply_block(1, EMISSION_V2_SUBSIDY_CHAIN_ID, u128::MAX, None),
             Err(EmissionV2Error::ArithmeticOverflow("V2 producer credit"))
         );
         assert_eq!(emission.state(), &before);
 
         emission
-            .apply_block(1, EMISSION_V2_SUBSIDY_CHAIN_ID, 0)
+            .apply_block(1, EMISSION_V2_SUBSIDY_CHAIN_ID, 0, None)
             .unwrap();
         assert_eq!(emission.state().next_height(), 2);
     }

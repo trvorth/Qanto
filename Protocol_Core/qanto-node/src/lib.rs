@@ -5,6 +5,7 @@
 pub mod adaptive_mining;
 pub mod analytics_dashboard;
 pub mod block_producer;
+pub mod bridge_verifier;
 pub mod config;
 pub mod consensus;
 pub mod finality_gadget;

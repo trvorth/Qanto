@@ -335,7 +335,7 @@ impl QantoP2P {
     /// the current timestamp and random bytes using qanhash.
     fn generate_node_id() -> Result<QantoHash> {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let random_bytes: [u8; 32] = thread_rng().gen();
+        let random_bytes: [u8; 32] = thread_rng().r#gen();
 
         let mut data_to_hash = Vec::new();
         data_to_hash.extend_from_slice(&timestamp.to_le_bytes());

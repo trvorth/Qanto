@@ -812,25 +812,48 @@ impl QantoNetServer {
             }
             _ => {}
         }
-        let mut connections = self.peers.write().await;
-        let connection = connections
-            .get_mut(peer_id)
-            .ok_or_else(|| QantoNetError::PeerNotFound(peer_id.clone()))?;
+        // Rate-limit check + queue push under the write lock, then DROP the
+        // lock BEFORE the network write: holding the peers write lock across
+        // write_all().await (a socket write to a possibly-slow/dead peer)
+        // blocks every reader (get_connected_peers, /stats, /peers) for the
+        // duration of the stalled TCP write — a lock-across-await deadlock.
+        let (mut write_stream, queue_len) = {
+            let mut connections = self.peers.write().await;
+            let connection = connections
+                .get_mut(peer_id)
+                .ok_or_else(|| QantoNetError::PeerNotFound(peer_id.clone()))?;
 
-        // Check rate limit
-        if !connection.rate_limiter.try_consume(1) {
-            return Err(QantoNetError::RateLimit);
-        }
+            // Check rate limit
+            if !connection.rate_limiter.try_consume(1) {
+                return Err(QantoNetError::RateLimit);
+            }
 
-        // Queue message for sending
-        connection.message_queue.push_back(message.clone());
-        connection.last_activity = Instant::now();
+            // Queue message for sending
+            connection.message_queue.push_back(message.clone());
+            connection.last_activity = Instant::now();
 
-        if let Some(write_stream) = &mut connection.write_stream {
+            match connection.write_stream.take() {
+                Some(stream) => (Some(stream), connection.message_queue.len()),
+                None => return Err(QantoNetError::NoConnection),
+            }
+        };
+
+        if let Some(write_stream) = &mut write_stream {
             let serialized = bincode::serialize(&message)?;
             write_stream.write_all(&serialized).await?;
         } else {
             return Err(QantoNetError::NoConnection);
+        }
+
+        // Return the write half to the connection and trim the queue.
+        {
+            let mut connections = self.peers.write().await;
+            if let Some(connection) = connections.get_mut(peer_id) {
+                connection.write_stream = write_stream.take();
+                while connection.message_queue.len() > queue_len {
+                    connection.message_queue.pop_front();
+                }
+            }
         }
 
         Ok(())

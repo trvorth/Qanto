@@ -24,7 +24,9 @@
 use std::sync::Arc;
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-use qanto_consensus_primitives::hash::{DomainV2, HashV2, hash_v2};
+#[cfg(test)]
+use qanto_consensus_primitives::hash::{DomainV2, hash_v2};
+use qanto_consensus_primitives::hash::HashV2;
 use thiserror::Error;
 
 /// A validator in the FSCP finality gadget
@@ -137,11 +139,6 @@ impl FsFinalityGadget {
             return Err(FsFinalityError::UnknownValidator);
         }
 
-        // Check for equivocation (double-voting at same height)
-        if self.check_equivocation(&vote.validator_id, vote.height) {
-            return Err(FsFinalityError::EquivocationDetected);
-        }
-
         // Check this is not a duplicate vote
         if self.votes.values().flatten().any(|v| {
             v.validator_id == vote.validator_id
@@ -150,6 +147,11 @@ impl FsFinalityGadget {
         }) {
             // Duplicate vote is silently ignored (not an error)
             return Ok(());
+        }
+
+        // Check for equivocation (voting a different block at same height)
+        if self.check_equivocation(&vote.validator_id, vote.height) {
+            return Err(FsFinalityError::EquivocationDetected);
         }
 
         // Record equivocation tracking
@@ -256,13 +258,15 @@ impl FsFinalityGadget {
             return Err(FsFinalityError::GenesisNoFinality);
         }
 
-        // Check total voting stake meets 2/3 threshold
-        if cert.voting_stake * 3 < self.total_stake * 2 {
-            return Err(FsFinalityError::InsufficientStake);
-        }
-
-        // Check all signers are known validators
+        // Check all signers are known validators and signatures are present,
+        // and that no validator signed twice in this certificate
+        // (equivocation within the certificate itself).
+        let mut seen_signers: HashSet<&HashV2> = HashSet::new();
+        let mut recomputed_stake: u128 = 0;
         for vote in &cert.votes {
+            if !seen_signers.insert(&vote.validator_id) {
+                return Err(FsFinalityError::EquivocationDetected);
+            }
             if !self.validators.iter().any(|v| v.id == vote.validator_id) {
                 return Err(FsFinalityError::UnknownValidator);
             }
@@ -271,15 +275,25 @@ impl FsFinalityGadget {
             if vote.signature.is_empty() {
                 return Err(FsFinalityError::InvalidSignature);
             }
+            // Recompute the voting stake from the actual votes — never trust
+            // the self-reported field.
+            recomputed_stake += self
+                .validators
+                .iter()
+                .find(|val| val.id == vote.validator_id)
+                .map(|val| val.stake)
+                .unwrap_or(0);
         }
 
-        // Check no equivocations among certificate votes
-        let vote_validators: HashSet<&HashV2> =
-            cert.votes.iter().map(|v| &v.validator_id).collect();
-        for vid in vote_validators {
-            if self.check_equivocation(vid, cert.height) {
-                return Err(FsFinalityError::EquivocationDetected);
-            }
+        // Check total voting stake meets 2/3 threshold (using the recomputed
+        // value, which must also match the certificate's claim)
+        if recomputed_stake != cert.voting_stake {
+            return Err(FsFinalityError::CertificateInvalid(
+                "Voting stake mismatch".to_string(),
+            ));
+        }
+        if recomputed_stake * 3 < self.total_stake * 2 {
+            return Err(FsFinalityError::InsufficientStake);
         }
 
         Ok(())
@@ -330,7 +344,7 @@ pub fn generate_finality_proof(cert: &FsFinalityCertificate) -> String {
 /// Decode a finality proof string back into a certificate
 pub fn decode_finality_proof(
     proof_str: &str,
-    validators: &[FsValidator],
+    _validators: &[FsValidator],
 ) -> Option<FsFinalityCertificate> {
     let bytes = hex::decode(proof_str).ok()?;
 
@@ -580,6 +594,7 @@ mod tests {
 }
 
 /// Helper to create a test vote (no real signatures in tests)
+#[cfg(test)]
 fn make_vote(validator_id: HashV2, block_hash: HashV2, height: u64) -> FsFinalityVote {
     FsFinalityVote {
         validator_id,

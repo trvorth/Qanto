@@ -4,7 +4,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
@@ -44,7 +44,6 @@ use crate::{
     qanto_storage::{QantoStorage, StorageConfig},
     qds::{QDSCodec, QDSRequest, QDSResponse, QDS_PROTOCOL},
     transaction::Transaction,
-    types::QuantumResistantSignature,
     wallet::Wallet,
 };
 
@@ -317,7 +316,10 @@ async fn get_balance_p2p(p2p_client: &Option<Arc<QantoP2P>>, address: String) ->
         if msg.msg_type == MessageType::Custom(2) {
             let response: BalanceResponse = bincode::deserialize(&msg.payload)?;
             if response.query_id == query_id {
-                let _ = tx.send(response.balance);
+                // The handler closure is synchronous, so a tokio mpsc `send()` would
+                // return a future that is dropped unpollled (response lost). Use the
+                // synchronous `try_send` instead; the 256-slot buffer absorbs bursts.
+                let _ = tx.try_send(response.balance);
             }
         }
         Ok(())
@@ -376,27 +378,24 @@ async fn get_balance_http(api_address: &str, address: &str) -> Result<()> {
                         Ok(())
                     }
                     Err(_) => {
-                        eprintln!(
+                        anyhow::bail!(
                             "Error: Cannot connect to node at http://{api_address}. Please ensure \
                              the main Qanto node is running."
                         );
-                        std::process::exit(1);
                     }
                 }
             } else {
-                eprintln!(
+                anyhow::bail!(
                     "Error: Cannot connect to node at http://{api_address}. Please ensure the \
                      main Qanto node is running."
                 );
-                std::process::exit(1);
             }
         }
         Err(_) => {
-            eprintln!(
+            anyhow::bail!(
                 "Error: Cannot connect to node at http://{api_address}. Please ensure the main \
                  Qanto node is running."
             );
-            std::process::exit(1);
         }
     }
 }
@@ -576,70 +575,6 @@ fn parse_monetary_string(field: &str, value: &str) -> Result<u128> {
         .map_err(|e| anyhow!("Invalid monetary value for {field}: '{value}' ({e})"))
 }
 
-// Similarly for send_transaction_p2p
-async fn send_transaction_p2p(
-    p2p_client: &Option<Arc<QantoP2P>>,
-    wallet_path: PathBuf,
-    to: String,
-    amount: u128,
-) -> Result<()> {
-    if let Some(p2p) = p2p_client {
-        // Create transaction (simplified)
-        println!(
-            "Creating transaction from wallet at {}",
-            wallet_path.display()
-        );
-        println!("Sending {amount} QANTO to {to}");
-
-        // For now, just simulate success with a dummy transaction
-        let tx = Transaction {
-            id: "simulated_tx_id".to_string(),
-            sender: "sender".to_string(),
-            receiver: to,
-            amount,
-            fee: 0,
-            gas_limit: 21000,
-            gas_used: 0,
-            gas_price: 1,
-            priority_fee: 0,
-            inputs: vec![],
-            outputs: vec![],
-            signature: QuantumResistantSignature {
-                signer_public_key: vec![],
-                signature: vec![],
-            },
-            timestamp: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-            metadata: HashMap::new(),
-            fee_breakdown: None,
-            transaction_kind: crate::transaction::TransactionKind::Transfer,
-            chain_id: crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
-                as u32,
-            nonce: 0,
-        };
-
-        let payload = bincode::serialize(&tx)?;
-        p2p.broadcast(MessageType::Custom(3), Bytes::from(payload))?;
-        println!("✅ Transaction sent via P2P network");
-        return Ok(());
-    }
-    send_transaction_http(wallet_path, to, amount).await
-}
-
-// Add after send_transaction_p2p function
-async fn send_transaction_http(wallet_path: PathBuf, to: String, amount: u128) -> Result<()> {
-    println!("⚠️  HTTP fallback mode - consider enabling P2P discovery");
-    println!(
-        "Creating transaction from wallet at {}",
-        wallet_path.display()
-    );
-    println!("Sending {amount} QANTO to {to}");
-    println!("✅ Transaction sent via HTTP (simulated)");
-    Ok(())
-}
-
 // gRPC client implementations
 #[allow(dead_code)]
 async fn get_balance_grpc(rpc_address: &str, address: &str) -> Result<()> {
@@ -660,8 +595,7 @@ async fn get_balance_grpc(rpc_address: &str, address: &str) -> Result<()> {
             Ok(())
         }
         Err(status) => {
-            eprintln!("RPC error: {}", status.message());
-            std::process::exit(1);
+            anyhow::bail!("RPC error: {}", status.message());
         }
     }
 }
@@ -843,15 +777,20 @@ async fn get_wallet_balance_grpc(rpc_address: &str, address: &str) -> Result<()>
                 code, msg, details_len
             );
             eprintln!("Hint: {}", hint);
-            eprintln!(
+            anyhow::bail!(
                 "Diagnostics: Ensure node {} is reachable and WalletService is enabled.",
                 rpc_address
             );
-            std::process::exit(1);
         }
     }
 }
 
+/// Real signed transfer submission via the node's canonical path.
+///
+/// Mirrors the node's own `/transfer` handler: select a covering UTXO, build
+/// inputs/outputs with change, construct the transaction through
+/// `Transaction::new` (canonical V1/V2 construction + Qanto-native ML-DSA
+/// signing), then submit over gRPC.
 async fn send_transaction_grpc(
     wallet_path: PathBuf,
     to: String,
@@ -869,38 +808,114 @@ async fn send_transaction_grpc(
         "Creating transaction from wallet at {}",
         wallet_path.display()
     );
-    println!("Sending {amount} QANTO to {to}");
+    // AMOUNT is in BASE UNITS (1 QANTO = SMALLEST_UNITS_PER_QAN = 10^9),
+    // matching the node's /transfer and gRPC submit APIs. Say so — printing
+    // "{amount} QANTO" for a base-unit value misstates the send by 10^9.
+    let amount_qanto = (amount as f64) / (crate::transaction::SMALLEST_UNITS_PER_QAN as f64);
+    println!("Sending {amount} base units ({amount_qanto:.9} QANTO) to {to}");
 
-    // Build a simple internal transaction as before
-    let tx = Transaction {
-        id: "simulated_tx_id".to_string(),
-        sender: "sender".to_string(),
-        receiver: to,
+    // Unlock the wallet (WALLET_PASSWORD env or interactive prompt).
+    let password = prompt_for_password(false, None)?;
+    let wallet = Wallet::from_file(&wallet_path, &password)?;
+    let sender_address = wallet.address();
+    let (sk, pk) = wallet.get_keypair()?;
+
+    if amount == 0 {
+        anyhow::bail!("Transfer amount must be greater than zero");
+    }
+    // Recipient must be a 64-char hex address (same rule as the node's /transfer).
+    if to.len() != 64 || !to.chars().all(|c| c.is_ascii_hexdigit()) {
+        anyhow::bail!("Invalid recipient address format: {to}");
+    }
+
+    let chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
+        as u32;
+    let fee = crate::transaction::MIN_FEE_FLOOR.max(1);
+
+    // Fetch the sender's UTXOs from the node's HTTP API (same source of truth
+    // as the desktop wallet).
+    let api_addr = rpc_address
+        .replace("50051", "8081")
+        .parse::<std::net::SocketAddr>()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "127.0.0.1:8081".to_string());
+    let utxos = fetch_wallet_utxos(&api_addr, &sender_address).await?;
+
+    // Pick the smallest UTXO covering amount + fee.
+    let mut covering: Option<(String, u128)> = None;
+    for (utxo_id, utxo_amount) in &utxos {
+        if utxo_amount >= &(amount + fee) {
+            match &covering {
+                Some((_, best)) if best <= utxo_amount => {}
+                _ => covering = Some((utxo_id.clone(), *utxo_amount)),
+            }
+        }
+    }
+    let (utxo_id, utxo_amount) = covering.ok_or_else(|| {
+        anyhow!(
+            "No UTXO owned by {sender_address} covers amount {amount} + fee {fee} \
+             (available: {utxos:?})"
+        )
+    })?;
+    let (tx_input_id, output_index) = match utxo_id.rsplit_once('_') {
+        Some((tx_id, idx)) => (tx_id.to_string(), idx.parse().unwrap_or(0)),
+        None => (utxo_id.clone(), 0u32),
+    };
+    let inputs = vec![crate::transaction::Input {
+        tx_id: tx_input_id,
+        output_index,
+    }];
+
+    let change = utxo_amount.saturating_sub(amount + fee);
+    let mut outputs = vec![crate::transaction::Output {
+        address: to.clone(),
         amount,
-        fee: 0,
-        gas_limit: 21000,
-        gas_used: 0,
+        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(amount, &[0u8; 32]),
+    }];
+    if change > 0 {
+        outputs.push(crate::transaction::Output {
+            address: sender_address.clone(),
+            amount: change,
+            homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(change, &[0u8; 32]),
+        });
+    }
+
+    let config = crate::transaction::TransactionConfig {
+        sender: sender_address.clone(),
+        receiver: to.clone(),
+        amount,
+        fee,
+        gas_limit: 50000,
         gas_price: 1,
         priority_fee: 0,
-        inputs: vec![],
-        outputs: vec![],
-        signature: QuantumResistantSignature {
-            signer_public_key: vec![],
-            signature: vec![],
-        },
-        timestamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-        metadata: HashMap::new(),
-        fee_breakdown: None,
-        transaction_kind: crate::transaction::TransactionKind::Transfer,
-        chain_id: crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
-            as u32,
-        nonce: 0,
+        inputs,
+        outputs,
+        // CRITICAL: metadata must stay EMPTY for the canonical id/signature
+        // (matches the desktop wallet's canonical payload). The
+        // "transaction_kind" marker is added to the PROTO metadata below —
+        // the node's converter strips it before id verification
+        // (p2p::convert_proto_tx) while requiring it to classify the tx.
+        metadata: Some(HashMap::new()),
+        tx_timestamps: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        chain_id,
+        tx_kind: crate::transaction::TransactionKind::Transfer,
     };
 
-    // Convert to typed protobuf Transaction
+    let tx = Transaction::new(
+        config,
+        &sk,
+        &qanto_consensus_primitives::consensus_parameters::ConsensusParametersV2::for_testnet_candidate(),
+        0,
+    )
+    .await?;
+
+    // Convert the REAL, signed transaction to the protobuf envelope.
+    // The "transaction_kind" marker is a WIRE-ONLY field: the node's
+    // converter requires it to classify the tx and strips it before id
+    // verification, so it must NOT be part of the canonical metadata.
+    let mut wire_metadata: std::collections::HashMap<String, String> =
+        tx.metadata.clone().into_iter().collect();
+    wire_metadata.insert("transaction_kind".to_string(), "TRANSFER".to_string());
     let proto_tx = ProtoTransaction {
         id: tx.id.clone(),
         chain_id: tx.chain_id,
@@ -933,7 +948,7 @@ async fn send_transaction_grpc(
             })
             .collect(),
         timestamp: tx.timestamp,
-        metadata: tx.metadata.clone().into_iter().collect(),
+        metadata: wire_metadata,
         signature: Some(ProtoSigMsg {
             signer_public_key: tx.signature.signer_public_key.clone(),
             signature: tx.signature.signature.clone(),
@@ -950,6 +965,7 @@ async fn send_transaction_grpc(
             gas_price: fb.gas_price.to_string(),
         }),
     };
+    let _ = pk; // public key is embedded in the signature envelope
 
     // Submit via gRPC
     let endpoint = format!("http://{rpc_address}");
@@ -965,16 +981,45 @@ async fn send_transaction_grpc(
             let result = resp.into_inner();
             if result.accepted {
                 println!("✅ Transaction accepted by node: {}", result.message);
+                println!("   tx id: {}", tx.id);
             } else {
                 println!("❌ Transaction rejected: {}", result.message);
             }
             Ok(())
         }
         Err(status) => {
-            eprintln!("RPC error: {}", status.message());
-            std::process::exit(1);
+            anyhow::bail!("RPC error: {}", status.message());
         }
     }
+}
+
+/// Fetch `{utxo_id: amount}` for an address from the node HTTP API.
+async fn fetch_wallet_utxos(
+    api_addr: &str,
+    address: &str,
+) -> Result<Vec<(String, u128)>> {
+    let url = format!("http://{api_addr}/utxos/{address}");
+    let body = reqwest::get(&url)
+        .await
+        .map_err(|e| anyhow!("UTXO fetch failed ({url}): {e}"))?
+        .text()
+        .await
+        .map_err(|e| anyhow!("UTXO fetch read failed: {e}"))?;
+    let parsed: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| anyhow!("UTXO fetch parse failed: {e}"))?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| anyhow!("UTXO response not an object: {body:.200}"))?;
+    let mut out = Vec::new();
+    for (utxo_id, value) in obj {
+        let amount = value
+            .get("amount")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u128>().ok())
+            .ok_or_else(|| anyhow!("UTXO {utxo_id} missing amount: {value}"))?;
+        out.push((utxo_id.clone(), amount));
+    }
+    Ok(out)
 }
 
 // For receive_transactions_p2p
@@ -1289,6 +1334,14 @@ pub async fn run() -> anyhow::Result<()> {
         Config::with_base_dir(&base_dir)
     };
 
+    // Honor the local node policy for the ΛΣ-ΩMEGA stability gate — mirror of
+    // the node binary's handling (qanto.rs): the gate is node-local policy,
+    // never consensus; a config that lets the node transfer funds must let
+    // this CLI build the same transactions.
+    if config.omega_disabled {
+        std::env::set_var("QANTO_OMEGA_DISABLE", "true");
+    }
+
     // Apply CLI data directory override if provided
     if let Some(data_dir) = &cli.data_dir {
         let base_dir = data_dir.to_string_lossy().to_string();
@@ -1457,11 +1510,13 @@ pub async fn run() -> anyhow::Result<()> {
         }
         Commands::Send { wallet, to, amount } => {
             let wallet_path = wallet.unwrap_or_else(|| PathBuf::from(&config.wallet_path));
-            if cli.node_url.is_some() || p2p_client.is_none() {
-                send_transaction_grpc(wallet_path, to, amount, &rpc_addr).await
-            } else {
-                send_transaction_p2p(&p2p_client, wallet_path, to, amount).await
-            }
+            // Always use the REAL gRPC submission path. The old P2P branch
+            // broadcast a dummy "simulated_tx_id" transaction with empty
+            // inputs/outputs/signature — a stub that lied "✅ Transaction sent"
+            // while moving no funds. Real signed submission goes through the
+            // node's verified submit_transaction gRPC (the same path the
+            // desktop wallet uses, covered by the live wallet E2E).
+            send_transaction_grpc(wallet_path, to, amount, &rpc_addr).await
         }
         Commands::Receive { wallet } => {
             let wallet_path = wallet.unwrap_or_else(|| PathBuf::from(&config.wallet_path));
@@ -1471,7 +1526,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     if let Err(e) = result {
         eprintln!("\nNEURAL-VAULT™ Error: {e:?}");
-        std::process::exit(1);
+        anyhow::bail!("wallet command failed");
     }
 
     Ok(())

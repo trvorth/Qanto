@@ -165,11 +165,11 @@ impl Wallet {
             .map_err(|e| WalletError::Crypto(e.to_string()))?;
         let verifying_key = signing_key.verifying_key();
 
-        use sha3::{Digest, Sha3_256};
-        let mut seed_hasher = Sha3_256::new();
+        use qanto_core::qanto_hash::QantoHasher;
+        let mut seed_hasher = QantoHasher::new();
         seed_hasher.update(b"QANTO\0WALLET-PQ-SEED\0");
         seed_hasher.update(key_array);
-        let pq_seed: [u8; 32] = seed_hasher.finalize().into();
+        let pq_seed: [u8; 32] = seed_hasher.finalize();
         let (pk, sk) =
             generate_pq_keypair(Some(pq_seed)).map_err(|e| WalletError::PqCrypto(e.to_string()))?;
 

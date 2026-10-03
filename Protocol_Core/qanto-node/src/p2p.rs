@@ -227,19 +227,17 @@ impl NetworkMessage {
     }
 
     fn compute_hmac(data: &[u8], secret: &str) -> Result<Vec<u8>, P2PError> {
-        // F-1 (crypto audit): real HMAC over SHA3-256, with domain separation
-        // (`qanto.p2p.hmac.v1` as the info string so this HMAC cannot be
-        // confused with other hash uses). Replaces the previous `H(K || M)`
-        // construction which was called "HMAC" but was not standard HMAC
-        // and lacked domain separation.
-        use hmac::{Hmac, Mac};
-        use sha3::Sha3_256;
-        type HmacSha3 = Hmac<Sha3_256>;
-        let mut mac = HmacSha3::new_from_slice(secret.as_bytes())
-            .map_err(|_error| P2PError::HmacKeyLength)?;
-        mac.update(b"qanto.p2p.hmac.v1");
-        mac.update(data);
-        Ok(mac.finalize().into_bytes().to_vec())
+        // F-1 (crypto audit): real HMAC over Qanto Hash (QH), with domain
+        // separation (`qanto.p2p.hmac.v1` as the info string so this HMAC
+        // cannot be confused with other hash uses). Replaces the previous
+        // `H(K || M)` construction which was called "HMAC" but was not
+        // standard HMAC and lacked domain separation.
+        //
+        // Uses qanhash32x (QH) internally — no external SHA-3 dependency.
+        let mut msg = Vec::with_capacity(20 + data.len());
+        msg.extend_from_slice(b"qanto.p2p.hmac.v1");
+        msg.extend_from_slice(data);
+        Ok(qanto_core::qanto_hash::qanto_hmac(secret.as_bytes(), &msg).to_vec())
     }
 }
 
@@ -559,6 +557,9 @@ pub struct P2PServer {
     closed_session_durations: Vec<(u64, std::time::Instant)>,
     disconnect_timestamps: Vec<std::time::Instant>,
     reconnect_backoff: ReconnectBackoff,
+    /// Earliest instant a reconnect attempt may run; makes the p2p select
+    /// loop's reconnect path non-blocking (see reconnect_with_backoff).
+    next_reconnect_at: tokio::time::Instant,
     pending_block_broadcasts: VecDeque<QantoBlock>,
 }
 
@@ -637,8 +638,7 @@ impl P2PServer {
                 yamux::Config::default,
             )
             .map_err(|e| P2PError::SwarmBuild(format!("TCP error: {:?}", e)))?
-            .with_dns()
-            .map_err(|e| P2PError::SwarmBuild(format!("DNS error: {:?}", e)))?
+            .with_dns_config(Self::sanitized_system_dns_config(), Default::default())
             .with_websocket(noise::Config::new, yamux::Config::default)
             .await
             .map_err(|e| P2PError::SwarmBuild(format!("Websocket error: {:?}", e)))?
@@ -725,6 +725,7 @@ impl P2PServer {
             closed_session_durations: Vec::new(),
             disconnect_timestamps: Vec::new(),
             reconnect_backoff: ReconnectBackoff::new(),
+            next_reconnect_at: tokio::time::Instant::now(),
             pending_block_broadcasts: VecDeque::new(),
         })
     }
@@ -776,6 +777,56 @@ impl P2PServer {
                 P2PError::GossipsubConfig(error_msg)
             },
         )
+    }
+
+    /// DNS resolver config read from `/etc/resolv.conf` with std parsing,
+    /// SKIPPING nameservers the resolver cannot handle. hickory's apple
+    /// backend uses `IpAddr::from_str`, which REJECTS zone-indexed link-local
+    /// addresses (e.g. `fe80::1%en0`, common on macOS) — one such line made
+    /// `with_dns()` fail the entire swarm build forever (observed live:
+    /// "failed to parse nameserver address: invalid IP address syntax",
+    /// P2P init retry loop attempt 29+). Skipping the unparseable entries
+    /// keeps resolution working via the remaining nameservers; falls back to
+    /// Google Public DNS when no usable entry remains (same default family
+    /// hickory exposes publicly). Loopback is also skipped: a resolver
+    /// pointing at ourselves would resolve nothing.
+    fn sanitized_system_dns_config() -> hickory_resolver::config::ResolverConfig {
+        const FALLBACK_DNS: [std::net::IpAddr; 2] = [
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8)),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 4, 4)),
+        ];
+
+        let mut name_servers: Vec<hickory_resolver::config::NameServerConfig> = Vec::new();
+        if let Ok(body) = fs::read_to_string("/etc/resolv.conf") {
+            for line in body.lines() {
+                let line = line.trim();
+                let Some(rest) = line.strip_prefix("nameserver ") else {
+                    continue;
+                };
+                // One nameserver per line, whitespace-trimmed (resolv.conf spec).
+                let addr_str = rest.split_whitespace().next().unwrap_or("");
+                let Ok(addr) = addr_str.parse::<std::net::IpAddr>() else {
+                    warn!("Skipping unparseable nameserver in /etc/resolv.conf: {addr_str}");
+                    continue;
+                };
+                if addr.is_loopback() {
+                    continue;
+                }
+                name_servers.push(hickory_resolver::config::NameServerConfig::udp_and_tcp(
+                    addr,
+                ));
+            }
+        }
+
+        if name_servers.is_empty() {
+            warn!("No usable nameservers in /etc/resolv.conf; falling back to Google Public DNS");
+            name_servers = FALLBACK_DNS
+                .iter()
+                .map(|addr| hickory_resolver::config::NameServerConfig::udp_and_tcp(*addr))
+                .collect();
+        }
+
+        hickory_resolver::config::ResolverConfig::from_parts(None, vec![], name_servers)
     }
 
     fn subscribe_to_topics(
@@ -914,10 +965,27 @@ impl P2PServer {
                 ..
             } => {
                 info!("Connection established with peer: {peer_id} (connection: {connection_id})");
-                self.swarm
-                    .behaviour_mut()
-                    .gossipsub
-                    .add_explicit_peer(&peer_id);
+                // Do NOT add_explicit_peer: gossipsub excludes explicit peers
+                // from EVERY mesh-join path (subscribe-graft, heartbeat fill,
+                // random selection), so marking the one reachable peer
+                // explicit meant 0 mesh peers forever and no gossip
+                // propagation (observed live in the 2-node test). Connection
+                // maintenance for configured peers is already handled by
+                // dial_initial_peers/reconnect_with_backoff.
+                //
+                // Re-request state on EVERY new connection: the startup
+                // RequestState races the dial (fires before any peer is
+                // connected) and is lost — without a re-fire, a node that
+                // boots before its peer never receives the peer's chain
+                // history (observed live). Deferred so gossip graft completes
+                // and the state request actually floods.
+                let state_request_tx = self.p2p_command_sender.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if let Err(e) = state_request_tx.try_send(P2PCommand::RequestState) {
+                        info!("Deferred RequestState after connection not sent: {e}");
+                    }
+                });
                 self.peer_sessions
                     .insert((peer_id, connection_id), std::time::Instant::now());
                 self.unique_peers_seen
@@ -953,10 +1021,8 @@ impl P2PServer {
                 ..
             } => {
                 info!("Connection closed with peer: {peer_id} (connection: {connection_id})");
-                self.swarm
-                    .behaviour_mut()
-                    .gossipsub
-                    .remove_explicit_peer(&peer_id);
+                // No remove_explicit_peer: peers are no longer added as
+                // explicit on connection (see ConnectionEstablished above).
                 if let Some(start_time) = self.peer_sessions.remove(&(peer_id, connection_id)) {
                     let duration = start_time.elapsed().as_secs();
                     self.closed_session_durations
@@ -1244,13 +1310,16 @@ impl P2PServer {
                     utxos_guard.clone()
                 };
 
-                // Broadcast the current state
-                self.broadcast_message(NetworkMessageData::State(blocks, utxos), 4, "state data")
-                    .await
+                // Broadcast the current state in CHUNKS: a single snapshot of
+                // a real chain (thousands of blocks) exceeds the gossipsub
+                // max message size and the whole sync fails with
+                // MessageTooLarge (observed live in the 2-node test). Each
+                // chunk re-carries all UTXOs so any single received chunk is
+                // independently applicable.
+                Ok(Self::broadcast_state_in_chunks(self, blocks, utxos).await)
             }
             P2PCommand::BroadcastState(blocks, utxos) => {
-                self.broadcast_message(NetworkMessageData::State(blocks, utxos), 4, "state data")
-                    .await
+                Ok(Self::broadcast_state_in_chunks(self, blocks, utxos).await)
             }
             P2PCommand::BroadcastCarbonCredential(cred) => {
                 let mut log_msg = String::with_capacity(18 + cred.id.len());
@@ -1643,13 +1712,26 @@ impl P2PServer {
     /// Sprint 15B: Reconnect with exponential backoff + jitter.
     /// Also triggers Kademlia bootstrap for peer rediscovery.
     async fn reconnect_with_backoff(&mut self) {
+        // NON-BLOCKING due-check: this runs inside the p2p select loop. The old
+        // `sleep(delay).await` here froze command processing for up to
+        // RECONNECT_MAX_DELAY_SECS (300s) — with 0 initial peers it was a pure
+        // sleep-then-noop — starving the P2PCommand channel (capacity 2) and
+        // wedging every unbounded `.send().await` caller (tx submit RPC,
+        // block relays, adaptive mining). Liveness fix: only dial/bootstrap
+        // once the backoff delay has ELAPSED; otherwise return immediately
+        // so the loop keeps servicing swarm events and commands.
         let delay = self.reconnect_backoff.next_delay();
         info!(
-            "Reconnect backoff: waiting {}s before dialing {} initial peers",
+            "Reconnect backoff: next attempt in {}s ({} initial peers)",
             delay.as_secs(),
             self.initial_peers_config.len()
         );
-        tokio::time::sleep(delay).await;
+        let due = tokio::time::Instant::now() >= self.next_reconnect_at;
+        if !due {
+            return;
+        }
+        self.next_reconnect_at =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(delay.as_secs());
 
         // Re-dial configured bootstrap/initial peers
         Self::dial_initial_peers(&mut self.swarm, &self.initial_peers_config).await;
@@ -1668,6 +1750,86 @@ impl P2PServer {
     async fn reconnect_to_initial_peers(&mut self) {
         info!("Attempting to reconnect to initial peers from configuration.");
         Self::dial_initial_peers(&mut self.swarm, &self.initial_peers_config).await;
+    }
+
+    /// Broadcast full state as multiple snapshot chunks, each under the
+    /// gossipsub max message size. Chunks are sent on the state_sync topic
+    /// with a small spacing so the receiver's p2p loop is not flooded; every
+    /// chunk re-carries the FULL UTXO set (UTXO sets are small relative to
+    /// block history) so any single chunk is independently applicable.
+    async fn broadcast_state_in_chunks(
+        &mut self,
+        blocks: HashMap<String, QantoBlock>,
+        utxos: HashMap<String, UTXO>,
+    ) {
+        // ML-DSA-65 block signatures are 4032B each; 200-block chunks still
+        // exceeded the gossipsub max (observed live: MessageTooLarge).
+        const STATE_CHUNK_BLOCKS: usize = 40;
+        const CHUNK_SPACING_MS: u64 = 250;
+
+        if blocks.is_empty() {
+            return;
+        }
+
+        // Height-sorted so the receiving node's pending-parents queue can
+        // apply chunks in ancestor order as they arrive.
+        let mut sorted: Vec<&QantoBlock> = blocks.values().collect();
+        sorted.sort_by_key(|b| (b.height, b.timestamp.clone()));
+
+        // Each chunk carries only the UTXOs CREATED by its own blocks: the
+        // full UTXO set alone exceeds the gossip max once the chain is large
+        // (6798 UTXOs × ~320B ≈ 2.2MB > 2MB — observed live as
+        // MessageTooLarge on every chunk). A receiving node with the genesis
+        // allocation can derive intermediate UTXOs by replaying chunks in
+        // order; the final chunk's recipient can request any missing tail
+        // state via a later RequestState.
+        let utxo_by_tx: HashMap<&str, Vec<&UTXO>> = {
+            let mut m: HashMap<&str, Vec<&UTXO>> = HashMap::with_capacity(utxos.len());
+            for u in utxos.values() {
+                m.entry(u.tx_id.as_str()).or_default().push(u);
+            }
+            m
+        };
+
+        let total_chunks = sorted.len().div_ceil(STATE_CHUNK_BLOCKS);
+        for (i, chunk) in sorted.chunks(STATE_CHUNK_BLOCKS).enumerate() {
+            let chunk_map: HashMap<String, QantoBlock> =
+                chunk.iter().map(|b| (b.id.clone(), (*b).clone())).collect();
+            // UTXOs created by this chunk's blocks (spendable outputs of the
+            // chunk's coinbase/transfer txs).
+            let chunk_utxos: HashMap<String, UTXO> = chunk
+                .iter()
+                .filter_map(|b| utxo_by_tx.get(b.id.as_str()))
+                .flatten()
+                .map(|u| {
+                    (
+                        format!("{}_{}", u.tx_id, u.output_index),
+                        (*u).clone(),
+                    )
+                })
+                .collect();
+            let log_info = format!(
+                "state chunk {}/{} ({} blocks, {} utxos)",
+                i + 1,
+                total_chunks,
+                chunk_map.len(),
+                chunk_utxos.len()
+            );
+            if let Err(e) = self
+                .broadcast_message(
+                    NetworkMessageData::State(chunk_map, chunk_utxos),
+                    4,
+                    &log_info,
+                )
+                .await
+            {
+                error!("Failed to broadcast {}: {e}", log_info);
+                return;
+            }
+            if i + 1 < total_chunks {
+                tokio::time::sleep(Duration::from_millis(CHUNK_SPACING_MS)).await;
+            }
+        }
     }
 
     async fn broadcast_message(

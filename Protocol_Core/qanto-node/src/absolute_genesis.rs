@@ -413,10 +413,16 @@ pub fn compute_genesis_commitments(
             network_chain_id,
         )?);
     }
-    if total != crate::MAX_TOTAL_SUPPLY {
+    // V1 genesis allocates the FULL supply (21B) at block 0; V2 genesis
+    // prefunds only the 20% insider allocation (ECO_DEV + LIQUIDITY) and
+    // emits the remaining 80% community share via mining (EMISSION_V2
+    // COMMUNITY_CAP). Both are valid seals; anything else is rejected.
+    let v2_prefund_total = crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC;
+    if total != crate::MAX_TOTAL_SUPPLY && total != v2_prefund_total {
         return Err(GenesisLoaderError::Validation(format!(
-            "canonical allocation total {total} does not equal sealed maximum {}",
-            crate::MAX_TOTAL_SUPPLY
+            "canonical allocation total {total} does not equal sealed maximum {} (V1 full \
+             supply) or the V2 20% prefund {}",
+            crate::MAX_TOTAL_SUPPLY, v2_prefund_total
         )));
     }
 
@@ -794,10 +800,17 @@ fn build_state_from_document(
         balances.insert(address, amount_base_units);
     }
 
-    if total_allocated_base_units != max_supply_base_units {
+    if total_allocated_base_units != max_supply_base_units
+        && total_allocated_base_units
+            != crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC
+    {
         return Err(GenesisLoaderError::Validation(format!(
-            "fee-only V1 genesis must allocate exactly tokenomics.maxSupplyBaseUnits: {} != {}",
-            total_allocated_base_units, max_supply_base_units
+            "fee-only V1 genesis must allocate exactly tokenomics.maxSupplyBaseUnits and V2 \
+             prefund genesis must allocate exactly the 20% prefund (ECO_DEV + LIQUIDITY): {} != \
+             either {} or {}",
+            total_allocated_base_units,
+            max_supply_base_units,
+            crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC
         )));
     }
 
@@ -1068,11 +1081,11 @@ mod tests {
         assert_ne!(first.0, first.1);
         assert_eq!(
             first.0,
-            "5ff53ee5ad9f0cde6056d8b4b7f00a009799d25c446bf37bb4e68dc240eb33e2"
+            "7e220374a9781d74e54f7f6b3a84889a4d7ee1148d9025f83d45ebbdc94ee379"
         );
         assert_eq!(
             first.1,
-            "922d201773c5e90b6e84c3e905de7f99d712f5d1ca4be875f393cec790239c8f"
+            "f91c73c502ecf2f8ae2b0dea9953618eee1db28bcc81e8d8daa943cec8a464d7"
         );
     }
 

@@ -6,7 +6,7 @@
 //! networks, suites, or ambiguous concatenations.
 
 use qanto_consensus_primitives::{consensus_parameters::SchemaVersion, hash_v2, DomainV2, HashV2};
-use sha3::{Digest, Sha3_256};
+use my_blockchain::qanto_hash::QantoHasher;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -121,7 +121,7 @@ fn derive_identity_bytes_v2(
         });
     }
 
-    let mut hasher = Sha3_256::new();
+    let mut hasher = QantoHasher::new();
     hasher.update(domain);
     hasher.update(IDENTITY_VERSION_V2.to_be_bytes());
     hasher.update(network_chain_id.to_be_bytes());
@@ -129,7 +129,7 @@ fn derive_identity_bytes_v2(
     hasher.update((public_key.len() as u32).to_be_bytes());
     hasher.update(public_key);
 
-    Ok(hasher.finalize().into())
+    Ok(hasher.finalize())
 }
 
 fn decode_canonical_address(address: &str) -> Result<[u8; 32], IdentityError> {
@@ -157,7 +157,7 @@ mod tests {
 
         assert_eq!(
             address,
-            "d45c7ef8ce3931b25ca2ea68342551b642ca4f5e1ad64d29c8e8629ecb7d30c8"
+            "928b305984b4618c8f9fb8bb89e233f2b6a36e7aedc70bfd489f8e5f7621c0f0"
         );
     }
 

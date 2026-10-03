@@ -707,6 +707,16 @@ impl StorageSegment {
                     buffer
                 };
 
+                // TOMBSTONE INVARIANT (legacy-segment compatibility): an empty
+                // value IS a tombstone everywhere in this storage engine, but
+                // segments written by builds that compressed tombstones stored
+                // an 8-byte "QCMP"+len(0) header, resurrecting the deleted key
+                // as Some("") and bricking node restart. Treat a decompressed
+                // empty value as a tombstone here too.
+                if value.is_empty() {
+                    return Ok(None);
+                }
+
                 return Ok(Some(value));
             }
         }
@@ -1667,12 +1677,26 @@ impl QantoStorage {
             file.read_exact(&mut value_len_bytes)?;
             let value_len = u32::from_le_bytes(value_len_bytes);
 
-            // Skip value data
-            file.seek(SeekFrom::Current(value_len as i64))?;
+            // Read (and skip) value data. Legacy-segment tombstone repair:
+            // segments written by builds that compressed tombstones stored an
+            // 8-byte "QCMP"+len(0) header for deleted keys. Detect that exact
+            // shape here and record the entry as a zero-length tombstone so
+            // both is_tombstone() and keys_with_prefix() honor the delete.
+            let mut effective_value_len = value_len;
+            if value_len == 8 {
+                let mut value_bytes = [0u8; 8];
+                file.read_exact(&mut value_bytes)?;
+                if &value_bytes[0..4] == b"QCMP" && value_bytes[4..8] == [0, 0, 0, 0] {
+                    effective_value_len = 0;
+                }
+            } else {
+                // Skip value data
+                file.seek(SeekFrom::Current(value_len as i64))?;
+            }
 
             // Store index entry (offset points to value length field)
             let value_offset = offset + 4 + key_len as u64 + 4;
-            segment.index.insert(key, (value_offset, value_len));
+            segment.index.insert(key, (value_offset, effective_value_len));
 
             // Update offset for next entry
             offset += 4 + key_len as u64 + 4 + value_len as u64;
@@ -1721,7 +1745,16 @@ impl QantoStorage {
         // Build proper index with correct offsets and lengths
         let mut offset = 12u64; // Skip header (magic + version + count)
         for (key, value) in &memtable_data {
-            let compressed_value = if self.config.compression_enabled {
+            // TOMBSTONE PRESERVATION: an empty value is a delete tombstone.
+            // compress(&[]) would emit an 8-byte "QCMP"+len header, making the
+            // index record a non-zero length — the tombstone would then read
+            // back as Some("") (observed live: spent UTXO keys returned empty
+            // values after restart, and the genesis loader aborted with
+            // "Failed to decode UTXO: EOF at line 1 column 0", bricking node
+            // restart). Keep tombstones zero-length in both file and index.
+            let compressed_value = if value.is_empty() {
+                Vec::new()
+            } else if self.config.compression_enabled {
                 self.compress(value)?
             } else {
                 value.clone()
@@ -2576,6 +2609,105 @@ mod tests {
             );
             assert_eq!(reopened.get(b"batch:deleted").expect("read delete"), None);
         }
+
+        let _ = fs::remove_dir_all(db_dir);
+    }
+
+    #[test]
+    fn compressed_tombstone_survives_flush_and_reopen() {
+        // Regression (observed live 2026-09-24): with compression_enabled=true
+        // (the node's default), a delete tombstone flushed to a segment was
+        // compressed to an 8-byte "QCMP"+len(0) header. On reopen the index
+        // recorded length=8 → is_tombstone()==false → the deleted key read
+        // back as Some("") and the genesis loader died with
+        // "Failed to decode UTXO: EOF at line 1 column 0", bricking restart.
+        let db_dir = temp_db_dir();
+        let config = StorageConfig {
+            data_dir: db_dir.clone(),
+            compression_enabled: true,
+            encryption_enabled: false,
+            wal_enabled: true,
+            sync_writes: true,
+            enable_async_io: false,
+            ..StorageConfig::default()
+        };
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            db.put(b"utxo:live".to_vec(), b"{\"v\":1}".to_vec())
+                .expect("seed live key");
+            db.put(b"utxo:spent".to_vec(), b"{\"v\":2}".to_vec())
+                .expect("seed spent key");
+            db.delete(b"utxo:spent").expect("delete spent key");
+            db.flush().expect("flush memtable to segment");
+        }
+
+        {
+            let reopened = QantoStorage::new(config).expect("reopen storage");
+            // The deleted key must read as a tombstone (None), not Some("").
+            assert_eq!(
+                reopened.get(b"utxo:spent").expect("read spent"),
+                None,
+                "compressed tombstone resurrected after reopen"
+            );
+            // And it must not appear in prefix scans.
+            let keys = reopened
+                .keys_with_prefix(b"utxo:")
+                .expect("prefix scan");
+            assert_eq!(keys, vec![b"utxo:live".to_vec()]);
+        }
+
+        let _ = fs::remove_dir_all(db_dir);
+    }
+
+    #[test]
+    fn legacy_compressed_tombstone_segment_reopens_with_delete_honored() {
+        // Hand-craft a legacy segment (pre-fix format) in which a tombstone
+        // was stored as an 8-byte "QCMP"+len(0) value, and verify the reopen
+        // path repairs it into a proper zero-length tombstone.
+        let db_dir = temp_db_dir();
+        std::fs::create_dir_all(&db_dir).expect("create db dir");
+        let segment_path = db_dir.join("segment_000000.qdb");
+
+        {
+            use std::io::Write as _;
+            let mut f = fs::File::create(&segment_path).expect("create segment file");
+            // Header: magic QSEG, version 1, entry count 1
+            f.write_all(b"QSEG").expect("magic");
+            f.write_all(&1u32.to_le_bytes()).expect("version");
+            f.write_all(&1u32.to_le_bytes()).expect("count");
+            // Entry: key "utxo:legacy", value = QCMP + len(0)
+            let key = b"utxo:legacy";
+            f.write_all(&(key.len() as u32).to_le_bytes()).expect("keylen");
+            f.write_all(key).expect("key");
+            f.write_all(&8u32.to_le_bytes()).expect("vallen");
+            f.write_all(b"QCMP").expect("qcmp magic");
+            f.write_all(&0u32.to_le_bytes()).expect("qcmp original len");
+            f.flush().expect("flush segment");
+        }
+
+        let config = StorageConfig {
+            data_dir: db_dir.clone(),
+            compression_enabled: true,
+            encryption_enabled: false,
+            wal_enabled: true,
+            sync_writes: true,
+            enable_async_io: false,
+            ..StorageConfig::default()
+        };
+        let reopened = QantoStorage::new(config).expect("reopen legacy segment");
+        assert_eq!(
+            reopened.get(b"utxo:legacy").expect("read legacy tombstone"),
+            None,
+            "legacy compressed tombstone must stay deleted"
+        );
+        assert!(
+            reopened
+                .keys_with_prefix(b"utxo:")
+                .expect("prefix scan")
+                .is_empty(),
+            "legacy compressed tombstone must not appear in prefix scans"
+        );
 
         let _ = fs::remove_dir_all(db_dir);
     }

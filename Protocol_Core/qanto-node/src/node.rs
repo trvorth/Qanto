@@ -60,7 +60,7 @@ use nonzero_ext::nonzero;
 use qanto_core::balance_stream::BalanceBroadcaster;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use sha3::Digest;
+use qanto_core::qanto_hash::QantoHasher;
 use thiserror::Error;
 use tokio::{
     fs, signal,
@@ -771,6 +771,14 @@ impl Node {
 
         // --- Core Command Processor Task ---
         // This task is the heart of the node, processing incoming P2P commands.
+        // Mine-after-sync gate: the command processor (block processor) bumps
+        // this when sync blocks park; the block creator (separate task,
+        // created later with a clone of this OnceLock) pauses mining while
+        // nonzero. Declared here so BOTH closures capture it.
+        let sync_backlog_cell = std::sync::Arc::new(std::sync::OnceLock::<
+            std::sync::Arc<std::sync::atomic::AtomicU64>,
+        >::new());
+        let sync_backlog_cell_for_miner = sync_backlog_cell.clone();
         let command_processor_task = {
             let dag_clone = self.dag.clone();
             let mempool_clone = self.mempool.clone();
@@ -1045,33 +1053,154 @@ impl Node {
                                  snapshot sync is disabled",
                                 utxos.len()
                             );
-                            // Topologically sort and add the received blocks to the DAG.
-                            if let Ok(sorted_blocks) =
-                                Self::topological_sort_blocks(blocks, &dag_clone).await
-                            {
-                                let mut added_count = 0;
-                                let mut failed_count = 0;
-                                for b in sorted_blocks {
-                                    match dag_clone.add_block(b, &utxos_clone, None, None).await {
-                                        Ok(true) => added_count += 1,
-                                        Ok(false) => { /* block already exists, not an error */ }
-                                        Err(e) => {
-                                            warn!("Failed to add block from sync response: {}", e);
-                                            failed_count += 1;
-                                        }
+                            // Route sync blocks through the SAME pending-parents machinery
+                            // as live P2P blocks (this is the same task loop): a block
+                            // whose parents are not yet local (chunk boundary, parent in
+                            // a later chunk) is PARKED and added when the parent arrives.
+                            // Topological sort only orders the subset that is currently
+                            // applicable; blocks with missing local parents are parked,
+                            // never discarded.
+                            let (applicable, parked_blocks) =
+                                Self::partition_applicable_sync_blocks(blocks, &dag_clone).await;
+                            let parked_total = parked_blocks.len();
+                            // Bump the mine-after-sync gate: parked sync blocks are an
+                            // unapplied backlog; the block creator pauses mining while
+                            // it is nonzero.
+                            if !parked_blocks.is_empty() {
+                                if let Some(backlog) = sync_backlog_cell.get() {
+                                    backlog.fetch_add(
+                                        parked_blocks.len() as u64,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
+                                }
+                                // INDEX the parked blocks into the pending-parents
+                                // machinery (same maps live P2P blocks use): each parked
+                                // block is filed under its missing parents and added when
+                                // its parent's chunk commits. Counting alone DROPS them.
+                                for b in parked_blocks {
+                                    let missing =
+                                        Self::collect_missing_parent_ids(&b, &dag_clone).await;
+                                    if !missing.is_empty() {
+                                        Self::index_pending_p2p_block(
+                                            &mut pending_p2p_blocks,
+                                            &mut pending_children_by_parent,
+                                            b,
+                                            missing,
+                                        );
+                                    } else if let Some(backlog) = sync_backlog_cell.get() {
+                                        backlog.fetch_update(
+                                            std::sync::atomic::Ordering::Relaxed,
+                                            std::sync::atomic::Ordering::Relaxed,
+                                            |n| if n > 0 { Some(n - 1) } else { None },
+                                        ).ok();
                                     }
                                 }
-                                info!(
-                                    "Block sync complete. Added: {}, Failed: {}.",
-                                    added_count, failed_count
-                                );
-                                // Run maintenance to update DAG state after sync.
-                                dag_clone.run_periodic_maintenance(mempool_batch_size).await;
-                            } else {
-                                error!(
-                                    "Failed to topologically sort blocks from sync response. \
-                                     Discarding batch."
-                                );
+                            }
+                            match Self::topological_sort_blocks(applicable, &dag_clone).await {
+                                Ok(sorted_blocks) => {
+                                    let mut added_count = 0;
+                                    let mut failed_count = 0;
+                                    for b in sorted_blocks {
+                                        let committed_parent =
+                                            Self::last_committed_id(&b);
+                                        match dag_clone.add_block(b, &utxos_clone, None, None).await
+                                        {
+                                            Ok(true) => {
+                                                added_count += 1;
+                                                // The committed block may unlock parked
+                                                // children from this or earlier chunks.
+                                                let mut ready_children =
+                                                    Self::collect_ready_pending_p2p_blocks(
+                                                        &committed_parent,
+                                                        &dag_clone,
+                                                        &mut pending_p2p_blocks,
+                                                        &mut pending_children_by_parent,
+                                                    )
+                                                    .await;
+                                                if !ready_children.is_empty() {
+                                                    ready_children
+                                                        .sort_by(|l, r| l.height.cmp(&r.height));
+                                                    for child in ready_children {
+                                                        match dag_clone
+                                                            .add_block(
+                                                                child,
+                                                                &utxos_clone,
+                                                                None,
+                                                                None,
+                                                            )
+                                                            .await
+                                                        {
+                                                            Ok(true) => added_count += 1,
+                                                            _ => failed_count += 1,
+                                                        }
+                                                    }
+                                                }
+                                                // Drain the mine-after-sync gate for every
+                                                // parked block this chunk unlocked.
+                                                if let Some(backlog) = sync_backlog_cell.get() {
+                                                    backlog
+                                                        .fetch_update(
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            |n| {
+                                                                if n > 0 {
+                                                                    Some(n - 1)
+                                                                } else {
+                                                                    None
+                                                                }
+                                                            },
+                                                        )
+                                                        .ok();
+                                                }
+                                            }
+                                            Ok(false) => { /* block already exists */ }
+                                            Err(e) => {
+                                                warn!(
+                                                    "Failed to add block from sync response: {}",
+                                                    e
+                                                );
+                                                failed_count += 1;
+                                            }
+                                        }
+                                    }
+                                    info!(
+                                        "Block sync complete. Added: {}, Failed: {}, Parked: {}.",
+                                        added_count,
+                                        failed_count,
+                                        parked_total + pending_p2p_blocks.len()
+                                    );
+                                    // Release the mine-after-sync gate when the sync
+                                    // round completed cleanly: nothing parked and
+                                    // nothing failed means the node has seen the
+                                    // peer's chain state (or there was nothing new)
+                                    // — mining may resume. Without this, the +1
+                                    // startup seed never drains and a peer-configured
+                                    // node never mines (observed live).
+                                    if parked_total == 0
+                                        && pending_p2p_blocks.is_empty()
+                                        && failed_count == 0
+                                    {
+                                        if let Some(backlog) = sync_backlog_cell.get() {
+                                            backlog
+                                                .fetch_update(
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                    |n| if n > 0 { Some(n - 1) } else { None },
+                                                )
+                                                .ok();
+                                            info!(
+                                                "Sync round clean — mining gate released"
+                                            );
+                                        }
+                                    }
+                                    // Run maintenance to update DAG state after sync.
+                                    dag_clone.run_periodic_maintenance(mempool_batch_size).await;
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        "Failed to topologically sort applicable sync blocks: {e}"
+                                    );
+                                }
                             }
                         }
                         P2PCommand::RequestBlock { block_id, peer_id } => {
@@ -1326,7 +1455,10 @@ impl Node {
                     // Broadcast analytics dashboard data
                     let analytics_data = saga_for_broadcast.get_analytics_dashboard_data().await;
                     ws_state.broadcast_analytics_data(&analytics_data).await;
+                    // Note: no `break` ever exits this loop; the Ok(()) tail
+                    // below is unreachable by construction and clippy warns.
                 }
+                #[allow(unreachable_code)]
                 Ok(())
             }
         };
@@ -1364,7 +1496,7 @@ impl Node {
             let p2p_task_fut = async move {
                 let mut attempts = 0;
                 // Retry loop for P2P server initialization with exponential backoff.
-                let mut p2p_server = loop {
+                let p2p_server = loop {
                     let p2p_config = P2PConfig {
                         topic_prefix: &network_id_clone,
                         listen_addresses: vec![p2p_listen_address_config_clone.clone()],
@@ -1391,7 +1523,7 @@ impl Node {
                     {
                         Ok(Ok(server)) => {
                             info!("P2P server initialized successfully.");
-                            break server;
+                            break Some(server);
                         }
                         Ok(Err(e)) => {
                             warn!("P2P server failed to initialize: {e}.");
@@ -1401,23 +1533,59 @@ impl Node {
                         }
                     }
                     attempts += 1;
+                    // Deterministic bail-out: after MAX_P2P_INIT_ATTEMPTS failed
+                    // initializations, end the p2p task (solo mode) instead of
+                    // retrying forever. An unfixable init error (e.g. host DNS
+                    // config the swarm builder cannot parse) must not leave a
+                    // zombie retry loop; dropping the command-channel receiver
+                    // also makes senders fail fast instead of hanging.
+                    const MAX_P2P_INIT_ATTEMPTS: u32 = 5;
+                    if attempts >= MAX_P2P_INIT_ATTEMPTS {
+                        error!(
+                            "P2P initialization failed {} times; continuing in solo mode (no peer discovery).",
+                            attempts
+                        );
+                        break None;
+                    }
                     let backoff_duration = Duration::from_secs(2u64.pow(attempts.min(6)));
                     warn!("Retrying P2P initialization in {:?}", backoff_duration);
                     tokio::time::sleep(backoff_duration).await;
                 };
 
-                // Request state from peers on startup to sync the DAG.
-                if !p2p_initial_peers_config_clone.is_empty() {
-                    if let Err(e) = p2p_internal_tx.send(P2PCommand::RequestState).await {
-                        error!("Failed to send initial RequestState P2P command: {e}");
+                // Request state from peers on startup to sync the DAG, then run
+                // the event loop. In degraded solo mode (p2p_server = None) skip
+                // both, drop the command receiver so P2P senders fail fast, and
+                // park forever: join_set.join_next() treats ANY completed task
+                // as a critical failure, so the degraded task must not return.
+                if let Some(mut server) = p2p_server {
+                    // State sync must fire AFTER the mesh forms, not before:
+                    // the old immediate RequestState broadcast raced the P2P
+                    // event loop and flooded state to 0 mesh peers — the
+                    // only full-state sync window was lost (observed in the
+                    // 2-node test: neither node ever received the peer's
+                    // state, so every remote block pended on missing
+                    // ancestors forever). Deferred 5s lets dial + gossip
+                    // graft complete first.
+                    if !p2p_initial_peers_config_clone.is_empty() {
+                        let state_request_tx = p2p_internal_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            if let Err(e) = state_request_tx.send(P2PCommand::RequestState).await {
+                                error!("Failed to send deferred RequestState P2P command: {e}");
+                            }
+                        });
                     }
-                }
 
-                // Run the P2P server's event loop.
-                p2p_server
-                    .run(p2p_internal_rx)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("P2P server error: {e}"))
+                    // Run the P2P server's event loop.
+                    server
+                        .run(p2p_internal_rx)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("P2P server error: {e}"))
+                } else {
+                    drop(p2p_internal_rx);
+                    std::future::pending::<()>().await;
+                    Ok(())
+                }
             };
             let _p2p_task_handle = join_set.spawn(p2p_task_fut);
 
@@ -1496,6 +1664,25 @@ impl Node {
                     .unwrap_or("solo")
                     .to_string();
                 let target_block_time = self.config.target_block_time;
+                // Mine-after-sync gate counter (shared with the block
+                // processor's OnceLock — see the block-processor setup).
+                let sync_backlog_for_miner =
+                    sync_backlog_cell_for_miner.clone();
+                // A node with configured peers must NOT mine its own chain
+                // from startup: containment mode (parent == current tip)
+                // makes any fork at genesis unmergeable — the observed
+                // 2-node failure. Seed the backlog so mining stays paused
+                // until the first sync chunk commits (the processor drains
+                // it as parked blocks apply). Solo nodes (no peers) mine
+                // immediately.
+                if !self.config.peers.is_empty() {
+                    let counter = sync_backlog_for_miner
+                        .get_or_init(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    info!(
+                        "Mining gated: peer-configured node waits for first state sync before producing blocks"
+                    );
+                }
 
                 // Clone all Arc references outside the spawn closure
                 let dag = self.dag.clone();
@@ -1553,6 +1740,14 @@ impl Node {
                         mining_interval_secs * 1000
                     };
                     info!("Starting DecoupledProducer for high-throughput mining (forced)");
+                    // Mine-after-sync gate: shared counter; the block
+                    // processor bumps it when sync blocks park (unapplied
+                    // backlog) and the block creator pauses mining while
+                    // nonzero — a joining node extends the peer's chain
+                    // instead of forking its own at genesis.
+                    let sync_backlog = sync_backlog_for_miner
+                        .get_or_init(|| Arc::new(std::sync::atomic::AtomicU64::new(0)))
+                        .clone();
                     let decoupled_producer = DecoupledProducer::new(
                         dag,
                         wallet,
@@ -1568,6 +1763,7 @@ impl Node {
                         Some(p2p_broadcast_tx),
                         shutdown_token,
                         Some(external_block_rx),
+                        Some(sync_backlog),
                     );
                     let result = decoupled_producer.run().await;
                     // Convert to a simple error type that doesn't capture self
@@ -1889,6 +2085,35 @@ impl Node {
             }
         }
         missing_parents
+    }
+
+    /// Partition sync-chunk blocks into (applicable now, parked). A block is
+    /// applicable when every parent is either in the batch or already in the
+    /// local DAG; otherwise it parks on the pending-parents machinery and is
+    /// added when its parent's chunk arrives. Height-sorted output keeps the
+    /// add order ancestor-first.
+    async fn partition_applicable_sync_blocks(
+        blocks: Vec<QantoBlock>,
+        dag: &QantoDAG,
+    ) -> (Vec<QantoBlock>, Vec<QantoBlock>) {
+        let mut applicable = Vec::with_capacity(blocks.len());
+        let mut parked = Vec::new();
+        for block in blocks {
+            let missing = Self::collect_missing_parent_ids(&block, dag).await;
+            if missing.is_empty() {
+                applicable.push(block);
+            } else {
+                parked.push(block);
+            }
+        }
+        applicable.sort_by_key(|b| (b.height, b.timestamp.clone()));
+        (applicable, parked)
+    }
+
+    /// The single state parent of a containment-mode block — the key the
+    /// pending-children index is filed under when the block commits.
+    fn last_committed_id(block: &QantoBlock) -> String {
+        block.parents.first().cloned().unwrap_or_else(|| block.id.clone())
     }
 
     fn index_pending_p2p_block(
@@ -2272,18 +2497,23 @@ async fn publish_readiness_handler(
         block_count: state.dag.blocks.len(),
         utxo_count: utxos_read_guard.len(),
         peer_count: {
-            // Get actual peer count from P2P layer
+            // Get actual peer count from P2P layer — BOUNDED (see
+            // handle_network_stats): the p2p task stalls for minutes during
+            // bootstrap/reconnect backoff; an unbounded wait would hang this
+            // route forever.
             let (response_sender, response_receiver) = oneshot::channel();
             if state
                 .p2p_command_sender
-                .send(P2PCommand::GetConnectedPeers { response_sender })
-                .await
+                .try_send(P2PCommand::GetConnectedPeers { response_sender })
                 .is_ok()
             {
-                response_receiver
-                    .await
-                    .map(|peers| peers.len())
-                    .unwrap_or(0)
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    async { response_receiver.await.map(|peers| peers.len()) },
+                )
+                .await
+                .unwrap_or(Ok(0))
+                .unwrap_or(0)
             } else {
                 0
             }
@@ -3453,21 +3683,32 @@ async fn handle_network_stats(
         .peak_mempool_size
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    // Dynamic peer count retrieval
+    // Dynamic peer count retrieval — try_send + bounded wait (same class as
+    // /peers): a blocking send() hangs once the 100-slot command channel fills
+    // while the p2p task stalls in init/backoff. Degrade to 0 peers instead.
     let peer_count = if let Some(native) = &state.native_network {
         native.get_connected_peers().await.len()
     } else {
         let (response_sender, response_receiver) = oneshot::channel();
         if state
             .p2p_command_sender
-            .send(P2PCommand::GetConnectedPeers { response_sender })
-            .await
+            .try_send(P2PCommand::GetConnectedPeers { response_sender })
             .is_ok()
         {
-            response_receiver
-                .await
-                .map(|peers| peers.len())
-                .unwrap_or(0)
+            // BOUNDED wait: the p2p task stalls for minutes at a time (Kademlia
+            // bootstrap / reconnect backoff) during which the p2p command
+            // channel fills and an unbounded response_receiver.await would
+            // hang /stats forever. Fall back to the last known peer count
+            // (0) when the p2p task doesn't answer within 2s.
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                async { response_receiver.await.map(|peers| peers.len()) },
+            )
+            .await
+            {
+                Ok(count) => count.unwrap_or(0),
+                Err(_) => 0,
+            }
         } else {
             0
         }
@@ -3708,28 +3949,35 @@ async fn get_connected_peers_handler(
         return Ok(Json(peers));
     }
 
-    // Fallback to legacy P2P server
+    // Fallback to legacy P2P server. try_send + bounded wait (see
+    // handle_network_stats): a blocking send() hangs once the 100-slot
+    // command channel fills while the p2p task stalls in init/backoff.
+    // Degrade to an empty peer list instead of hanging the route.
     let (response_sender, response_receiver) = oneshot::channel();
-    if let Err(e) = state
+    if state
         .p2p_command_sender
-        .send(P2PCommand::GetConnectedPeers { response_sender })
-        .await
+        .try_send(P2PCommand::GetConnectedPeers { response_sender })
+        .is_err()
     {
-        error!(
-            "Failed to send GetConnectedPeers command to P2P server: {}",
-            e
-        );
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        warn!("GetConnectedPeers not sent (p2p task unavailable or channel full) — reporting 0 peers");
+        return Ok(Json(Vec::new()));
     }
 
-    match response_receiver.await {
-        Ok(peers) => {
+    // Bounded wait (see handle_network_stats): the p2p task stalls for minutes
+    // during bootstrap/reconnect backoff; an unbounded response_receiver.await
+    // would hang /peers forever.
+    match tokio::time::timeout(std::time::Duration::from_secs(2), response_receiver).await {
+        Ok(Ok(peers)) => {
             info!("Retrieved {} connected peers (legacy)", peers.len());
             Ok(Json(peers))
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             error!("Failed to receive connected peers response: {}", e);
             Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        Err(_) => {
+            warn!("GetConnectedPeers timed out after 2s (p2p task busy) — reporting 0 peers");
+            Ok(Json(Vec::new()))
         }
     }
 }
@@ -4172,7 +4420,7 @@ async fn jsonrpc_handler(
                         transaction_kind = crate::transaction::TransactionKind::AirdropClaim;
                     }
 
-                    let mut hasher = sha3::Keccak256::new();
+                    let mut hasher = QantoHasher::new();
                     hasher.update(&raw_bytes);
                     let tx_hash_bytes = hasher.finalize();
                     let tx_id = hex::encode(tx_hash_bytes);

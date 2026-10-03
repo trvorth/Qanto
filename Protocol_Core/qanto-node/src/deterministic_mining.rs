@@ -3,12 +3,12 @@ use std::sync::{
     Arc,
 };
 
-use rand::{Rng, SeedableRng};
-use rand_chacha::ChaCha8Rng;
+use rand::Rng;
+use qanto_core::qanto_crypto::QantoCsprng;
 
 /// Deterministic nonce generator for testing purposes
 pub struct DeterministicNonceGenerator {
-    rng: ChaCha8Rng,
+    rng: QantoCsprng,
     counter: Arc<AtomicU64>,
 }
 
@@ -16,7 +16,7 @@ impl DeterministicNonceGenerator {
     /// Create a new deterministic nonce generator with a fixed seed
     pub fn new(seed: u64) -> Self {
         Self {
-            rng: ChaCha8Rng::seed_from_u64(seed),
+            rng: QantoCsprng::new(&seed.to_le_bytes()),
             counter: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -26,13 +26,13 @@ impl DeterministicNonceGenerator {
         let counter = self.counter.fetch_add(1, Ordering::SeqCst);
         // Combine seed-based randomness with counter for deterministic but varied
         // nonces
-        self.rng.r#gen::<u64>().wrapping_add(counter)
+        { let mut buf = [0u8; 8]; self.rng.fill_bytes(&mut buf); u64::from_le_bytes(buf) }.wrapping_add(counter)
     }
 
     /// Get a thread-safe clone that shares the same counter
     pub fn clone_shared(&self) -> Self {
         Self {
-            rng: ChaCha8Rng::seed_from_u64(42), // Fixed seed for clones
+            rng: QantoCsprng::new(&42u64.to_le_bytes()), // Fixed seed for clones
             counter: Arc::clone(&self.counter),
         }
     }

@@ -1252,11 +1252,14 @@ impl Miner {
                                 // Signal other threads to stop
                                 found_signal.store(true, Ordering::Release);
 
-                                // Send result immediately - this cannot be cancelled now
-                                let _ = sender.send(MiningResult::Found {
+                                // Send result immediately - this cannot be cancelled now.
+                                // The worker is a std thread with no runtime, so the mpsc
+                                // send future must be polled here or it is silently dropped
+                                // and delivery relies only on the atomic reconstruction.
+                                let _ = futures::executor::block_on(sender.send(MiningResult::Found {
                                     nonce: current_nonce,
                                     hash,
-                                });
+                                }));
 
                                 debug!(
                                     "nonce_found; winning_nonce={} thread_id={}",
@@ -2027,11 +2030,14 @@ pub async fn mine_cpu_with_dag_inner(
                             // Signal other threads to stop
                             found_signal.store(true, Ordering::Release);
 
-                            // Send result immediately
-                            let _ = sender.send(MiningResult::Found {
+                            // Send result immediately. The worker is a std thread with no
+                            // runtime, so the mpsc send future must be polled here or it is
+                            // silently dropped and delivery relies only on the atomic
+                            // reconstruction.
+                            let _ = futures::executor::block_on(sender.send(MiningResult::Found {
                                 nonce,
                                 hash: *pow_hash.as_bytes(),
-                            });
+                            }));
 
                             debug!(
                                 "nonce_found_with_canonical_hashing; winning_nonce={} thread_id={}",

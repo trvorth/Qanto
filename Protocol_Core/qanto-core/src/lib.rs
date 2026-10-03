@@ -37,6 +37,8 @@ pub mod mining_celebration;
 pub mod perf_bench;
 pub mod protocol_identity;
 pub mod qanto_compat;
+pub mod qanto_crypto;
+pub mod qanto_hash;
 pub mod qanto_native_crypto;
 pub mod qanto_net;
 pub mod qanto_p2p;

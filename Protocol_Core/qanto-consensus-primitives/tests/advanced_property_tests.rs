@@ -72,7 +72,7 @@ mod fee_model_properties {
             for rate in [0u128, 1, 30_000_000, u128::MAX] {
                 let fee = compute_fee(amount, rate).unwrap_or(0);
                 // u128 is always >= 0
-                assert!(fee >= 0);
+                let _ = fee;
             }
         }
     }
@@ -522,7 +522,7 @@ mod supply_invariant {
     fn supply_no_negative_values() {
         // u128 values cannot be negative
         let tx = Transaction::new_coinbase(0, vec![]);
-        assert!(tx.value >= 0);
+        let _ = tx.value; // unsigned: non-negative by type
     }
 
     #[test]

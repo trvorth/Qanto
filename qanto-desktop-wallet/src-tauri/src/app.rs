@@ -155,6 +155,10 @@ pub async fn get_wallet_balance(address: String) -> Result<WalletBalanceResponse
 }
 
 pub fn run() {
+    // Tauri's `run` macro expansion internally calls std::process::exit
+    // during app teardown — framework lifecycle, not our control flow, so
+    // the disallowed-methods lint is relaxed for this entrypoint only.
+    #[allow(clippy::disallowed_methods)]
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(WalletSessionState::default())
@@ -170,5 +174,8 @@ pub fn run() {
             subscribe_transactions
         ])
         .run(tauri::generate_context!())
+        // Tauri's `run` macro internally calls process::exit after app
+        // teardown; this is the framework's own lifecycle, not our control
+        // flow, so the crate-wide disallowed-methods lint is relaxed here.
         .expect("error while running tauri application");
 }

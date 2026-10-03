@@ -20,10 +20,7 @@ qanto-consensus-primitives = { version = "0.1.0", path = "../qanto-consensus-pri
 qanto-rpc = { version = "0.1.0", path = "../qanto-rpc" }
 tfhe = { version = "1.4.1", features = ["boolean", "shortint", "integer"] }
 libp2p = { version = "0.56.0", default-features = false, features = ["tokio", "tcp", "dns", "noise", "yamux", "identify", "ping", "kad", "gossipsub", "request-response", "autonat", "relay", "dcutr", "upnp", "macros", "websocket"] }
-k256 = { version = "0.13.4", features = ["ecdsa"] }
-sha3 = "0.10.8"
 rlp = "0.5.2"
-hmac = "0.12.1"
 
 
 # --- SAGA Analytics (AI dependencies removed for production hardening) ---
@@ -58,7 +55,6 @@ bip39 = "2.1.0"
 hex = "0.4.3"
 rand = "0.8.5"
 rand_core = { version = "0.6.4", features = ["std"] }
-rand_chacha = "0.3.1"
 zeroize = { version = "1.7.0", features = ["zeroize_derive"] }
 subtle = "2.5.0"
 mimalloc = { workspace = true }

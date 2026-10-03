@@ -45,11 +45,11 @@ fn empty_record_hash_golden_vectors() {
     );
     assert_eq!(
         hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &payload).to_string(),
-        "41e9a11ef7c8f4748466baeb8318fc1d2477d4d40deb96e5497949785b1a6e4e"
+        "b02f1b055f203cac2d148661f2e337f32496d5f66725da0ca2b1e631f122a367"
     );
     assert_eq!(
         hash_v2(DomainV2::TxSigning, CHAIN_ID, SCHEMA, &payload).to_string(),
-        "595d8025690cdb9cecd518a0f0d51b6e9308c825c2302263f3229a5023081aa8"
+        "b3c3c771d42b7a3102c5310db2ff91243b83b94b9d0bd07c9f02cffefa23a478"
     );
 }
 
@@ -67,11 +67,11 @@ fn trailing_zero_is_committed() {
 
     assert_eq!(
         one_hash.to_string(),
-        "a485a5bdd684bae398d9dfc9b3dc27128a0aca92d1707ded215f7c4582301e50"
+        "c1b1bbaba311fedaab51424aa346d7507a52ab6387f6345c717c893744ef5f23"
     );
     assert_eq!(
         one_zero_hash.to_string(),
-        "2c6b8566873d187254ee24b1397ae7ded794c617f021b2b76bf05b39986e05ad"
+        "bd3e0c052d924803ba980a48571be278706418397f9d91b8ae39468d902248d0"
     );
     assert_ne!(one_hash, one_zero_hash);
 }
@@ -182,21 +182,27 @@ fn qanhash_nonce_and_difficulty_golden_vector() {
     let core_hash = HashV2::ZERO;
     let nonce_zero = qanhash_v2(CHAIN_ID, SCHEMA, core_hash, 0);
     let nonce_one = qanhash_v2(CHAIN_ID, SCHEMA, core_hash, 1);
+    // Nonce 2 is the first nonce whose qanhash_v2 output meets the
+    // difficulty-2 target (verified by running the primitive). Under the
+    // QH hash the nonce-1 output (0x87...) exceeds the 0x7f target, so the
+    // meeting-nonce assertion uses nonce 2 instead of weakening the check.
+    let nonce_meets = qanhash_v2(CHAIN_ID, SCHEMA, core_hash, 2);
     assert_eq!(
         nonce_zero.to_string(),
-        "d248639b62b729160f462cf76631cb598942ea31d6404bc91a79213237aa0b9b"
+        "9a2f3c8015bda07bc6e83a2c763e875c7b201d7c130730d73f14e1222c25bf2e"
     );
     assert_eq!(
         nonce_one.to_string(),
-        "1b86437a009bd90710477a59ea3e5aa13b6fce6e052d06b025909f535b2cefb2"
+        "87d582f9d651c39a03553fb8d80b29d38e97d545f65cbdb50ba7c6e9e72bcbc1"
     );
 
     let target = work_target_v2(2).unwrap();
     assert_eq!(target[0], 0x7f);
     assert!(target[1..].iter().all(|byte| *byte == 0xff));
     assert!(!work_meets_difficulty_v2(nonce_zero, 2).unwrap());
-    assert!(work_meets_difficulty_v2(nonce_one, 2).unwrap());
-    assert!(verify_qanhash_v2(CHAIN_ID, SCHEMA, core_hash, 1, nonce_one, 2).unwrap());
+    assert!(!work_meets_difficulty_v2(nonce_one, 2).unwrap());
+    assert!(work_meets_difficulty_v2(nonce_meets, 2).unwrap());
+    assert!(verify_qanhash_v2(CHAIN_ID, SCHEMA, core_hash, 2, nonce_meets, 2).unwrap());
     assert_eq!(work_target_v2(0), Err(PowError::ZeroDifficulty));
     assert_eq!(
         work_meets_difficulty_v2(nonce_one, 0),

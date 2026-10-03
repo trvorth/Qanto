@@ -239,8 +239,8 @@ impl std::fmt::Display for QantoHash {
 
 /// Compute Qanto hash
 pub fn qanto_hash(data: &[u8]) -> QantoHash {
-    use sha3::{Digest, Keccak256};
-    let mut hasher = Keccak256::new();
+    use crate::qanto_hash::{Digest, QantoHasher};
+    let mut hasher = QantoHasher::new();
     hasher.update(data);
     let result = hasher.finalize();
     let mut bytes = [0u8; 32];

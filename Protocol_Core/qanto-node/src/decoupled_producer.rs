@@ -1,5 +1,5 @@
 use std::{
-    sync::Arc,
+    sync::{atomic::AtomicU64, Arc},
     time::{Duration, Instant},
 };
 
@@ -56,6 +56,12 @@ pub struct DecoupledProducer {
     canonical_tip_rx: watch::Receiver<Vec<String>>,
     // External block notifications to refresh generation/mining on P2P block additions
     external_block_rx: Option<Arc<tokio::sync::Mutex<mpsc::Receiver<()>>>>,
+    /// Mine-after-sync gate: nonzero while sync blocks are parked (unapplied
+    /// sync backlog). The block creator skips candidate creation while this is
+    /// nonzero so a joining node extends the peer's chain instead of forking
+    /// its own at genesis. Shared with the block processor, which increments
+    /// on parked sync blocks and decrements when they are applied.
+    sync_backlog: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 /// A candidate block ready for mining
@@ -95,6 +101,7 @@ impl DecoupledProducer {
         p2p_broadcast_tx: Option<mpsc::Sender<P2PCommand>>,
         shutdown_token: CancellationToken,
         external_block_rx: Option<mpsc::Receiver<()>>,
+        sync_backlog: Option<Arc<AtomicU64>>,
     ) -> Self {
         let (generation_tx, generation_rx) = watch::channel(0u64);
         let generation_token = Arc::new(RwLock::new(CancellationToken::new()));
@@ -123,6 +130,10 @@ impl DecoupledProducer {
             canonical_tip_tx,
             canonical_tip_rx,
             external_block_rx,
+            // Mine-after-sync gate: nonzero while sync blocks are parked; the
+            // block creator skips candidate creation so a joining node
+            // extends the peer's chain instead of forking its own.
+            sync_backlog,
         }
     }
 
@@ -227,6 +238,8 @@ impl DecoupledProducer {
         let mut generation_rx = self.generation_rx.clone();
         let _tip_rx = self.canonical_tip_rx.clone();
         let generation_token_holder = Arc::clone(&self.generation_token);
+        // Mine-after-sync gate counter, cloned into the spawn closure.
+        let self_ref_backlog = self.sync_backlog.clone();
 
         tokio::spawn(async move {
             let mut creation_interval = interval(Duration::from_millis(interval_ms));
@@ -326,6 +339,22 @@ impl DecoupledProducer {
                         }
                     },
                     _ = creation_interval.tick() => {
+                        // Mine-after-sync gate: while sync blocks are parked
+                        // (unapplied backlog), skip candidate creation so a
+                        // joining node extends the peer's chain instead of
+                        // forking its own at genesis (observed in the 2-node
+                        // test: divergent chains can never merge under
+                        // containment mode).
+                        if let Some(backlog) = &self_ref_backlog {
+                            let n = backlog.load(std::sync::atomic::Ordering::Relaxed);
+                            if n > 0 {
+                                debug!(
+                                    "BLOCK CREATOR: sync backlog {} — mining paused until sync drains",
+                                    n
+                                );
+                                continue;
+                            }
+                        }
                         // Inspect mempool for logging/telemetry, but always create a block
                         let tx_count = {
                             let mempool_guard = mempool.read().await;
@@ -591,6 +620,7 @@ impl DecoupledProducer {
         let wallet = Arc::clone(&self.wallet);
         let mempool = Arc::clone(&self.mempool);
         let utxos = Arc::clone(&self.utxos);
+        let miner = Arc::clone(&self.miner);
         let shutdown_token = self.shutdown_token.clone();
         let generation_tx = self.generation_tx.clone();
         let generation_token_holder = Arc::clone(&self.generation_token);
@@ -622,152 +652,33 @@ impl DecoupledProducer {
             let mut retry_interval = interval(Duration::from_millis(retry_ms));
             retry_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-            // Small helper to attempt block add, returning if it was accepted
+            // Small helper to attempt block add — delegates to the promoted
+            // associated fn (shared with the stale-tip rebuild path).
             #[allow(clippy::too_many_arguments)]
             async fn attempt_add_block(
-                dag: &Arc<QantoDAG>,
-                mempool: &Arc<RwLock<Mempool>>,
-                utxos: &Arc<RwLock<HashMap<String, UTXO>>>,
+                dag: Arc<QantoDAG>,
+                mempool: Arc<RwLock<Mempool>>,
+                utxos: Arc<RwLock<HashMap<String, UTXO>>>,
                 block_to_add: QantoBlock,
-                p2p_broadcast_tx: &Option<mpsc::Sender<P2PCommand>>,
-                generation_tx: &watch::Sender<u64>,
-                generation_token_holder: &Arc<RwLock<CancellationToken>>,
-                last_cancel_instant_holder: &Arc<RwLock<Instant>>,
+                p2p_broadcast_tx: Option<mpsc::Sender<P2PCommand>>,
+                generation_tx: watch::Sender<u64>,
+                generation_token_holder: Arc<RwLock<CancellationToken>>,
+                last_cancel_instant_holder: Arc<RwLock<Instant>>,
                 _cancel_debounce_ms: u64,
-                canonical_tip_tx: &watch::Sender<Vec<String>>,
+                canonical_tip_tx: watch::Sender<Vec<String>>,
             ) -> Result<bool, QantoDAGError> {
-                info!(
-                    "BLOCK PROCESSOR: Attempting to add block {} with nonce {}",
-                    block_to_add.id, block_to_add.nonce
-                );
-                match dag
-                    .add_block(
-                        block_to_add.clone(),
-                        utxos,
-                        Some(mempool),
-                        block_to_add.reservation_miner_id.as_deref(),
-                    )
-                    .await
-                {
-                    Ok(true) => {
-                        // Block accepted — log a clean acceptance line, then preformatted block on
-                        // its own lines
-                        info!("✅ QANTOBLOCK ACCEPTED");
-                        let block_str = format!("{}", block_to_add);
-                        info!("\n{}", block_str);
-                        if let Some(tx) = p2p_broadcast_tx {
-                            if let Err(err) = tx
-                                .send(P2PCommand::BroadcastBlock(block_to_add.clone()))
-                                .await
-                            {
-                                warn!(
-                                    "BLOCK PROCESSOR: Failed to broadcast accepted block {}: {}",
-                                    block_to_add.id, err
-                                );
-                            }
-                        }
-
-                        // Remove transactions from mempool after successful block addition
-                        {
-                            let mempool_guard = mempool.read().await;
-                            mempool_guard
-                                .remove_transactions(&block_to_add.transactions)
-                                .await;
-                            info!(
-                                "BLOCK PROCESSOR: Removed {} transactions from mempool",
-                                block_to_add.transactions.len()
-                            );
-
-                            // Sweep mempool for any remaining transactions that reference
-                            // UTXOs consumed by this block. This prevents stale transactions
-                            // (e.g. re-gossiped from peers) from being re-mined.
-                            let mut spent_utxo_ids = HashSet::new();
-                            for tx in &block_to_add.transactions {
-                                for input in &tx.inputs {
-                                    spent_utxo_ids
-                                        .insert(format!("{}_{}", input.tx_id, input.output_index));
-                                }
-                            }
-                            let evicted = mempool_guard
-                                .evict_transactions_spending_utxos(&spent_utxo_ids)
-                                .await;
-                            if evicted > 0 {
-                                info!(
-                                    "BLOCK PROCESSOR: Evicted {} conflicting transactions \
-                                     (spent-UTXO sweep)",
-                                    evicted
-                                );
-                            }
-                        }
-
-                        // Release reserved transactions for this miner after success
-                        if let Some(miner_id) = block_to_add.reservation_miner_id.as_deref() {
-                            let mempool_guard = mempool.read().await;
-                            mempool_guard.release_reserved_transactions(miner_id);
-                            info!(
-                                "BLOCK PROCESSOR: Released reserved transactions for miner {} \
-                                 after success",
-                                miner_id
-                            );
-                        }
-
-                        // Pipeline re-evaluation: bump generation, debounce miner cancellation
-                        let current = *generation_tx.borrow();
-                        let _ = generation_tx.send(current.wrapping_add(1));
-                        let now = Instant::now();
-                        let mut last_cancel = last_cancel_instant_holder.write().await;
-                        // Force immediate cancellation for miners working on stale tips
-                        let mut gt = generation_token_holder.write().await;
-                        gt.cancel();
-                        *gt = CancellationToken::new();
-                        *last_cancel = now;
-                        debug!("BLOCK PROCESSOR: Forced miner cancellation after acceptance");
-
-                        // Broadcast updated canonical tips (fast tips for the block's chain)
-                        let new_tips = dag
-                            .get_fast_tips(block_to_add.chain_id)
-                            .await
-                            .unwrap_or_default();
-                        let _ = canonical_tip_tx.send(new_tips.clone());
-                        if !new_tips.is_empty() {
-                            let preview = new_tips
-                                .iter()
-                                .take(2)
-                                .map(|t| {
-                                    let short = &t[..std::cmp::min(12, t.len())];
-                                    short.to_string()
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            info!("📢 Canonical tips updated: [{}]", preview);
-                        } else {
-                            info!("📢 Canonical tips updated: [none]");
-                        }
-
-                        Ok(true)
-                    }
-                    Ok(false) => {
-                        warn!(
-                            "BLOCK PROCESSOR: Block {} already exists in DAG",
-                            block_to_add.id
-                        );
-                        // Even if it exists, release reservations to avoid starvation
-                        if let Some(miner_id) = block_to_add.reservation_miner_id.as_deref() {
-                            let mempool_guard = mempool.read().await;
-                            mempool_guard.release_reserved_transactions(miner_id);
-                            info!(
-                                "BLOCK PROCESSOR: Released reserved transactions for miner {} \
-                                 after rejection",
-                                miner_id
-                            );
-                        }
-                        Ok(false)
-                    }
-                    Err(e) => {
-                        // Propagate error upwards for caller to decide how to handle
-                        Err(e)
-                    }
-                }
+                DecoupledProducer::attempt_add_block(
+                    &dag,
+                    &mempool,
+                    &utxos,
+                    block_to_add,
+                    &p2p_broadcast_tx,
+                    &generation_tx,
+                    &generation_token_holder,
+                    &last_cancel_instant_holder,
+                    &canonical_tip_tx,
+                )
+                .await
             }
 
             loop {
@@ -822,16 +733,16 @@ impl DecoupledProducer {
                             if let Some(children) = pending_children.remove(&parent_id) {
                                 for child in children {
                                     match attempt_add_block(
-                                        &dag,
-                                        &mempool,
-                                        &utxos,
+                                        dag.clone(),
+                                        mempool.clone(),
+                                        utxos.clone(),
                                         child.block.clone(),
-                                        &p2p_broadcast_tx,
-                                        &generation_tx,
-                                        &generation_token_holder,
-                                        &last_cancel_instant_holder,
+                                        p2p_broadcast_tx.clone(),
+                                        generation_tx.clone(),
+                                        generation_token_holder.clone(),
+                                        last_cancel_instant_holder.clone(),
                                         cancel_debounce_ms,
-                                        &tip_tx,
+                                        tip_tx.clone(),
                                     )
                                     .await
                                     {
@@ -909,16 +820,16 @@ impl DecoupledProducer {
 
                                 // Validate and add block to DAG with parent-aware pending queue
                                 match attempt_add_block(
-                                    &dag,
-                                    &mempool,
-                                    &utxos,
+                                    dag.clone(),
+                                    mempool.clone(),
+                                    utxos.clone(),
                                     block_to_add.clone(),
-                                    &p2p_broadcast_tx,
-                                    &generation_tx,
-                                    &generation_token_holder,
-                                    &last_cancel_instant_holder,
+                                    p2p_broadcast_tx.clone(),
+                                    generation_tx.clone(),
+                                    generation_token_holder.clone(),
+                                    last_cancel_instant_holder.clone(),
                                     cancel_debounce_ms,
-                                    &tip_tx,
+                                    tip_tx.clone(),
                                 ).await {
                                     Ok(true) => {
                                         blocks_processed += 1;
@@ -952,18 +863,61 @@ impl DecoupledProducer {
                                                         block_to_add.id, details
                                                     );
                                                 } else {
-                                                    // Fallback: if we couldn't identify missing parents (race), re-attempt later on a generic key
-                                                    let entry = pending_children
-                                                        .entry("<unknown>".to_string())
-                                                        .or_default();
-                                                    entry.push(PendingChild {
-                                                        block: block_to_add.clone(),
-                                                        sequence_id: mined_block.sequence_id,
-                                                        queued_at: Instant::now(),
-                                                    });
-                                                    warn!(
-                                                        "BLOCK PROCESSOR: InvalidParent reported but all parents appear present; queued under <unknown> for retry."
-                                                    );
+                                                    // STALE-TIP RACE (liveness fix): all parents
+                                                    // EXIST but add_block rejected the block — the
+                                                    // containment check requires the parent to BE the
+                                                    // single current tip, and a sibling block mined by
+                                                    // another worker won that race while this block was
+                                                    // being mined. Queuing the doomed block under
+                                                    // <unknown> never succeeds (the retry loop re-adds
+                                                    // the SAME stale-parent block until the TTL burns),
+                                                    // leaving user transactions stuck in an infinite
+                                                    // re-mine loop. Instead: release the doomed block's
+                                                    // reservations and REBUILD a fresh candidate from the
+                                                    // mempool on the CURRENT tip, mine, seal, and re-add
+                                                    // it inline. The txs return to selection immediately
+                                                    // instead of after a TTL expiry.
+                                                    if let Some(miner_id) =
+                                                        block_to_add.reservation_miner_id.as_deref()
+                                                    {
+                                                        let mempool_guard = mempool.read().await;
+                                                        mempool_guard
+                                                            .release_reserved_transactions(miner_id);
+                                                    }
+                                                    match Self::rebuild_mine_and_add(
+                                                        &dag,
+                                                        &mempool,
+                                                        &utxos,
+                                                        &miner,
+                                                        &wallet,
+                                                        &p2p_broadcast_tx,
+                                                        &generation_tx,
+                                                        &generation_token_holder,
+                                                        &last_cancel_instant_holder,
+                                                        cancel_debounce_ms,
+                                                        &tip_tx,
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok(true) => {
+                                                            blocks_processed += 1;
+                                                            dag.run_periodic_maintenance(
+                                                                mempool_batch_size,
+                                                            )
+                                                            .await;
+                                                            info!(
+                                                                "BLOCK PROCESSOR: Stale-tip race resolved: rebuilt candidate on current tip and accepted it."
+                                                            );
+                                                        }
+                                                        _ => {
+                                                            // Rebuild could not complete (e.g. rate
+                                                            // limit, empty tips). The creator's next
+                                                            // interval tick retries naturally.
+                                                            debug!(
+                                                                "BLOCK PROCESSOR: Stale-tip rebuild deferred to the next creation tick."
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                                 // Do NOT release reservations yet; expect quick acceptance
                                             }
@@ -1098,6 +1052,233 @@ impl DecoupledProducer {
             candidate_block.transactions.len()
         );
         Ok(candidate_block)
+    }
+
+    /// Attempt to add a sealed block to the DAG; returns Ok(true) when the
+    /// block was accepted, Ok(false) when it already existed, and the
+    /// QantoDAGError otherwise. Shared by the block processor and the
+    /// stale-tip rebuild path.
+    #[allow(clippy::too_many_arguments)]
+    async fn attempt_add_block(
+        dag: &Arc<QantoDAG>,
+        mempool: &Arc<RwLock<Mempool>>,
+        utxos: &Arc<RwLock<HashMap<String, UTXO>>>,
+        block_to_add: QantoBlock,
+        p2p_broadcast_tx: &Option<mpsc::Sender<P2PCommand>>,
+        generation_tx: &watch::Sender<u64>,
+        generation_token_holder: &Arc<RwLock<CancellationToken>>,
+        last_cancel_instant_holder: &Arc<RwLock<Instant>>,
+        canonical_tip_tx: &watch::Sender<Vec<String>>,
+    ) -> Result<bool, QantoDAGError> {
+        info!(
+            "BLOCK PROCESSOR: Attempting to add block {} with nonce {}",
+            block_to_add.id, block_to_add.nonce
+        );
+        match dag
+            .add_block(
+                block_to_add.clone(),
+                utxos,
+                Some(mempool),
+                block_to_add.reservation_miner_id.as_deref(),
+            )
+            .await
+        {
+            Ok(true) => {
+                // Block accepted — log a clean acceptance line, then preformatted block on
+                // its own lines
+                info!("✅ QANTOBLOCK ACCEPTED");
+                let block_str = format!("{}", block_to_add);
+                info!("\n{}", block_str);
+                if let Some(tx) = p2p_broadcast_tx {
+                    // NON-BLOCKING broadcast: the p2p command channel can be
+                    // full while the p2p task is inside its reconnect backoff
+                    // (300s base, 0 mesh peers). A blocking .send().await here
+                    // stalls the ENTIRE block pipeline for the backoff
+                    // duration (observed live: ~6-minute add_block suspension,
+                    // user txs waiting in the mined queue). A dropped
+                    // broadcast is recoverable — blocks propagate via gossip
+                    // or re-request; with no mesh peers the broadcast is a
+                    // no-op anyway.
+                    match tx.try_send(P2PCommand::BroadcastBlock(block_to_add.clone())) {
+                        Ok(()) => {}
+                        Err(err) => {
+                            warn!(
+                                "BLOCK PROCESSOR: Broadcast queue full/closed for block {}: {} — \
+                                 continuing (broadcast is recoverable)",
+                                block_to_add.id, err
+                            );
+                        }
+                    }
+                }
+
+                // Remove transactions from mempool after successful block addition
+                {
+                    let mempool_guard = mempool.read().await;
+                    mempool_guard
+                        .remove_transactions(&block_to_add.transactions)
+                        .await;
+                    info!(
+                        "BLOCK PROCESSOR: Removed {} transactions from mempool",
+                        block_to_add.transactions.len()
+                    );
+
+                    // Sweep mempool for any remaining transactions that reference
+                    // UTXOs consumed by this block. This prevents stale transactions
+                    // (e.g. re-gossiped from peers) from being re-mined.
+                    let mut spent_utxo_ids = HashSet::new();
+                    for tx in &block_to_add.transactions {
+                        for input in &tx.inputs {
+                            spent_utxo_ids
+                                .insert(format!("{}_{}", input.tx_id, input.output_index));
+                        }
+                    }
+                    let evicted = mempool_guard
+                        .evict_transactions_spending_utxos(&spent_utxo_ids)
+                        .await;
+                    if evicted > 0 {
+                        info!(
+                            "BLOCK PROCESSOR: Evicted {} conflicting transactions \
+                             (spent-UTXO sweep)",
+                            evicted
+                        );
+                    }
+                }
+
+                // Release reserved transactions for this miner after success
+                if let Some(miner_id) = block_to_add.reservation_miner_id.as_deref() {
+                    let mempool_guard = mempool.read().await;
+                    mempool_guard.release_reserved_transactions(miner_id);
+                    info!(
+                        "BLOCK PROCESSOR: Released reserved transactions for miner {} \
+                         after success",
+                        miner_id
+                    );
+                }
+
+                // Pipeline re-evaluation: bump generation, debounce miner cancellation
+                let current = *generation_tx.borrow();
+                let _ = generation_tx.send(current.wrapping_add(1));
+                let now = Instant::now();
+                let mut last_cancel = last_cancel_instant_holder.write().await;
+                // Force immediate cancellation for miners working on stale tips
+                let mut gt = generation_token_holder.write().await;
+                gt.cancel();
+                *gt = CancellationToken::new();
+                *last_cancel = now;
+                debug!("BLOCK PROCESSOR: Forced miner cancellation after acceptance");
+
+                // Broadcast updated canonical tips (fast tips for the block's chain)
+                let new_tips = dag
+                    .get_fast_tips(block_to_add.chain_id)
+                    .await
+                    .unwrap_or_default();
+                let _ = canonical_tip_tx.send(new_tips.clone());
+                if !new_tips.is_empty() {
+                    let preview = new_tips
+                        .iter()
+                        .take(2)
+                        .map(|t| {
+                            let short = &t[..std::cmp::min(12, t.len())];
+                            short.to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    info!("📢 Canonical tips updated: [{}]", preview);
+                } else {
+                    info!("📢 Canonical tips updated: [none]");
+                }
+
+                Ok(true)
+            }
+            Ok(false) => {
+                warn!(
+                    "BLOCK PROCESSOR: Block {} already exists in DAG",
+                    block_to_add.id
+                );
+                // Even if it exists, release reservations to avoid starvation
+                if let Some(miner_id) = block_to_add.reservation_miner_id.as_deref() {
+                    let mempool_guard = mempool.read().await;
+                    mempool_guard.release_reserved_transactions(miner_id);
+                    info!(
+                        "BLOCK PROCESSOR: Released reserved transactions for miner {} \
+                         after rejection",
+                        miner_id
+                    );
+                }
+                Ok(false)
+            }
+            Err(e) => {
+                // Propagate error upwards for caller to decide how to handle
+                Err(e)
+            }
+        }
+    }
+
+    /// Rebuild a fresh candidate block from the mempool on the CURRENT tip,
+    /// mine it, seal it, and attempt to add it to the DAG. Used when a mined
+    /// block fails add_block solely because a sibling won the stale-tip race:
+    /// the txs return to selection immediately (their reservations were
+    /// released by the caller) instead of waiting for a TTL expiry.
+    #[allow(clippy::too_many_arguments)]
+    async fn rebuild_mine_and_add(
+        dag: &Arc<QantoDAG>,
+        mempool: &Arc<RwLock<Mempool>>,
+        utxos: &Arc<RwLock<HashMap<String, UTXO>>>,
+        miner: &Arc<Miner>,
+        wallet: &Arc<crate::wallet::Wallet>,
+        p2p_broadcast_tx: &Option<mpsc::Sender<P2PCommand>>,
+        generation_tx: &watch::Sender<u64>,
+        generation_token_holder: &Arc<RwLock<CancellationToken>>,
+        last_cancel_instant_holder: &Arc<RwLock<Instant>>,
+        _cancel_debounce_ms: u64,
+        canonical_tip_tx: &watch::Sender<Vec<String>>,
+    ) -> Result<bool, QantoDAGError> {
+        let (signing_key, public_key) = wallet
+            .get_keypair()
+            .map_err(|e| QantoDAGError::Generic(format!("Rebuild keypair error: {e}")))?;
+        let candidate_block = Self::create_candidate_block(
+            dag,
+            mempool,
+            utxos,
+            miner,
+            wallet.validator_id().as_str(),
+            signing_key.as_bytes(),
+            public_key.as_bytes(),
+            0,
+            None,
+            None,
+        )
+        .await?;
+        let gen_token = {
+            let gt = generation_token_holder.read().await;
+            gt.clone()
+        };
+        let mut candidate = MiningCandidate {
+            block: candidate_block,
+            created_at: Instant::now(),
+            sequence_id: 0,
+            gen_token,
+        };
+        let mined_block = Self::mine_block(miner, &mut candidate.block, &candidate.gen_token)
+            .await
+            .map_err(|e| QantoDAGError::Generic(format!("Rebuild mining error: {e}")))?;
+        let mut block_to_add = mined_block;
+        let (seal_key, _) = wallet
+            .get_keypair()
+            .map_err(|e| QantoDAGError::Generic(format!("Rebuild seal key error: {e}")))?;
+        block_to_add.seal(&seal_key)?;
+        Self::attempt_add_block(
+            dag,
+            mempool,
+            utxos,
+            block_to_add,
+            p2p_broadcast_tx,
+            generation_tx,
+            generation_token_holder,
+            last_cancel_instant_holder,
+            canonical_tip_tx,
+        )
+        .await
     }
 
     /// Mine a block using the miner

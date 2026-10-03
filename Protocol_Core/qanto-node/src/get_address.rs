@@ -42,6 +42,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let password = SecretString::new(pass);
     let wallet = Wallet::from_file(&wallet_path, &password)?;
     println!("Wallet address: {}", wallet.address());
+    println!("Validator ID: {}", wallet.validator_id());
+    if let Ok((_, pk)) = wallet.get_keypair() {
+        println!("ValidatorPublicKeyHex: {}", hex::encode(pk.0));
+    }
     Ok(())
 }
 

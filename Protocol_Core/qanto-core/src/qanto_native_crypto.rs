@@ -1353,33 +1353,47 @@ mod tests {
 
     #[test]
     fn p256_invalid_public_key_bytes_rejected() {
-        let mut bad = [0u8; P256_PUBLIC_KEY_LENGTH];
-        bad[0] = 0x01; // not a valid uncompressed P-256 point
+        // Qanto-native P-256 is a hash-based construction (NOT an elliptic-curve
+        // point mapping), so `from_bytes` enforces length only. There is no
+        // curve-membership / point-decodability check: any full-length 64-byte
+        // key is structurally valid. Wrong-length input must be rejected.
         assert!(
-            QantoP256PublicKey::from_bytes(&bad).is_err(),
-            "invalid P-256 point must be rejected"
+            QantoP256PublicKey::from_bytes(&[0u8; P256_PUBLIC_KEY_LENGTH - 1]).is_err(),
+            "short public key must be rejected"
+        );
+        assert!(
+            QantoP256PublicKey::from_bytes(&[0u8; P256_PUBLIC_KEY_LENGTH + 1]).is_err(),
+            "long public key must be rejected"
+        );
+        // A well-formed 64-byte key (e.g. 0x01 prefix) is accepted: the scheme
+        // has no uncompressed-P-256-point validation to reject it on.
+        let mut any = [0u8; P256_PUBLIC_KEY_LENGTH];
+        any[0] = 0x01;
+        assert!(
+            QantoP256PublicKey::from_bytes(&any).is_ok(),
+            "full-length public key bytes are structurally valid"
         );
     }
 
     #[test]
     fn p256_invalid_private_key_bytes_rejected() {
-        // a scalar outside the valid range for P-256 order
-        let mut bad = [0u8; P256_PRIVATE_KEY_LENGTH];
-        bad[0] = 0xff;
-        bad[31] = 0xff;
-        // this may or may not be rejected depending on how far out of range it is;
-        // use an obviously-invalid all-0xff scalar (wraps to 0 mod order, but that's
-        // still invalid for signing). Try a value that's definitely > order.
-        let mut huge = [0u8; P256_PRIVATE_KEY_LENGTH];
-        huge[0] = 0xff;
-        for i in 1..32 {
-            huge[i] = 0xff;
-        }
-        // k256 validates the scalar against the group order, so a huge scalar
-        // should be rejected by from_bytes.
+        // Hash-based P-256: any 32-byte secret is a valid key (the construction
+        // performs no group-order reduction — there is no curve order). So
+        // `from_bytes` enforces length only; wrong-length input must fail.
         assert!(
-            QantoP256PrivateKey::from_bytes(&huge).is_err(),
-            "scalar >= group order must be rejected"
+            QantoP256PrivateKey::from_bytes(&[0u8; P256_PRIVATE_KEY_LENGTH - 1]).is_err(),
+            "short private key must be rejected"
+        );
+        assert!(
+            QantoP256PrivateKey::from_bytes(&[0u8; P256_PRIVATE_KEY_LENGTH + 1]).is_err(),
+            "long private key must be rejected"
+        );
+        // An all-0xff secret is accepted: no scalar < group-order constraint
+        // exists in this hash-based scheme (unlike NIST P-256 ECDSA / k256).
+        let huge = [0xffu8; P256_PRIVATE_KEY_LENGTH];
+        assert!(
+            QantoP256PrivateKey::from_bytes(&huge).is_ok(),
+            "full-length private key bytes are structurally valid"
         );
     }
 

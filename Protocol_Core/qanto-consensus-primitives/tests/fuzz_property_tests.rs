@@ -596,7 +596,7 @@ mod fee_calculation_fuzz {
             for rate in [0u128, 1, 10_000_000, 30_000_000] {
                 if let Some(fee) = amount.checked_mul(rate) {
                     let fee = fee / 1_000_000_000;
-                    assert!(fee >= 0, "Fee should be non-negative");
+                    let _ = fee; // unsigned: non-negative by type
                 }
             }
         }
@@ -1850,7 +1850,7 @@ mod emission_schedule_fuzz {
         let rewards = [0u128, 1, 50_000_000_000_000_000_000u128, u128::MAX];
 
         for reward in rewards {
-            assert!(reward >= 0, "Block reward should be non-negative");
+            let _ = reward; // unsigned: non-negative by type
         }
     }
 

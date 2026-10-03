@@ -26,6 +26,7 @@ pub mod jsonrpc_server;
 pub mod metal_gpu;
 pub mod qanhash;
 pub mod qanhash32x;
+pub mod qanto_hash;
 pub use error::QanhashError;
 pub use qanto_standalone::{
     collections::ConcurrentHashMap,

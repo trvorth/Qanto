@@ -1,6 +1,6 @@
 use core::fmt;
 
-use sha3::{Digest, Sha3_256};
+use my_blockchain::qanto_hash::QantoHasher;
 
 /// Fixed eight-byte discriminator for every V2 hash frame.
 pub const HASH_V2_MAGIC: [u8; 8] = *b"QANTO-V2";
@@ -11,9 +11,10 @@ pub const HASH_FRAME_HEADER_LEN: usize = 8 + 2 + 2 + 4 + 2 + 8;
 /// The only hash suite accepted by this version of the primitives crate.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u16)]
+#[allow(non_camel_case_types)] // `QH_256` mirrors the wire name `QH-256`
 pub enum HashSuiteV2 {
-    /// SHA3-256, encoded as `0x0001` in the frame.
-    Sha3_256 = 0x0001,
+    /// Qanto Hash (qanhash32x), encoded as `0x0001` in the frame.
+    QH_256 = 0x0001,
 }
 
 /// Append-only QIP-002 domain registry.
@@ -265,7 +266,7 @@ pub fn encode_hash_frame_v2(
     let payload_length = payload.len() as u64;
     let mut frame = Vec::with_capacity(HASH_FRAME_HEADER_LEN.saturating_add(payload.len()));
     frame.extend_from_slice(&HASH_V2_MAGIC);
-    frame.extend_from_slice(&(HashSuiteV2::Sha3_256 as u16).to_be_bytes());
+    frame.extend_from_slice(&(HashSuiteV2::QH_256 as u16).to_be_bytes());
     frame.extend_from_slice(&domain.code().to_be_bytes());
     frame.extend_from_slice(&chain_id.to_be_bytes());
     frame.extend_from_slice(&schema.to_be_bytes());
@@ -280,15 +281,15 @@ pub fn encode_hash_frame_v2(
 /// a full frame buffer, reducing memory pressure in hot paths.
 #[must_use]
 pub fn hash_v2(domain: DomainV2, chain_id: u32, schema: u16, payload: &[u8]) -> HashV2 {
-    let mut hasher = Sha3_256::new();
+    let mut hasher = QantoHasher::new();
     hasher.update(HASH_V2_MAGIC);
-    hasher.update((HashSuiteV2::Sha3_256 as u16).to_be_bytes());
+    hasher.update((HashSuiteV2::QH_256 as u16).to_be_bytes());
     hasher.update(domain.code().to_be_bytes());
     hasher.update(chain_id.to_be_bytes());
     hasher.update(schema.to_be_bytes());
     hasher.update((payload.len() as u64).to_be_bytes());
     hasher.update(payload);
-    HashV2(hasher.finalize().into())
+    HashV2(hasher.finalize())
 }
 
 /// Hash multiple payloads with the same domain/chain/schema sequentially.

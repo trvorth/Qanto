@@ -75,6 +75,7 @@ pub fn constant_time_eq_64(a: &[u8; 64], b: &[u8; 64]) -> bool {
 ///
 /// assert!(verify_constant_time(&expected, &candidate).is_ok());
 /// ```
+#[allow(clippy::result_unit_err)] // unit error: only "mismatch" is meaningful
 pub fn verify_constant_time(expected: &[u8], candidate: &[u8]) -> Result<(), ()> {
     if constant_time_eq(expected, candidate) {
         Ok(())

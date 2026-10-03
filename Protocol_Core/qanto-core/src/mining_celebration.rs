@@ -402,7 +402,8 @@ impl MiningStats {
 
         // Insert commas from right to left without reversing
         for (i, ch) in num_str.chars().enumerate() {
-            if i > 0 && (len - i).is_multiple_of(3) {
+            // MSRV 1.85: `%` instead of `is_multiple_of` (stable since 1.87)
+            if i > 0 && (len - i) % 3 == 0 {
                 result.push(',');
             }
             result.push(ch);

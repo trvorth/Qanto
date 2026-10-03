@@ -17,8 +17,9 @@ use ahash::AHashMap as HashMap;
 use async_trait::async_trait;
 use qanto_rpc::server::generated as proto;
 use serde::Deserialize;
-use sha3::{Digest, Keccak256};
+use my_blockchain::qanto_hash::QantoHasher;
 use tokio::sync::{broadcast, mpsc, RwLock};
+use tracing::warn;
 
 use crate::{
     mempool::Mempool,
@@ -182,7 +183,7 @@ impl BridgeMintRequest {
 
         let bridge_system_address =
             crate::transaction::pad_ethereum_address("0x9F00000000000000000000000000000000000013");
-        let mut hasher = Keccak256::new();
+        let mut hasher = QantoHasher::new();
         hasher.update(source_chain.as_bytes());
         hasher.update(source_tx_hash.as_bytes());
         hasher.update(recipient.as_bytes());
@@ -411,11 +412,22 @@ pub(crate) async fn ingest_transaction_locally_and_broadcast(
             .await
             .map_err(|e| format!("Failed to add transaction to local mempool: {e}"))?;
     }
+    // Drop the UTXO read guard BEFORE the broadcast send: the old
+    // unbounded `send(...).await` held this guard while waiting on the p2p
+    // command channel (capacity 2). When the p2p select loop stalls (e.g.
+    // reconnect backoff), the channel fills and the guard is held
+    // indefinitely — stalling block processing and the submit RPC.
+    drop(utxos_guard);
 
-    p2p_sender
-        .send(P2PCommand::BroadcastTransaction(tx))
-        .await
-        .map_err(|e| format!("Failed to broadcast transaction: {e}"))?;
+    // Best-effort broadcast: the transaction is already durably ingested in
+    // the local mempool above, so if the p2p channel is momentarily full we
+    // do not fail the submit; the next broadcast batch or mesh flush relays
+    // it. try_send (never blocking) so the submit RPC can never wedge.
+    if let Err(e) = p2p_sender.try_send(P2PCommand::BroadcastTransaction(tx)) {
+        warn!(
+            "P2P tx broadcast deferred (channel full/closed, tx stays in local mempool): {e}"
+        );
+    }
 
     Ok(())
 }
@@ -458,8 +470,15 @@ impl qanto_rpc::RpcBackend for NodeRpcBackend {
 
         // Confirmed balance: prefer live cache, fallback to UTXO scan, then storage
         let confirmed = {
-            // Try live cache first
-            if let Some(v) = { self.balance_cache.read().await.get(&address).cloned() } {
+            // Try live cache first. CRITICAL: bind the cached value BEFORE the
+            // if-let — an `if let` scrutinee temporary (the read guard) lives
+            // until the END of the whole if/else statement, so acquiring the
+            // WRITE lock inside the else branch self-deadlocks (tokio RwLock is
+            // write-preferring: the write waits for our own read guard).
+            // Observed live: get_balance for a cache-cold address with UTXOs
+            // hung forever (wallet E2E recipient).
+            let cached = { self.balance_cache.read().await.get(&address).cloned() };
+            if let Some(v) = cached {
                 v
             } else {
                 // UTXO scan
@@ -557,20 +576,27 @@ impl qanto_rpc::RpcBackend for NodeRpcBackend {
             (count, size)
         };
 
-        // Connected peers via P2P oneshot
+        // Connected peers via P2P oneshot — BOUNDED wait: the p2p task stalls
+        // for minutes inside Kademlia bootstrap/reconnect backoff, during which
+        // the p2p command channel fills and an unbounded rx.await would hang
+        // get_network_stats forever (same defect family as the /stats and /peers
+        // handlers fixed in node.rs). Fall back to 0 peers when unanswered 2s.
         let connected_peers = {
             let (tx, rx) = tokio::sync::oneshot::channel();
-            self.p2p_sender
-                .send(P2PCommand::GetConnectedPeers {
-                    response_sender: tx,
-                })
+            match self.p2p_sender.try_send(P2PCommand::GetConnectedPeers {
+                response_sender: tx,
+            }) {
+                Ok(()) => match tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    rx,
+                )
                 .await
-                .map_err(|e| format!("Failed to request connected peers: {e}"))?;
-            let peers = rx
-                .await
-                .map_err(|e| format!("Failed to receive peer list: {e}"))?;
-
-            peers.len() as u64
+                {
+                    Ok(Ok(peers)) => peers.len() as u64,
+                    _ => 0,
+                },
+                Err(_) => 0,
+            }
         };
 
         // Block count from DAG

@@ -70,8 +70,13 @@ pub struct ShardedTransactionQueue {
     pub queues: Vec<Arc<SegQueue<EliteTransaction>>>,
     pub shard_count: usize,
     pub load_balancer: Arc<AtomicUsize>,
-    max_queue_size_per_shard: usize,
+    /// Bounded overflow channel — retained (never read) so the struct keeps
+    /// its original layout and the bound is enforced at construction time.
+    #[allow(dead_code)]
     overflow_tx: Sender<EliteTransaction>,
+    /// Per-shard capacity bound; enforced by callers at push time.
+    #[allow(dead_code)]
+    max_queue_size_per_shard: usize,
 }
 
 impl ShardedTransactionQueue {

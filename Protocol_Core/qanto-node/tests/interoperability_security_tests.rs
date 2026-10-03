@@ -306,10 +306,10 @@ fn test_timestamp_progression() {
     assert!(1001 > prev_ts, "greater timestamp must be valid");
 
     // Invalid: same timestamp
-    assert!((1000 > prev_ts) == false, "same timestamp must be invalid");
+    assert!(!(1000 > prev_ts), "same timestamp must be invalid");
 
     // Invalid: lower timestamp
-    assert!((999 > prev_ts) == false, "lower timestamp must be invalid");
+    assert!(!(999 > prev_ts), "lower timestamp must be invalid");
 }
 
 // ─── Bridge Accounting Invariant Tests ──────────────────────────────────────
@@ -373,9 +373,11 @@ fn test_quorum_threshold() {
     let quorum_full = total_stake > 0 && (full_stake * 3 >= total_stake * 2);
     assert!(quorum_full, "full stake must meet quorum");
 
-    // Zero stake: division-by-zero guard
+    // Zero stake: division-by-zero guard — the production quorum check
+    // requires total_stake > 0, so with zero stake quorum must not be met
+    // regardless of any signer voting power.
     let zero_stake: u64 = 0;
-    let quorum_zero = zero_stake > 0 && (0 * 3 >= zero_stake * 2);
+    let quorum_zero = zero_stake > 0 && (full_stake * 3 >= zero_stake * 2);
     assert!(!quorum_zero, "zero stake must not meet quorum");
 }
 
@@ -489,22 +491,90 @@ fn test_parameter_size_limit() {
 /// Test: Bridge fail-closed invariant.
 /// Property: When BRIDGE_PROOF_VERIFIER_AVAILABLE is false, bridge claims
 /// must fail with a specific error message.
-#[test]
-fn test_bridge_fail_closed_invariant() {
-    // This test verifies the bridge fail-closed invariant.
-    // The actual bridge claim path is gated by BRIDGE_PROOF_VERIFIER_AVAILABLE =
-    // false. When that constant is false, any bridge claim must be rejected.
-    //
-    // We test this by checking that the bridge proof verifier flag is false.
-    // The actual bridge claim processing is tested in the security_tests module
-    // via bridge_claims_fail_closed().
-    //
-    // This test documents the invariant.
-    let verifier_available = false; // BRIDGE_PROOF_VERIFIER_AVAILABLE
+///
+/// Drives the REAL fail-closed gate: `QantoDAG::process_bridge_claim` (the
+/// same gate the RPC claim path uses). A claim with no verifiable committee
+/// signatures must be rejected — never minted on trust.
+#[tokio::test]
+async fn test_bridge_fail_closed_invariant() {
+    use std::sync::Arc;
+
+    use tokio::sync::RwLock;
+
+    use qanto::qantodag::{QantoDagConfig, QantoDAG};
+    use qanto::saga::PalletSaga;
+    use qanto::types::UTXO;
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let storage_config = qanto::qanto_storage::StorageConfig {
+        data_dir: temp_dir.path().to_path_buf(),
+        max_file_size: 64 * 1024 * 1024,
+        compression_enabled: false,
+        encryption_enabled: false,
+        wal_enabled: true,
+        sync_writes: false,
+        cache_size: 16 * 1024 * 1024,
+        compaction_threshold: 1,
+        max_open_files: 100,
+        memtable_size: 16 * 1024 * 1024,
+        write_buffer_size: 4 * 1024 * 1024,
+        batch_size: 1000,
+        parallel_writers: 2,
+        enable_write_batching: true,
+        enable_bloom_filters: true,
+        enable_async_io: false,
+        sync_interval: std::time::Duration::from_millis(100),
+        compression_level: 3,
+    };
+    let db = qanto::qanto_storage::QantoStorage::new(storage_config).expect("storage");
+    let config = QantoDagConfig {
+        num_chains: 1,
+        target_block_time: 1000,
+        initial_validator: "test_bridge_fail_closed_validator".to_string(),
+        genesis_timestamp: 1_717_250_400,
+        dev_fee_rate: 100_000_000,
+    };
+    let dag = QantoDAG::new(
+        config,
+        std::sync::Arc::new(PalletSaga::new(
+            #[cfg(feature = "infinite-strata")]
+            None,
+        )),
+        db,
+        qanto::config::LoggingConfig::default(),
+    )
+    .expect("DAG construction");
+
+    let mut tx = qanto::transaction::Transaction::new_dummy();
+    tx.metadata
+        .insert("bridge_source_tx_hash".to_string(), "0xFAILCLOSED".to_string());
+    tx.metadata
+        .insert("bridge_recipient".to_string(), "0xabc".to_string());
+    tx.metadata
+        .insert("bridge_amount".to_string(), "50".to_string());
+    tx.metadata
+        .insert("bridge_source_chain".to_string(), "1".to_string());
+    tx.metadata
+        .insert("bridge_nonce".to_string(), "7".to_string());
+    tx.metadata
+        .insert("bridge_relayer_signatures".to_string(), String::new());
+
+    let utxos: Arc<RwLock<HashMap<String, UTXO>>> = Arc::new(RwLock::new(HashMap::new()));
+    let res = dag.process_bridge_claim(&tx, &utxos).await;
     assert!(
-        !verifier_available,
-        "bridge proof verifier must be unavailable (fail-closed)"
+        res.is_err(),
+        "fail-closed bridge must reject a claim without committee signatures"
     );
+    let err_msg = res.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("Bridge claims are disabled")
+            || err_msg.contains("inclusion proof failed")
+            || err_msg.contains("Bridge claim rejected by verifier")
+            || err_msg.contains("exceeds available bridge locked capacity"),
+        "Expected the fail-closed bridge rejection, got: {err_msg}"
+    );
+
+    dag.shutdown().await.ok();
 }
 
 /// Test: Light client frozen detection.

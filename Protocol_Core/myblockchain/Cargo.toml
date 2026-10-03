@@ -38,8 +38,9 @@ num_cpus = "1.16.0"
 bytemuck = "1.14.0"
 env_logger = "0.11.3"
 
-# Cryptography & Hashing - Using external for now, will be replaced with native implementations
+# Cryptography & Hashing - Qanto-native (qanhash32x / QH)
 ed25519-dalek = { version = "2.2.0", features = ["rand_core", "batch", "serde"] }
+subtle = "2.6.1"
 rand = { version = "0.8.5", features = ["small_rng"] }
 
 # Database
@@ -123,4 +124,5 @@ metrics = ["prometheus"]
 metal = "0.27.0"
 
 [lib]
+name = "my_blockchain"
 crate-type = ["rlib"]

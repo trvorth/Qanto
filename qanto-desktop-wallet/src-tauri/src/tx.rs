@@ -8,7 +8,11 @@ use std::{
 
 use bincode::Options;
 use my_blockchain::qanto_hash;
+use qanto_core::qanto_native_crypto::QantoPQPrivateKey;
+// Legacy PQ crypto trait imports retained for the pqcrypto-legacy feature;
+// the native path (QantoPQPrivateKey) does not need them.
 #[cfg(feature = "pqcrypto-legacy")]
+#[allow(unused_imports)]
 use pqcrypto_traits::sign::{DetachedSignature as _, SecretKey as _};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -22,7 +26,10 @@ use crate::keystore::{
 const DEFAULT_GAS_LIMIT: u64 = 50_000;
 const DEFAULT_GAS_PRICE: u128 = 1;
 const DEFAULT_PRIORITY_FEE: u128 = 0;
-const DEFAULT_FEE: u128 = 0;
+/// Must be >= the node's MIN_FEE_FLOOR (1 base unit): user transfers pay the
+/// fee floor (zero-fee user txs are rejected by mempool validation). Only
+/// node-internal transfers (faucet) are exempt.
+const DEFAULT_FEE: u128 = 1;
 const DEFAULT_API_ADDR: &str = "127.0.0.1:8081";
 
 fn validate_address(address: &str) -> Result<(), String> {
@@ -143,16 +150,33 @@ struct CanonicalOutput {
 #[derive(Clone, Deserialize)]
 struct WalletUtxo {
     address: String,
-    amount: u128,
+    /// API serializes u128 amounts as strings (u128-serialization-panic fix);
+    /// parse to u128 on receipt.
+    amount: String,
     tx_id: String,
     output_index: u32,
     #[allow(dead_code)]
     explorer_link: String,
 }
 
+impl WalletUtxo {
+    fn amount_u128(&self) -> Result<u128, String> {
+        self.amount
+            .parse::<u128>()
+            .map_err(|e| format!("UTXO amount parse error: {e}"))
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[allow(dead_code)]
 enum CanonicalTransactionKind {
+    /// Variant order MUST mirror the node's `TransactionKind` — bincode
+    /// serializes enums by variant index, and the transaction id is
+    /// QH(bincode(canonical payload)), so a divergent index breaks the
+    /// node's canonical-id verification ("transaction id does not match
+    /// canonical payload"). Coinbase is never built by the wallet but must
+    /// stay first to keep Transfer = index 1.
+    Coinbase,
     Transfer,
     Stake,
     Unstake,
@@ -301,8 +325,10 @@ fn fetch_utxos_for_address(address: &str, api_addr: &str) -> Result<Vec<WalletUt
         .collect();
 
     utxos.sort_by(|a, b| {
-        b.amount
-            .cmp(&a.amount)
+        let a_amount = a.amount_u128().unwrap_or(0);
+        let b_amount = b.amount_u128().unwrap_or(0);
+        b_amount
+            .cmp(&a_amount)
             .then_with(|| a.tx_id.cmp(&b.tx_id))
             .then_with(|| a.output_index.cmp(&b.output_index))
     });
@@ -326,7 +352,7 @@ fn build_transfer_io(
         if utxo.address != sender {
             continue;
         }
-        selected_total = selected_total.saturating_add(utxo.amount);
+        selected_total = selected_total.saturating_add(utxo.amount_u128()?);
         selected.push(CanonicalInput {
             tx_id: utxo.tx_id.clone(),
             output_index: utxo.output_index,
@@ -444,10 +470,15 @@ pub async fn send_transaction_impl(
     )?;
     let payload_bytes = canonical_serialize(&signing_payload)?;
 
-    let pq_sk =
-        pqcrypto_dilithium::dilithium3::SecretKey::from_bytes(&material.dilithium3_secret_key)
-            .map_err(|_| "invalid dilithium3 secret key".to_string())?;
-    let pq_sig = pqcrypto_dilithium::dilithium3::detached_sign(&payload_bytes, &pq_sk);
+    let pq_sk = QantoPQPrivateKey::from_bytes(&material.dilithium3_secret_key)
+        .map_err(|_| "invalid native PQ secret key".to_string())?;
+    // Qanto-native ML-DSA-65 signing (pure-Rust dilithium-rs, empty context) —
+    // MUST match the node's native verify path. The keystore already stores
+    // the native 4032-byte key; signing with the external pqcrypto dilithium3
+    // produced signatures the node rejected ("Invalid transaction signature").
+    let pq_sig = pq_sk
+        .sign(&payload_bytes)
+        .map_err(|e| format!("native PQ signing failed: {e}"))?;
 
     let mut metadata = HashMap::new();
     metadata.insert("transaction_kind".to_string(), "TRANSFER".to_string());
@@ -714,7 +745,10 @@ mod tests {
     use super::*;
     use crate::{
         app::get_wallet_balance,
-        keystore::{create_wallet_impl, keystore_path},
+        keystore::{
+            create_wallet_impl, export_mnemonic_impl, has_wallet_impl, keystore_path,
+            unlock_wallet_impl,
+        },
     };
 
     const LIVE_RPC_ADDR: &str = "127.0.0.1:50051";
@@ -846,9 +880,101 @@ mod tests {
         ))
     }
 
+    /// Full wallet command lifecycle against the real impls with an isolated
+    /// app-data dir and no live node: every security boundary (wrong
+    /// password, export, send, history) must fail closed.
+    ///
+    /// Env discipline: QANTO_APP_DATA_DIR is process-global and the keystore
+    /// tests serialize on their own APP_DATA_ENV_LOCK — a second lock would
+    /// still race, so this test grabs THAT lock via its pub(test) accessor.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wallet_lifecycle_commands_fail_closed_without_node() {
+        // Unique per-run data dir: never share with the keystore tests'
+        // qip001 dir (two tests writing one keystore.json race and corrupt).
+        let dir =
+            std::env::temp_dir().join(format!("qanto-wallet-lifecycle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("lifecycle data dir must be creatable");
+        let _env_lock = crate::keystore::test_app_data_env_lock().await;
+        std::env::set_var("QANTO_RPC_ADDR", "127.0.0.1:1"); // nothing listens here
+        std::env::set_var("QANTO_APP_DATA_DIR", &dir);
+
+        let app = mock_app();
+        let app_handle = app.handle();
+        remove_test_keystore(app_handle);
+
+        let session = WalletSessionState::default();
+
+        // 1. Fresh keystore: no wallet.
+        assert!(
+            !has_wallet_impl(app_handle)
+                .await
+                .expect("has_wallet query must work"),
+            "fresh keystore must report no wallet"
+        );
+
+        // 2. Create wallet: address is a 64-hex protocol identity.
+        let created = create_wallet_impl(app_handle, TEST_PASSWORD)
+            .await
+            .expect("wallet creation must work");
+        assert_eq!(created.len(), 64, "wallet address must be 64 hex chars");
+
+        // 3. Keystore now reports the wallet.
+        assert!(
+            has_wallet_impl(app_handle)
+                .await
+                .expect("has_wallet query must work"),
+            "keystore must report the created wallet"
+        );
+
+        // 4. Unlock with the correct password: returns the same address.
+        let unlocked = unlock_wallet_impl(app_handle, &session, TEST_PASSWORD)
+            .await
+            .expect("unlock with correct password must work");
+        assert_eq!(unlocked, created, "unlock must return the created address");
+
+        // 5. Unlock with a wrong password: fail-closed.
+        let wrong = unlock_wallet_impl(app_handle, &session, "Definitely#Wrong999").await;
+        assert!(wrong.is_err(), "wrong password must be rejected");
+
+        // 6. Export mnemonic with the correct password: 24 BIP-39 words.
+        let mnemonic = export_mnemonic_impl(app_handle, TEST_PASSWORD)
+            .await
+            .expect("mnemonic export with correct password must work");
+        assert_eq!(
+            mnemonic.split_whitespace().count(),
+            24,
+            "mnemonic must be 24 words"
+        );
+
+        // 7. Export mnemonic with a wrong password: fail-closed.
+        let wrong_export = export_mnemonic_impl(app_handle, "Definitely#Wrong999").await;
+        assert!(
+            wrong_export.is_err(),
+            "wrong-password export must be rejected"
+        );
+
+        // 8. Send with no node reachable: fail-closed error, no panic.
+        let send = send_transaction_impl(
+            app_handle,
+            &session,
+            deterministic_recipient_address(),
+            "1.0".to_string(),
+            TEST_PASSWORD.to_string(),
+        )
+        .await;
+        assert!(send.is_err(), "send without a node must fail closed");
+
+        // 9. History with no node reachable: fail-closed error, not silent [].
+        let history = get_transaction_history_impl(app_handle, created, None, None).await;
+        assert!(history.is_err(), "history without a node must fail closed");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires a running local QANTO testnet on 127.0.0.1:50051 and 127.0.0.1:8081"]
     async fn wallet_live_airdrop_send_history_e2e() {
+        // Env lock shared with keystore tests: same process-global var.
+        let _env_lock = crate::keystore::test_app_data_env_lock().await;
         std::env::set_var("QANTO_RPC_ADDR", LIVE_RPC_ADDR);
         std::env::set_var("QANTO_APP_DATA_DIR", live_test_data_dir());
 
@@ -934,8 +1060,8 @@ mod tests {
             .expect("sender post-send balance should parse");
         assert_eq!(
             sender_after_confirmed,
-            AIRDROP_BASE_UNITS - SEND_BASE_UNITS,
-            "sender confirmed balance should reflect outgoing transfer"
+            AIRDROP_BASE_UNITS - SEND_BASE_UNITS - DEFAULT_FEE,
+            "sender confirmed balance should reflect outgoing transfer + fee"
         );
 
         let recipient_after =

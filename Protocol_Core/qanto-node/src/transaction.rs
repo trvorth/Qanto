@@ -38,7 +38,6 @@ use std::{
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use bincode::Options;
-use k256::ecdsa::{RecoveryId, Signature as K256Signature, VerifyingKey};
 use my_blockchain::qanto_hash;
 // V2 imports
 use qanto_consensus_primitives::{
@@ -50,7 +49,6 @@ use qanto_consensus_primitives::{
 use qanto_core::qanto_native_crypto::{QantoKeyPair, QantoPQPublicKey};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use sha3::{Digest, Keccak256};
 use thiserror::Error;
 use tokio::sync::{RwLock, Semaphore};
 use zeroize::Zeroize;
@@ -70,7 +68,14 @@ const MAX_TRANSACTIONS_PER_MINUTE: u64 = 600_000_000;
 /// (C-H1).
 pub const MIN_TX_GAS: u128 = 21_000;
 /// The minimum fee required for any transaction to prevent dust spam (C-H1).
-pub const MIN_TX_FEE: u128 = 100;
+/// UNIFIED FEE FLOOR (PCP-005 coherence fix): this is the SAME floor enforced
+/// by the mempool (`MIN_FEE_FLOOR`) and the block-validation path — a single
+/// anti-spam floor. The previous value (100) contradicted the mempool's
+/// floor of 1: a user tx paying 1 passed mempool validation and then caused
+/// the ENTIRE block to be rejected (fail-fast on any invalid tx), so
+/// wallet transfers never confirmed. The wallet pays this floor (1 base
+/// unit); only coinbase and internal transfers are exempt.
+pub const MIN_TX_FEE: u128 = MIN_FEE_FLOOR;
 /// The maximum number of key-value pairs allowed in a transaction's metadata.
 const MAX_METADATA_PAIRS: usize = 16;
 /// The maximum length of a metadata key.
@@ -1115,7 +1120,14 @@ impl Transaction {
         }
 
         // --- CRITICAL: Enforce Min Fee and Gas to block dust attacks (C-H1) ---
-        if fee < MIN_TX_FEE {
+        // PCP-005: internal transfers (node wallet, metadata
+        // `internal_transfer = true`) are exempt from the fee floor — the
+        // same exemption the post-creation fee-floor check grants (and the
+        // faucet path relies on). User transactions still pay the floor.
+        let internal_transfer = metadata
+            .as_ref()
+            .is_some_and(|md| md.get("internal_transfer") == Some(&"true".to_string()));
+        if fee < MIN_TX_FEE && !internal_transfer {
             return Err(TransactionError::InvalidStructure(format!(
                 "Transaction fee {} is below minimum required fee {}",
                 fee, MIN_TX_FEE
@@ -1394,7 +1406,15 @@ impl Transaction {
         tx.verify_signature(&public_key, consensus_params, height)?;
 
         // --- CRITICAL: Enforce Min Fee and Gas in validation path (C-H1) ---
-        if !tx.is_coinbase() {
+        // PCP-005: internal transfers (node wallet, metadata
+        // `internal_transfer = true`) are exempt from the fee floor — the
+        // same exemption granted in validate_for_mempool and the
+        // pre-creation check. User transactions still pay the floor.
+        let internal_transfer = tx
+            .metadata
+            .get("internal_transfer")
+            == Some(&"true".to_string());
+        if !tx.is_coinbase() && !internal_transfer {
             if tx.fee < MIN_TX_FEE {
                 return Err(TransactionError::InvalidStructure(format!(
                     "Transaction fee {} is below minimum required fee {}",
@@ -1756,6 +1776,7 @@ pub fn pad_ethereum_address(eth_addr_hex: &str) -> String {
 #[cfg(test)]
 mod fee_floor_tests {
     use super::*;
+    use crate::post_quantum_crypto::generate_pq_keypair;
 
     /// Helper: minimal tx for fee floor testing.
     fn sample_tx(fee: u128, metadata: Option<HashMap<String, String>>) -> Transaction {
@@ -1842,6 +1863,113 @@ mod fee_floor_tests {
             "Coinbase must be rejected before fee floor check; got: {msg}"
         );
     }
+
+    #[test]
+    fn pre_creation_fee_floor_exempts_internal_transfer_rejects_user_tx() {
+        // REGRESSION (PCP-005 class fix): the PRE-CREATION fee check must
+        // grant the same internal_transfer exemption as the post-creation
+        // fee-floor check — otherwise the faucet path (fee=0, metadata
+        // internal_transfer=true) is rejected at creation even though
+        // validate_for_mempool would accept it. A zero-fee USER tx (no
+        // internal_transfer metadata) must still be rejected.
+        let mut internal = HashMap::new();
+        internal.insert("internal_transfer".to_string(), "true".to_string());
+        assert!(
+            Transaction::validate_structure_pre_creation(
+                "a".repeat(64),
+                "b".repeat(64),
+                1_000,
+                Vec::new(),
+                Some(internal),
+                0, // below MIN_TX_FEE
+                50_000,
+            )
+            .is_ok(),
+            "internal transfer must bypass the pre-creation fee floor"
+        );
+        let err = Transaction::validate_structure_pre_creation(
+            "a".repeat(64),
+            "b".repeat(64),
+            1_000,
+            Vec::new(),
+            None,
+            0, // below MIN_TX_FEE
+            50_000,
+        )
+        .unwrap_err();
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("below minimum required fee"),
+            "zero-fee user tx must be rejected pre-creation; got: {msg}"
+        );
+    }
+
+    #[test]
+    fn block_validation_fee_floor_exempts_internal_transfer_rejects_user_tx() {
+        // REGRESSION (PCP-005 class fix, third site): the BLOCK validation
+        // path (verify_single_transaction, used by add_block via
+        // verify_batch_parallel) must grant the same internal_transfer
+        // exemption — otherwise the faucet tx (fee=0, internal_transfer=true)
+        // is accepted at creation and then REJECTED inside blocks, so the
+        // funds never confirm. A zero-fee USER tx must still be rejected.
+        let consensus = ConsensusParametersV2::for_private_engineering();
+
+        let (public_key, signing_key) = generate_pq_keypair(Some([29u8; 32])).expect("keypair");
+        let sender = Transaction::pq_address_from_public_key_for_chain(public_key.as_bytes(), 1234)
+            .expect("canonical sender");
+
+        // Properly signed transfer with a REAL covering UTXO, fee=0.
+        let mut internal = Transaction::new_dummy_signed(&signing_key, &public_key)
+            .expect("signed tx");
+        internal.sender = sender.clone();
+        internal.receiver = "c".repeat(64);
+        internal.amount = 100;
+        internal.fee = 0; // below MIN_TX_FEE
+        internal.inputs = vec![Input {
+            tx_id: "d".repeat(64),
+            output_index: 0,
+        }];
+        internal.outputs = vec![Output {
+            address: "c".repeat(64),
+            amount: 100,
+            homomorphic_encrypted: HomomorphicEncrypted::default(),
+        }];
+        internal.metadata = HashMap::new();
+        internal
+            .metadata
+            .insert("internal_transfer".to_string(), "true".to_string());
+        internal
+            .rebuild_canonical_signature(&signing_key)
+            .expect("canonical signature");
+
+        let mut utxos = HashMap::new();
+        utxos.insert(
+            format!("{}_0", "d".repeat(64)),
+            UTXO {
+                address: sender.clone(),
+                amount: 100,
+                tx_id: "d".repeat(64),
+                output_index: 0,
+                explorer_link: String::new(),
+            },
+        );
+        Transaction::verify_single_transaction(&internal, &utxos, &consensus, 0)
+            .expect("internal transfer fee=0 must pass the block-path fee floor");
+
+        // Same tx WITHOUT the internal_transfer metadata: the fee floor must
+        // reject it in the block path.
+        let mut user = internal.clone();
+        user.metadata.remove("internal_transfer");
+        user.rebuild_canonical_signature(&signing_key)
+            .expect("canonical signature");
+        let err =
+            Transaction::verify_single_transaction(&user, &utxos, &consensus, 0).unwrap_err();
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("below minimum required fee"),
+            "zero-fee user tx must be rejected by the block-path fee floor; got: {msg}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1849,6 +1977,7 @@ mod tests {
     use std::sync::Arc;
 
     use ahash::AHashMap as HashMap;
+    use qanto_core::qanto_hash::QantoHasher;
     use tokio::sync::RwLock;
 
     use super::*;
@@ -2169,215 +2298,22 @@ impl Transaction {
     pub fn recover_evm_sender(
         raw_tx_bytes: &[u8],
     ) -> Result<(String, String, u128, Vec<u8>), String> {
-        if raw_tx_bytes.is_empty() {
-            return Err("Empty transaction bytes".to_string());
-        }
-
-        let expected_chain_id = GLOBAL_CHAIN_ID.load(Ordering::Relaxed);
-
-        let mut tx_to_hash: Vec<u8>;
-        let rec_id: u8;
-        let r_bytes: Vec<u8>;
-        let s_bytes: Vec<u8>;
-        let to_addr_bytes: Vec<u8>;
-        let transfer_value: u128;
-        let tx_data: Vec<u8>;
-
-        if raw_tx_bytes[0] == 2 {
-            // EIP-1559 (Type 2) transaction
-            let payload = &raw_tx_bytes[1..];
-            let rlp = rlp::Rlp::new(payload);
-            if !rlp.is_list() {
-                return Err("Invalid RLP payload for EIP-1559".to_string());
-            }
-            let count = rlp.item_count().unwrap_or(0);
-            if count < 12 {
-                return Err(format!(
-                    "Insufficient items in EIP-1559 RLP: got {}, expected at least 12",
-                    count
-                ));
-            }
-
-            let chain_id: u64 = rlp.val_at(0).map_err(|e| e.to_string())?;
-            if chain_id != expected_chain_id {
-                return Err(format!(
-                    "Chain ID mismatch: expected {}, got {}",
-                    expected_chain_id, chain_id
-                ));
-            }
-
-            let nonce: u64 = rlp.val_at(1).map_err(|e| e.to_string())?;
-            let max_priority_fee: Vec<u8> = rlp.val_at(2).map_err(|e| e.to_string())?;
-            let max_fee: Vec<u8> = rlp.val_at(3).map_err(|e| e.to_string())?;
-            let gas_limit: Vec<u8> = rlp.val_at(4).map_err(|e| e.to_string())?;
-            to_addr_bytes = rlp.val_at::<Vec<u8>>(5).map_err(|e| e.to_string())?;
-            transfer_value = rlp.val_at::<u128>(6).map_err(|e| e.to_string())?;
-            let data: Vec<u8> = rlp.val_at(7).map_err(|e| e.to_string())?;
-            tx_data = data.clone();
-            let access_list: rlp::Rlp = rlp.at(8).map_err(|e| e.to_string())?;
-            let y_parity: u8 = rlp.val_at(9).map_err(|e| e.to_string())?;
-            r_bytes = rlp.val_at(10).map_err(|e| e.to_string())?;
-            s_bytes = rlp.val_at(11).map_err(|e| e.to_string())?;
-
-            // Reconstruct signing payload
-            let mut stream = rlp::RlpStream::new_list(9);
-            stream.append(&chain_id);
-            stream.append(&nonce);
-            stream.append(&max_priority_fee);
-            stream.append(&max_fee);
-            stream.append(&gas_limit);
-            stream.append(&to_addr_bytes);
-            stream.append(&transfer_value);
-            stream.append(&data);
-            stream.append_raw(access_list.as_raw(), 1);
-
-            tx_to_hash = vec![2u8];
-            tx_to_hash.extend_from_slice(&stream.out());
-            rec_id = y_parity;
-        } else if raw_tx_bytes[0] >= 0xc0 {
-            // Legacy transaction
-            let rlp = rlp::Rlp::new(raw_tx_bytes);
-            if !rlp.is_list() {
-                return Err("Invalid RLP payload for Legacy transaction".to_string());
-            }
-            let count = rlp.item_count().unwrap_or(0);
-            if count < 9 {
-                return Err(format!(
-                    "Insufficient items in Legacy RLP: got {}, expected at least 9",
-                    count
-                ));
-            }
-
-            let nonce: u64 = rlp.val_at(0).map_err(|e| e.to_string())?;
-            let gas_price: Vec<u8> = rlp.val_at(1).map_err(|e| e.to_string())?;
-            let gas_limit: Vec<u8> = rlp.val_at(2).map_err(|e| e.to_string())?;
-            to_addr_bytes = rlp.val_at::<Vec<u8>>(3).map_err(|e| e.to_string())?;
-            transfer_value = rlp.val_at::<u128>(4).map_err(|e| e.to_string())?;
-            let data: Vec<u8> = rlp.val_at(5).map_err(|e| e.to_string())?;
-            tx_data = data.clone();
-            let v: u64 = rlp.val_at(6).map_err(|e| e.to_string())?;
-            r_bytes = rlp.val_at(7).map_err(|e| e.to_string())?;
-            s_bytes = rlp.val_at(8).map_err(|e| e.to_string())?;
-
-            if v >= 37 {
-                // EIP-155 replay protection
-                let chain_id = (v - 35) / 2;
-                if chain_id != expected_chain_id {
-                    return Err(format!(
-                        "Chain ID mismatch: expected {}, got {}",
-                        expected_chain_id, chain_id
-                    ));
-                }
-                rec_id = ((v - 35) % 2) as u8;
-
-                // Reconstruct signing payload: [nonce, gas_price, gas_limit, to, value, data,
-                // chain_id, 0, 0]
-                let mut stream = rlp::RlpStream::new_list(9);
-                stream.append(&nonce);
-                stream.append(&gas_price);
-                stream.append(&gas_limit);
-                stream.append(&to_addr_bytes);
-                stream.append(&transfer_value);
-                stream.append(&data);
-                stream.append(&chain_id);
-                stream.append(&0u8);
-                stream.append(&0u8);
-                tx_to_hash = stream.out().to_vec();
-            } else if v == 27 || v == 28 {
-                // No EIP-155 replay protection
-                rec_id = (v - 27) as u8;
-
-                // Reconstruct signing payload: [nonce, gas_price, gas_limit, to, value, data]
-                let mut stream = rlp::RlpStream::new_list(6);
-                stream.append(&nonce);
-                stream.append(&gas_price);
-                stream.append(&gas_limit);
-                stream.append(&to_addr_bytes);
-                stream.append(&transfer_value);
-                stream.append(&data);
-                tx_to_hash = stream.out().to_vec();
-            } else {
-                return Err(format!("Unsupported v value for Legacy transaction: {}", v));
-            }
-        } else {
-            return Err(format!(
-                "Unknown transaction type header: 0x{:02x}",
-                raw_tx_bytes[0]
-            ));
-        }
-
-        // Keccak256 hash of tx_to_hash
-        let mut hasher = Keccak256::new();
-        hasher.update(&tx_to_hash);
-        let msg_hash = hasher.finalize();
-
-        // Standardize r and s to 32 bytes
-        let mut r_32 = [0u8; 32];
-        let mut s_32 = [0u8; 32];
-        if r_bytes.len() <= 32 {
-            r_32[32 - r_bytes.len()..].copy_from_slice(&r_bytes);
-        } else {
-            return Err("Invalid r length".to_string());
-        }
-        if s_bytes.len() <= 32 {
-            s_32[32 - s_bytes.len()..].copy_from_slice(&s_bytes);
-        } else {
-            return Err("Invalid s length".to_string());
-        }
-
-        // Canonical Low-S check to prevent malleability (EIP-2)
-        let half_order = [
-            0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-            0xff, 0xff, 0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46,
-            0x68, 0x1b, 0x20, 0xa0,
-        ];
-        if s_32 > half_order {
-            return Err("Non-canonical signature (high-S value rejected)".to_string());
-        }
-
-        // Recover public key
-        let mut sig_bytes = [0u8; 64];
-        sig_bytes[..32].copy_from_slice(&r_32);
-        sig_bytes[32..].copy_from_slice(&s_32);
-
-        let signature = K256Signature::from_slice(&sig_bytes).map_err(|e| e.to_string())?;
-        let recovery_id = RecoveryId::try_from(rec_id).map_err(|e| e.to_string())?;
-
-        let recovered_key =
-            VerifyingKey::recover_from_prehash(msg_hash.as_ref(), &signature, recovery_id)
-                .map_err(|e| e.to_string())?;
-
-        // SEC1 compression verification
-        let binding = recovered_key.to_encoded_point(false);
-        let pub_bytes = binding.as_bytes();
-        if pub_bytes.len() != 65 || pub_bytes[0] != 4 {
-            return Err("Failed to obtain uncompressed public key".to_string());
-        }
-
-        // Keccak256 skip first byte
-        let mut pub_hasher = Keccak256::new();
-        pub_hasher.update(&pub_bytes[1..]);
-        let pub_hash = pub_hasher.finalize();
-
-        let eth_addr = &pub_hash[12..];
-        let eth_addr_hex = format!("0x{}", hex::encode(eth_addr));
-
-        let receiver_addr_hex = if to_addr_bytes.is_empty() {
-            "0x0000000000000000000000000000000000000000".to_string()
-        } else {
-            format!("0x{}", hex::encode(&to_addr_bytes))
-        };
-
-        let padded_sender = pad_ethereum_address(&eth_addr_hex);
-        let padded_receiver = pad_ethereum_address(&receiver_addr_hex);
-
-        Ok((padded_sender, padded_receiver, transfer_value, tx_data))
+        // ECDSA/EIP-155/1559 raw-transaction sender recovery is removed from
+        // Qanto. Qanto uses native ML-DSA-65/Ed25519 signatures and does not
+        // ingest SECP256k1 transactions. Fail closed for ALL inputs.
+        let _ = raw_tx_bytes;
+        Err(
+            "EVM transaction recovery removed: Qanto uses native ML-DSA-65/Ed25519 and does not \
+             support ECDSA (EIP-155/1559) ingestion"
+                .to_string(),
+        )
     }
 }
 
 #[cfg(test)]
 mod nonce_tests {
     use super::*;
+    use qanto_core::qanto_hash::QantoHasher;
 
     #[test]
     fn nonce_field_serialization_roundtrip() {
@@ -2393,7 +2329,7 @@ mod nonce_tests {
         // Just verify that nonce 0 produces a non-empty payload
         let id = "a".repeat(64);
         let recipient = "b".repeat(64);
-        let mut hasher = sha3::Sha3_256::new();
+        let mut hasher = QantoHasher::new();
         hasher.update(id.as_bytes());
         hasher.update(recipient.as_bytes());
         hasher.update(&42u128.to_be_bytes());

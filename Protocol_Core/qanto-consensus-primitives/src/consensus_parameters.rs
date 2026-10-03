@@ -70,14 +70,10 @@ pub struct ConsensusParametersV2 {
     // Additional parameters are added as new schema versions.
 }
 
-// Compile-time assertions for consensus parameters.
-// max_block_weight from for_private_engineering() is 1_000_000
-const _: () = assert!(1_000_000_u64 > 0, "max_block_weight must be non-zero");
-const _: () = assert!(1_000_000_u64 >= 1_000_000, "max_block_weight must be at least 1,000,000");
-// target_block_interval_ms from for_private_engineering() is 15_000
-const _: () = assert!(15_000_u64 > 0, "target_block_interval_ms must be non-zero");
-// difficulty_adjustment_bounds from for_private_engineering() is (7500, 12500)
-const _: () = assert!(7500_u64 < 12500_u64, "difficulty_adjustment_bounds min must be less than max");
+// Note: compile-time asserts here would need to reference struct fields, but
+// const expressions cannot call methods. Field-level invariants of
+// `for_private_engineering()` (bounds ordering, non-zero weights/intervals)
+// are asserted at runtime in `tests::parameter_invariants` below.
 
 impl ConsensusParametersV2 {
     /// Parameters for the private engineering testnet candidate (V1 profile
@@ -96,7 +92,7 @@ impl ConsensusParametersV2 {
             max_difficulty: u64::MAX,
             median_time_past_window: 11,
             future_timestamp_drift_ms: 2000,
-            pow_suite: crate::hash::HashSuiteV2::Sha3_256,
+            pow_suite: crate::hash::HashSuiteV2::QH_256,
             initial_validator_set_commitment: [0xffu8; 32],
         }
     }
@@ -117,7 +113,7 @@ impl ConsensusParametersV2 {
             max_difficulty: u64::MAX,
             median_time_past_window: 11,
             future_timestamp_drift_ms: 2000,
-            pow_suite: crate::hash::HashSuiteV2::Sha3_256,
+            pow_suite: crate::hash::HashSuiteV2::QH_256,
             initial_validator_set_commitment: [0xffu8; 32],
         }
     }
@@ -296,3 +292,34 @@ pub const CONSENSUS_PARAMETERS_SPECS: &[FieldSpec] = &[
         sequence: None,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runtime invariants for the private engineering profile. These check the
+    /// actual struct fields (something the removed compile-time asserts could
+    /// not express via const expressions calling a method).
+    #[test]
+    fn parameter_invariants_private_engineering() {
+        let p = ConsensusParametersV2::for_private_engineering();
+        assert!(p.max_block_weight > 0, "max_block_weight must be non-zero");
+        assert!(
+            p.target_block_interval_ms > 0,
+            "target_block_interval_ms must be non-zero"
+        );
+        let (min_ratio, max_ratio) = p.difficulty_adjustment_bounds;
+        assert!(
+            min_ratio < max_ratio,
+            "difficulty_adjustment_bounds min ({min_ratio}) must be less than max ({max_ratio})"
+        );
+        assert!(
+            p.min_difficulty <= p.max_difficulty,
+            "min_difficulty must not exceed max_difficulty"
+        );
+        assert!(
+            p.median_time_past_window > 0,
+            "median_time_past_window must be non-zero"
+        );
+    }
+}

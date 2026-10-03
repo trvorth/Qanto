@@ -12,7 +12,7 @@ use aes_gcm::{
 };
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
-use hkdf::Hkdf;
+use my_blockchain::qanto_hash::qanto_hkdf;
 use qanto_consensus_primitives::consensus_parameters::SchemaVersion;
 use qanto_core::{
     protocol_identity::{
@@ -25,7 +25,6 @@ use rand::{
     RngCore, SeedableRng,
 };
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use tauri::Manager;
 use tokio::sync::Mutex;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -268,9 +267,8 @@ fn encode_b64(bytes: &[u8]) -> String {
 }
 
 fn hkdf_expand_seed(seed: &[u8], info: &[u8]) -> Result<[u8; 32], String> {
-    let hkdf = Hkdf::<Sha256>::new(Some(KDF_CONTEXT_SALT), seed);
     let mut output = [0u8; 32];
-    hkdf.expand(info, &mut output)
+    qanto_hkdf(Some(KDF_CONTEXT_SALT), seed, info, &mut output)
         .map_err(|_| "hkdf expansion failed".to_string())?;
     Ok(output)
 }
@@ -708,6 +706,18 @@ pub async fn get_key_material(state: &WalletSessionState) -> Option<UnlockedKeyM
 }
 
 #[cfg(test)]
+static APP_DATA_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Test-only accessor: env-touching tests (the keystore tests here AND the
+/// wallet lifecycle test in tx.rs) must serialize on THIS SAME lock — two
+/// different locks would still race on the process-global QANTO_APP_DATA_DIR.
+/// Tokio Mutex: its guard IS Send, so it can be held across await points.
+#[cfg(test)]
+pub(crate) async fn test_app_data_env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    APP_DATA_ENV_LOCK.lock().await
+}
+
+#[cfg(test)]
 mod tests {
     use std::{ffi::OsString, path::PathBuf};
 
@@ -725,7 +735,6 @@ mod tests {
                                  abandon abandon abandon about";
     const TEST_PASSWORD: &str = "Qanto#IdentityV2";
     const LEGACY_ED25519_DERIVE_INFO: &[u8] = b"qanto-wallet-ed25519-v1";
-    static APP_DATA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct AppDataDirGuard {
         previous: Option<OsString>,
@@ -806,7 +815,7 @@ mod tests {
 
         assert_eq!(
             account_address_v2(WALLET_NETWORK_CHAIN_ID, &public_key).expect("account identity"),
-            "d45c7ef8ce3931b25ca2ea68342551b642ca4f5e1ad64d29c8e8629ecb7d30c8"
+            "928b305984b4618c8f9fb8bb89e233f2b6a36e7aedc70bfd489f8e5f7621c0f0"
         );
         assert_eq!(
             validator_id_v2(
@@ -815,7 +824,7 @@ mod tests {
                 qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial
             )
             .to_string(),
-            "f80cd1235d801660b8d9d38f5858903c940c4514882f9945df24475cbe075553"
+            "d93628cf852cf07c1d34c394e96404c0f9048aa818aec1fdf8695b2e67d79df1"
         );
     }
 
@@ -851,12 +860,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn encrypted_legacy_wallet_migrates_and_cached_unlock_still_fails_closed() {
-        let _data_dir = {
-            let _env_lock = APP_DATA_ENV_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            use_isolated_app_data_dir()
-        };
+        // Hold the env lock for the WHOLE body: QANTO_APP_DATA_DIR is
+        // process-global, and releasing it after use_isolated_app_data_dir()
+        // lets the tx.rs lifecycle test flip the var mid-flight, pointing
+        // read_keystore at a foreign keystore (decrypt then fails on a
+        // different salt). Releasing before test end is a race, not safety.
+        let _env_lock = APP_DATA_ENV_LOCK.lock().await;
+        let _data_dir = use_isolated_app_data_dir();
         let app = mock_app();
         let app_handle = app.handle();
 
