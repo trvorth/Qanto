@@ -1316,10 +1316,12 @@ impl P2PServer {
                 // MessageTooLarge (observed live in the 2-node test). Each
                 // chunk re-carries all UTXOs so any single received chunk is
                 // independently applicable.
-                Ok(Self::broadcast_state_in_chunks(self, blocks, utxos).await)
+                Self::broadcast_state_in_chunks(self, blocks, utxos).await;
+                Ok(())
             }
             P2PCommand::BroadcastState(blocks, utxos) => {
-                Ok(Self::broadcast_state_in_chunks(self, blocks, utxos).await)
+                Self::broadcast_state_in_chunks(self, blocks, utxos).await;
+                Ok(())
             }
             P2PCommand::BroadcastCarbonCredential(cred) => {
                 let mut log_msg = String::with_capacity(18 + cred.id.len());
@@ -1774,7 +1776,7 @@ impl P2PServer {
         // Height-sorted so the receiving node's pending-parents queue can
         // apply chunks in ancestor order as they arrive.
         let mut sorted: Vec<&QantoBlock> = blocks.values().collect();
-        sorted.sort_by_key(|b| (b.height, b.timestamp.clone()));
+        sorted.sort_by_key(|b| (b.height, b.timestamp));
 
         // Each chunk carries only the UTXOs CREATED by its own blocks: the
         // full UTXO set alone exceeds the gossip max once the chain is large

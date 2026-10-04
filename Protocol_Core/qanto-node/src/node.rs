@@ -1334,17 +1334,20 @@ impl Node {
                                                     .await
                                                 {
                                                     progressed = true;
-                                                    if let Some(backlog) = sync_backlog_cell.get()
-                                                    {
-                                                        backlog.fetch_update(
-                                                            std::sync::atomic::Ordering::Relaxed,
-                                                            std::sync::atomic::Ordering::Relaxed,
-                                                            |n| if n > 0 {
-                                                                Some(n - 1)
-                                                            } else {
-                                                                None
-                                                            },
-                                                        );
+                                                    if let Some(backlog) = sync_backlog_cell.get() {
+                                                        backlog
+                                                            .fetch_update(
+                                                                std::sync::atomic::Ordering::Relaxed,
+                                                                std::sync::atomic::Ordering::Relaxed,
+                                                                |n| {
+                                                                    if n > 0 {
+                                                                        Some(n - 1)
+                                                                    } else {
+                                                                        None
+                                                                    }
+                                                                },
+                                                            )
+                                                            .ok();
                                                     }
                                                 }
                                             }
