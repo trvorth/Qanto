@@ -8253,13 +8253,42 @@ mod determinism_tests {
         // the gate must still NOT reject on rotation grounds (genesis exempt).
         assert_ne!(some_validator, "validator-a", "test setup");
 
-        // The rejection (if any) must NOT be the rotation error. We assert
-        // directly on the gate logic: height 0 skips the rotation check.
-        let gate_applies = dag.validator_schedule.read().len() >= 2 && 0 > 0;
-        assert!(
-            !gate_applies,
-            "height 0 must be exempt from the leader-rotation gate"
-        );
+        // Exercise the ACTUAL gate through add_block: a height-0 block whose
+        // validator is not the rotation-designated leader must not fail with
+        // the rotation error. (It will fail other checks — the dummy block
+        // has no valid PoW/parents — but the error text must not be the
+        // rotation gate, which is exempt at height 0. This was a live
+        // deadlock in the first 3-node run: the rotation gate rejected every
+        // node's genesis and no node could ever leave height 0.)
+        let genesis_block = QantoBlock::new(QantoBlockCreationData {
+            validator_private_key: sk,
+            chain_id: 0,
+            parents: vec![],
+            transactions: vec![Transaction::new_dummy()],
+            difficulty: GENESIS_DIFFICULTY as u64,
+            validator: some_validator.clone(),
+            miner: some_validator,
+            timestamp: 1_717_250_400,
+            current_epoch: 0,
+            height: 0,
+            reward: 0,
+            nonce: 0,
+            effort: 0,
+            chain_work: U256::ZERO,
+            paillier_pk: HomomorphicEncrypted::generate_keypair().0,
+            state_parent: String::new(),
+        })
+        .expect("genesis block");
+
+        let utxos = Arc::new(RwLock::new(HashMap::new()));
+        match dag.add_block(genesis_block, &utxos, None, None).await {
+            Err(QantoDAGError::InvalidBlock(msg)) => assert!(
+                !msg.contains("not the designated leader"),
+                "height-0 block must never be rejected by the rotation gate, got: {msg}"
+            ),
+            Err(_) => {} // other validation failures are fine — not the rotation gate
+            Ok(_) => {}  // full acceptance also fine
+        }
     }
 
     #[test]
