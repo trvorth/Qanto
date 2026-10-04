@@ -1,7 +1,7 @@
 # Qanto Protocol — Final Scorecard
 
-**Document Version:** 1.6  
-**Last Updated:** 2026-10-03  
+**Document Version:** 1.7  
+**Last Updated:** 2026-10-04  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
 
@@ -11,7 +11,7 @@
 
 | Metric | Value |
 |---|---|
-| **Overall Readiness Score** | **88 / 100** |
+| **Overall Readiness Score** | **90 / 100** |
 | **Verdict** | **Private Testnet Ready** |
 | **Critical Open Findings** | 0 (F-001 through F-007 resolved) |
 | **High Open Findings** | ~33 (remaining from audit, non-critical) |
@@ -20,6 +20,7 @@
 | **Tests** | ✅ 1,467 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65) |
 | **External crypto** | ✅ k256/sha3/sha2/hmac/hkdf in relayer only (EVM bridge carve-out); zero in node/core/DAG |
 | **2-node consensus** | ✅ **LIVE-VERIFIED**: two nodes bootstrap to the byte-identical genesis, gossip mesh grafts (1 peer/topic), chunked state sync flows, and both nodes finalize **identical blocks at identical heights** (verified at h=935 and h=2709, byte-for-byte IDs) |
+| **3-node multi-validator consensus** | ✅ **LIVE-VERIFIED (2026-10-04)**: three nodes running three DISTINCT validator wallets (1 primary + 2 additional genesis validators) with deterministic leader rotation (`schedule[height % 3]`, height > 0) finalize **identical block IDs at identical heights, h=0..9,835, zero mismatches, multi-hour lockstep** |
 
 ---
 
@@ -43,7 +44,7 @@
 | 13 | Performance | **15** | — | No change. |
 | 14 | Scalability | **15** | — | No change. |
 | 15 | Fee Sustainability | **20** | +10 | Fee floor UNIFIED to `MIN_TX_FEE = MIN_FEE_FLOOR = 1` base unit across mempool, pre-creation, and block paths (previously contradictory floors: mempool=1, block=100 — a fee-paying tx passed mempool then killed its whole block). Internal transfers (faucet) exempt; users pay the floor. |
-| 16 | Validator Economics | **5** | — | No change. Single-validator genesis: each node must own the genesis validator (multi-validator genesis is a Phase-2 item). |
+| 16 | Validator Economics | **40** | +35 | **Multi-validator genesis LIVE (2026-10-04, QCP-020 follow-up)**: genesis documents carry `additionalValidators` (each derive-checked from its own ML-DSA-65 key for this chain + duplicate-checked, fail-closed). Every node produces a byte-identical genesis regardless of which validator wallet it runs (the genesis block's validator identity comes from the document's primary validator). The DAG registers the full validator set (primary ∪ additional ∪ own). **Deterministic leader rotation**: `validator_schedule` (sorted set), leader = `schedule[height % N]` for height > 0 (genesis exempt — signed by the primary); `add_block` rejects non-leader blocks, the block creator skips non-designated heights. **Live 3-node verification: A (primary) + B (distinct) + C (distinct), 3-validator rotation, h=0..9,835 identical block IDs on all three nodes, zero mismatches, multi-hour lockstep.** Fork re-gate: 10 consecutive tip-mismatch rejections re-gate mining so a node that mined solo re-syncs onto the peer chain. Remaining: staking/economics beyond the rotation schedule (delegation weighting, stake-based leader probability) is still Phase-3. |
 | 17 | Fair-Launch Integrity | **20** | +10 | V2 genesis: 80% supply via emission, 20% prefund (15% EcoDev + 5% Liquidity). No 100% prefund. |
 | 18 | Treasury Sustainability | **0** | — | No change. |
 
@@ -60,6 +61,20 @@
 | Consensus lockstep | ✅ identical blocks at identical heights (h=935, h=2709) |
 | State request/re-request | ✅ deferred 5 s at startup + re-fired on every new connection |
 | Pending-parents queue | ✅ parked sync blocks indexed and applied when parents arrive |
+
+## 2c. Multi-Validator Consensus Verification (2026-10-04, live 3-node run, distinct validators)
+
+| Item | Result |
+|---|---|
+| Validator set in genesis (`additionalValidators`) | ✅ 3 validators (1 primary + 2 additional), each derive-checked from its own ML-DSA-65 key + duplicate-checked |
+| Byte-identical genesis across wallets | ✅ A/B/C (three distinct wallets) all bootstrap to genesis `60bf3aad…` — the genesis identity comes from the document's primary validator, not the node's wallet |
+| Validator registration | ✅ each node registers primary ∪ additional ∪ own; blocks from every genesis validator pass the validator-set check |
+| Leader rotation | ✅ `schedule[height % 3]`, height > 0 (genesis exempt); producers skip non-designated heights; `add_block` rejects non-leader blocks |
+| Same-tip race elimination | ✅ the h=114 3-way fork of the pre-rotation run did not recur — h=0..9,835 identical on all 3 nodes |
+| Consensus lockstep (3 distinct validators) | ✅ identical block IDs at identical heights, 9,835 blocks, zero mismatched heights, multi-hour run |
+| Fork re-gate (solo-miner recovery) | ✅ 10 consecutive tip-mismatch rejections re-gate mining; the node re-syncs onto the peer chain |
+| Pending-parents cascading drain | ✅ the genesis (loaded from persistence, never via `add_block`) now seeds the drain — first sync chunk applies (was: 1,507 parked, 0 applied) |
+| Tests | ✅ 1,467 workspace / 0 failed; clippy 0 errors |
 
 ---
 

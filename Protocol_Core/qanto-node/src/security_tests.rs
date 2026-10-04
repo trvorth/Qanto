@@ -137,6 +137,7 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         blocks: StdArc::new(DashMap::new()),
         tips: StdArc::new(DashMap::new()),
         validators: StdArc::new(DashMap::new()),
+        validator_schedule: StdArc::new(parking_lot::RwLock::new(Vec::new())),
         delegations: StdArc::new(DashMap::new()),
         target_block_time: 1000,
         emission: StdArc::new(tokio::sync::RwLock::new(
@@ -716,6 +717,8 @@ async fn test_security_tampered_genesis_load() {
             initial_validator: "0x0000000000000000000000000000000000000001".to_string(),
             genesis_timestamp,
             dev_fee_rate: 100_000_000,
+        additional_validators: Vec::new(),
+        genesis_validator_id: None,
         };
         let logging_config = crate::config::LoggingConfig::default();
 
@@ -758,6 +761,8 @@ async fn test_security_tampered_genesis_load() {
             initial_validator: "0x0000000000000000000000000000000000000001".to_string(),
             genesis_timestamp: 1_717_250_400,
             dev_fee_rate: 100_000_000,
+        additional_validators: Vec::new(),
+        genesis_validator_id: None,
         };
         let logging_config = crate::config::LoggingConfig::default();
 

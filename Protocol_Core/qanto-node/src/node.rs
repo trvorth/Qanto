@@ -344,14 +344,35 @@ impl Node {
 
         info!("Validating wallet address against genesis validator");
         // Validate that the wallet address matches the genesis validator specified in
-        // the config.
+        // the config — OR one of the genesis document's additional validators
+        // (multi-validator genesis). Each node in a multi-validator network owns a
+        // DISTINCT wallet; every such wallet must be a genesis validator. The
+        // genesis document is loaded here (before the DAG is built) so the
+        // validator set is available for this check.
+        let genesis_state = load_validated_genesis(&config).map_err(|err| {
+            error!("Failed to load validated genesis state: {}", err);
+            NodeError::GenesisLoader(err)
+        })?;
         let initial_validator = wallet.validator_id().trim().to_lowercase();
-        if initial_validator != config.genesis_validator.trim().to_lowercase() {
+        let genesis_validator_primary = config.genesis_validator.trim().to_lowercase();
+        let additional_genesis_validators: Vec<String> = genesis_state
+            .document
+            .additional_validators
+            .iter()
+            .map(|entry| entry.validator_id.trim().to_lowercase())
+            .collect();
+        if initial_validator != genesis_validator_primary
+            && !additional_genesis_validators.contains(&initial_validator)
+        {
             return Err(NodeError::Config(ConfigError::Validation(
-                "Wallet address does not match genesis validator".to_string(),
+                "Wallet address does not match any genesis validator".to_string(),
             )));
         }
-        info!("Wallet address validated successfully");
+        info!(
+            "Wallet address validated successfully (validator {} of {} genesis validators)",
+            initial_validator,
+            additional_genesis_validators.len() + 1
+        );
 
         info!("Getting node keypair from wallet");
 
@@ -421,10 +442,8 @@ impl Node {
             info!("No genesis marker found; initializing first-run chain state.");
         }
 
-        let genesis_state = load_validated_genesis(&config).map_err(|err| {
-            error!("Failed to load validated genesis state: {}", err);
-            NodeError::GenesisLoader(err)
-        })?;
+        // genesis_state was loaded above (before the wallet validation) so the
+        // genesis validator set is available for the multi-validator check.
 
         if genesis_exists {
             verify_persisted_genesis_commitment(&db, &genesis_state).map_err(|err| {
@@ -464,6 +483,16 @@ impl Node {
             dev_fee_rate: config.dev_fee_rate.unwrap_or(100_000_000) as u128, /* Default 10%
                                                                                * (0.10 scaled by
                                                                                * 1e9) */
+            additional_validators: genesis_state
+                .document
+                .additional_validators
+                .iter()
+                .map(|entry| entry.validator_id.clone())
+                .collect(),
+            // The genesis block's validator identity comes from the genesis
+            // document's primary validator — byte-identical genesis on every
+            // node regardless of which validator wallet the node runs.
+            genesis_validator_id: Some(genesis_state.document.genesis_validator.clone()),
         };
         info!("QantoDagConfig configured successfully");
 
@@ -779,6 +808,14 @@ impl Node {
             std::sync::Arc<std::sync::atomic::AtomicU64>,
         >::new());
         let sync_backlog_cell_for_miner = sync_backlog_cell.clone();
+        // Fork-strike counter (same OnceLock pattern): the block processor
+        // counts consecutive "not current tip" rejections of inbound P2P
+        // blocks — fork evidence — and re-gates the block creator at the
+        // threshold so a node that mined solo before peers existed re-syncs
+        // onto the peer chain instead of extending its own fork forever.
+        let fork_strikes_cell = std::sync::Arc::new(
+            std::sync::OnceLock::<std::sync::Arc<std::sync::atomic::AtomicU64>>::new(),
+        );
         let command_processor_task = {
             let dag_clone = self.dag.clone();
             let mempool_clone = self.mempool.clone();
@@ -972,6 +1009,50 @@ impl Node {
                                             Self::collect_missing_parent_ids(&block, &dag_clone)
                                                 .await;
                                         if missing_parents.is_empty() {
+                                            // Parent already known but NOT the current
+                                            // tip ("State parent X is not current tip Y")
+                                            // — fork evidence: the peer is mining a
+                                            // different branch. Count strikes; at the
+                                            // threshold, re-gate the block creator so
+                                            // mining pauses while the sync rounds pull
+                                            // the peer's chain (a node that mined solo
+                                            // before peers existed otherwise keeps
+                                            // extending its own fork forever —
+                                            // observed live in the 3-node run).
+                                            if details.contains("not current tip") {
+                                                let strikes = fork_strikes_cell
+                                                    .get_or_init(|| {
+                                                        Arc::new(std::sync::atomic::AtomicU64::new(0))
+                                                    });
+                                                let n = strikes.fetch_add(
+                                                    1,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                ) + 1;
+                                                const FORK_REGATE_STRIKES: u64 = 10;
+                                                if n >= FORK_REGATE_STRIKES {
+                                                    if let Some(backlog) = sync_backlog_cell.get() {
+                                                        backlog.fetch_add(
+                                                            1,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                        );
+                                                    }
+                                                    strikes.store(
+                                                        0,
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                    );
+                                                    error!(
+                                                        "Fork detected: {} consecutive \
+                                                         tip-mismatch rejections — mining \
+                                                         re-gated, waiting for peer-chain sync",
+                                                        n
+                                                    );
+                                                } else {
+                                                    warn!(
+                                                        "Fork strike {n}: {}",
+                                                        details
+                                                    );
+                                                }
+                                            }
                                             error!(
                                                 "❌ Block {} failed validation or processing: {}",
                                                 block.id, details
@@ -1119,7 +1200,7 @@ impl Node {
                                                     .await;
                                                 if !ready_children.is_empty() {
                                                     ready_children
-                                                        .sort_by(|l, r| l.height.cmp(&r.height));
+                                                        .sort_by_key(|l| l.height);
                                                     for child in ready_children {
                                                         match dag_clone
                                                             .add_block(
@@ -1195,6 +1276,90 @@ impl Node {
                                     }
                                     // Run maintenance to update DAG state after sync.
                                     dag_clone.run_periodic_maintenance(mempool_batch_size).await;
+                                    // Drain pending-parents children whose parents are
+                                    // ALREADY in the DAG: the genesis block is loaded
+                                    // from persistence (never via add_block), so its
+                                    // commit hook never fires and the first sync
+                                    // chunk's blocks (whose parent IS the genesis)
+                                    // would wait forever (observed live: node C
+                                    // parked 1,507 blocks, 0 applied). Kick the chain
+                                    // off from every existing tip.
+                                    let mut seed_parents: Vec<String> =
+                                        pending_children_by_parent
+                                            .keys()
+                                            .filter(|parent_id| {
+                                                dag_clone.blocks.contains_key(*parent_id)
+                                            })
+                                            .cloned()
+                                            .collect();
+                                    seed_parents.sort();
+                                    // Cascade: each drained child commits and frees
+                                    // ITS children; keep draining until a full pass
+                                    // makes no progress (bounded by the queue size).
+                                    loop {
+                                        let mut progressed = false;
+                                        let mut round_parents: Vec<String> =
+                                            pending_children_by_parent
+                                                .keys()
+                                                .filter(|parent_id| {
+                                                    dag_clone.blocks.contains_key(*parent_id)
+                                                })
+                                                .cloned()
+                                                .collect();
+                                        round_parents.sort();
+                                        for parent_id in round_parents {
+                                            let ready_children =
+                                                Self::collect_ready_pending_p2p_blocks(
+                                                    &parent_id,
+                                                    &dag_clone,
+                                                    &mut pending_p2p_blocks,
+                                                    &mut pending_children_by_parent,
+                                                )
+                                                .await;
+                                            if ready_children.is_empty() {
+                                                continue;
+                                            }
+                                            let mut ready_children = ready_children;
+                                            ready_children.sort_by(|left, right| {
+                                                left.height.cmp(&right.height)
+                                            });
+                                            for child in ready_children {
+                                                if let Ok(true) = dag_clone
+                                                    .add_block(
+                                                        child,
+                                                        &utxos_clone,
+                                                        None,
+                                                        None,
+                                                    )
+                                                    .await
+                                                {
+                                                    progressed = true;
+                                                    if let Some(backlog) = sync_backlog_cell.get()
+                                                    {
+                                                        backlog.fetch_update(
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            |n| if n > 0 {
+                                                                Some(n - 1)
+                                                            } else {
+                                                                None
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !progressed || pending_p2p_blocks.is_empty() {
+                                            break;
+                                        }
+                                    }
+                                    if !pending_p2p_blocks.is_empty() {
+                                        info!(
+                                            "Pending-parents drain left {} blocks parked \
+                                             (parents not yet available)",
+                                            pending_p2p_blocks.len()
+                                        );
+                                    }
                                 }
                                 Err(e) => {
                                     warn!(
@@ -2106,7 +2271,7 @@ impl Node {
                 parked.push(block);
             }
         }
-        applicable.sort_by_key(|b| (b.height, b.timestamp.clone()));
+        applicable.sort_by_key(|b| (b.height, b.timestamp));
         (applicable, parked)
     }
 

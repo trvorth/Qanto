@@ -1285,6 +1285,18 @@ pub struct QantoDagConfig {
     pub num_chains: u32,
     /// Developer fee rate as fixed-point (scale 1e9, e.g., 0.10 = 100_000_000)
     pub dev_fee_rate: u128,
+    /// Additional genesis validators registered alongside the initial one
+    /// (multi-validator genesis). Each ID must already be genesis-validated
+    /// (derive-checked by the genesis loader). Empty = single-validator.
+    pub additional_validators: Vec<String>,
+    /// The genesis document's PRIMARY validator ID. When set, the genesis
+    /// block's validator/miner fields use THIS value instead of the node's
+    /// own wallet-derived validator — every node then produces the byte-
+    /// identical genesis regardless of which validator identity it runs
+    /// (multi-validator genesis requirement: one shared, deterministic
+    /// genesis). None = fall back to initial_validator (single-validator
+    /// nodes where the wallet IS the genesis validator).
+    pub genesis_validator_id: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -1316,6 +1328,14 @@ pub struct QantoDAG {
     pub blocks: Arc<DashMap<String, QantoBlock>>,
     pub tips: Arc<DashMap<u32, HashSet<String>>>,
     pub validators: Arc<DashMap<String, u128>>,
+    /// Ordered genesis validator set (sorted, deterministic) — the leader
+    /// rotation schedule for multi-validator consensus. Empty = single
+    /// validator (no rotation; every node mines). With N >= 2 validators,
+    /// the DESIGNATED LEADER for height H is the schedule at `H % N`:
+    /// exactly one valid producer per height, eliminating same-tip races
+    /// that permanently fork containment-mode chains (observed live in the
+    /// 3-node run: h=113 common ancestor, then 3 divergent branches).
+    pub validator_schedule: Arc<ParkingRwLock<Vec<String>>>,
     pub delegations: Arc<DashMap<(String, String), u128>>,
     pub target_block_time: u64,
     pub emission: Arc<RwLock<Emission>>,
@@ -1492,6 +1512,7 @@ impl QantoDAG {
             blocks: Arc::new(DashMap::new()),
             tips: Arc::new(DashMap::new()),
             validators: Arc::new(DashMap::new()),
+            validator_schedule: Arc::new(ParkingRwLock::new(Vec::new())),
             delegations: Arc::new(DashMap::new()),
             target_block_time: config.target_block_time,
             emission: Arc::new(RwLock::new(persisted_emission)),
@@ -1604,11 +1625,26 @@ impl QantoDAG {
                                     loaded_block.chain_id, chain_id_val
                                 )));
                             }
-                            if loaded_block.validator != config.initial_validator {
+                            // Multi-validator genesis: the genesis block may be
+                            // signed by the primary OR any additional genesis
+                            // validator (the whole set is genesis-validated).
+                            // NOTE: initial_validator is the node's own
+                            // wallet-derived ID — the genesis document's PRIMARY
+                            // validator may be a DIFFERENT wallet (the one this
+                            // node doesn't run), so the set must also include
+                            // genesis_validator_id.
+                            let valid_genesis_validators: std::collections::HashSet<String> = config
+                                .additional_validators
+                                .iter()
+                                .cloned()
+                                .chain(config.genesis_validator_id.clone())
+                                .chain(std::iter::once(config.initial_validator.clone()))
+                                .collect();
+                            if !valid_genesis_validators.contains(&loaded_block.validator) {
                                 return Err(QantoDAGError::Governance(format!(
                                     "Genesis fingerprint verification failed: loaded validator \
-                                     {}, expected {}",
-                                    loaded_block.validator, config.initial_validator
+                                     {}, expected one of the genesis validators",
+                                    loaded_block.validator
                                 )));
                             }
 
@@ -1778,8 +1814,21 @@ impl QantoDAG {
                         parents: vec![],
                         transactions: vec![],
                         difficulty: GENESIS_DIFFICULTY as u64,
-                        validator: config.initial_validator.clone(),
-                        miner: config.initial_validator.clone(),
+                        // Multi-validator genesis: the genesis block's validator
+                        // identity comes from the GENESIS DOCUMENT's primary
+                        // validator (identical on every node) — not the node's
+                        // own wallet. The node's wallet only needs to BE one of
+                        // the genesis validators to run; the genesis itself must
+                        // be byte-identical across nodes for containment-mode
+                        // consensus (a per-node genesis is unmergeable).
+                        validator: config
+                            .genesis_validator_id
+                            .clone()
+                            .unwrap_or_else(|| config.initial_validator.clone()),
+                        miner: config
+                            .genesis_validator_id
+                            .clone()
+                            .unwrap_or_else(|| config.initial_validator.clone()),
                         timestamp: genesis_timestamp,
                         current_epoch: 0,
                         height: 0,
@@ -1888,6 +1937,51 @@ impl QantoDAG {
             config.initial_validator.clone(),
             MIN_VALIDATOR_STAKE * config.num_chains as u128 * 2,
         );
+        // Multi-validator genesis: register every genesis validator so blocks
+        // signed by ANY of them validate. Two sources: the genesis document's
+        // PRIMARY validator (which may be a wallet this node doesn't run — its
+        // blocks arrive via P2P) and the additional validators. Each ID is
+        // already derive-checked by the genesis loader.
+        if let Some(primary) = &config.genesis_validator_id {
+            if *primary != config.initial_validator {
+                dag.validators.insert(
+                    primary.clone(),
+                    MIN_VALIDATOR_STAKE * config.num_chains as u128 * 2,
+                );
+                info!("Registered primary genesis validator: {}", primary);
+            }
+        }
+        for additional_validator in &config.additional_validators {
+            if additional_validator == &config.initial_validator {
+                continue; // already registered above
+            }
+            dag.validators.insert(
+                additional_validator.clone(),
+                MIN_VALIDATOR_STAKE * config.num_chains as u128 * 2,
+            );
+            info!(
+                "Registered additional genesis validator: {}",
+                additional_validator
+            );
+        }
+
+        // Multi-validator leader schedule: the sorted, deterministic genesis
+        // validator set. With N >= 2, exactly one designated producer per
+        // height (`schedule[height % N]`) — blocks from non-leaders are
+        // rejected by add_block, eliminating same-tip races that permanently
+        // fork containment-mode chains.
+        {
+            let mut schedule: Vec<String> = dag.validators.iter().map(|v| v.key().clone()).collect();
+            schedule.sort();
+            if schedule.len() >= 2 {
+                info!(
+                    "Multi-validator leader rotation active: {} validators, leader per height = schedule[height % {}]",
+                    schedule.len(),
+                    schedule.len()
+                );
+            }
+            *dag.validator_schedule.write() = schedule;
+        }
 
         let arc_dag = Arc::new(dag);
 
@@ -2370,6 +2464,29 @@ impl QantoDAG {
         // UTXOs until we commit the updates to the state, no other concurrent
         // add_block call can consume the same UTXOs.
         let _lock = self.consensus_lock.lock().await;
+
+        // Multi-validator leader rotation: with N >= 2 genesis validators, only
+        // the DESIGNATED LEADER for this height may produce the block. This
+        // makes block production deterministic across nodes — without it,
+        // simultaneous same-tip production permanently forks containment-mode
+        // chains (observed live: 3-node run diverged at the first
+        // all-miners-race height and never merged).
+        // EXCEPTION: height 0 (genesis) — the genesis block is signed by the
+        // genesis document's PRIMARY validator on every node, not by the
+        // rotation-designated validator; rotation starts at height 1.
+        {
+            let schedule = self.validator_schedule.read();
+            if schedule.len() >= 2 && block.height > 0 {
+                let leader = schedule[(block.height as usize) % schedule.len()].clone();
+                if block.validator != leader {
+                    drop(schedule);
+                    return Err(QantoDAGError::InvalidBlock(format!(
+                        "Validator {} is not the designated leader for height {} (leader: {})",
+                        block.validator, block.height, leader
+                    )));
+                }
+            }
+        }
 
         let add_block_span = tracing::info_span!(
             "qantodag.add_block",
@@ -3168,6 +3285,33 @@ impl QantoDAG {
         }
         // Select the lexicographically smallest tip as the deterministic parent
         let selected_parent = parent_tips[0].clone();
+
+        // Multi-validator leader rotation: with N >= 2 genesis validators, a
+        // non-designated producer must NOT build a candidate — its block would
+        // be deterministically rejected by add_block (only the designated
+        // leader for the next height may produce). Returning the skip error
+        // here lets the block creator move on without burning mining work.
+        {
+            let schedule = self.validator_schedule.read();
+            if schedule.len() >= 2 {
+                let next_height = {
+                    let blocks_guard = &self.blocks;
+                    parent_tips
+                        .iter()
+                        .filter_map(|p_id| blocks_guard.get(p_id))
+                        .map(|p_block| p_block.height + 1)
+                        .max()
+                        .unwrap_or(1)
+                };
+                let leader = schedule[(next_height as usize) % schedule.len()].clone();
+                if validator_address != leader {
+                    return Err(QantoDAGError::InvalidBlock(format!(
+                        "SKIP: not the designated leader for next height {} (leader: {})",
+                        next_height, leader
+                    )));
+                }
+            }
+        }
 
         let (height, new_timestamp) = {
             let blocks_guard = &self.blocks;
@@ -7085,6 +7229,7 @@ impl Clone for QantoDAG {
             blocks: self.blocks.clone(),
             tips: self.tips.clone(),
             validators: self.validators.clone(),
+            validator_schedule: self.validator_schedule.clone(),
             delegations: self.delegations.clone(),
             target_block_time: self.target_block_time,
             emission: self.emission.clone(),
@@ -7222,6 +7367,7 @@ impl QantoDAGOptimizations for QantoDAG {
             blocks: Arc::new(DashMap::new()),
             tips: Arc::new(DashMap::new()),
             validators: Arc::new(DashMap::new()),
+            validator_schedule: Arc::new(ParkingRwLock::new(Vec::new())),
             delegations: Arc::new(DashMap::new()),
             target_block_time: 1000,
             emission: Arc::new(RwLock::new(Emission::default_with_timestamp(0, 1))),

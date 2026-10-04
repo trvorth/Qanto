@@ -667,6 +667,8 @@ pub async fn validate_performance_targets(
         target_block_time: 30,
         num_chains: 4,
         dev_fee_rate: 100_000_000,
+    additional_validators: Vec::new(),
+    genesis_validator_id: None,
     };
 
     let dag_instance = QantoDAG::new(

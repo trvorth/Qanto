@@ -533,6 +533,8 @@ async fn test_bridge_fail_closed_invariant() {
         initial_validator: "test_bridge_fail_closed_validator".to_string(),
         genesis_timestamp: 1_717_250_400,
         dev_fee_rate: 100_000_000,
+        additional_validators: Vec::new(),
+        genesis_validator_id: None,
     };
     let dag = QantoDAG::new(
         config,

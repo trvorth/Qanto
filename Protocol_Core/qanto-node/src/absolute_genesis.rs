@@ -84,8 +84,24 @@ pub struct GenesisDocument {
     pub tokenomics: GenesisTokenomics,
     #[serde(default)]
     pub allocations: Vec<GenesisAllocation>,
+    /// Additional genesis validators beyond the primary one (multi-validator
+    /// genesis, QCP-020 follow-up). Each entry's validator ID must be derived
+    /// from its own public key for this chain (same rule as the primary
+    /// validator). Empty by default: single-validator genesis is unchanged.
+    #[serde(rename = "additionalValidators", default)]
+    pub additional_validators: Vec<GenesisValidatorEntry>,
     #[serde(default)]
     pub properties: HashMap<String, Value>,
+}
+
+/// One additional genesis validator: the derived validator ID and the
+/// ML-DSA-65 public key it must be derived from.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GenesisValidatorEntry {
+    #[serde(rename = "validatorId")]
+    pub validator_id: String,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -671,6 +687,48 @@ fn validate_genesis_document(
         ));
     }
 
+    // Multi-validator genesis (QCP-020 follow-up): every additional validator
+    // must be derived from its own public key for this chain, must not
+    // duplicate the primary validator, and must not duplicate each other.
+    // Fail-closed: one malformed entry rejects the whole genesis document.
+    let mut seen_validators: HashSet<String> = HashSet::default();
+    seen_validators.insert(genesis_validator.clone());
+    for entry in &document.additional_validators {
+        let entry_pubkey_hex = required_public_key(
+            Some(entry.public_key.as_str()),
+            "additionalValidators.publicKey",
+        )?;
+        let entry_pubkey = decode_hex_field(
+            entry_pubkey_hex,
+            "additionalValidators.publicKey",
+            QANTO_PQ_PUBLIC_KEY_LENGTH,
+        )?;
+        let entry_pubkey_bytes: &[u8; 1952] =
+            entry_pubkey.as_slice().try_into().map_err(|_| {
+                GenesisLoaderError::Validation(
+                    "additionalValidators public key must be 1952 bytes".to_string(),
+                )
+            })?;
+        let derived_entry_validator = validator_id_v2(
+            entry_pubkey_bytes,
+            network_chain_id,
+            SchemaVersion::Initial,
+        )
+        .to_string();
+        if derived_entry_validator != entry.validator_id {
+            return Err(GenesisLoaderError::Validation(format!(
+                "additionalValidators entry '{}' is not derived from its publicKey for this chain",
+                entry.validator_id
+            )));
+        }
+        if !seen_validators.insert(entry.validator_id.clone()) {
+            return Err(GenesisLoaderError::Validation(format!(
+                "additionalValidators contains duplicate validator ID '{}'",
+                entry.validator_id
+            )));
+        }
+    }
+
     let contract_address =
         document
             .contract_address
@@ -1008,6 +1066,7 @@ mod tests {
                 role: Some("community-treasury".to_string()),
                 properties: HashMap::default(),
             }],
+            additional_validators: Vec::new(),
             properties: HashMap::default(),
         }
     }
