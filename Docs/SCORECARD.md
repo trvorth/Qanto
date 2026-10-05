@@ -241,6 +241,18 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 | 30-day stability test | Consensus Liveness | +20 |
 | Treasury implementation (QCP-015) | Treasury Sustainability | +40 |
 | Validator economics activation | Validator Economics | +35 |
+| **State-sync from-peers liveness at scale (OPEN)** | Consensus Liveness | +15 |
+
+> **Known open defect (2026-10-05, characterized not fixed):** a node that restarts
+> while its peers are ahead resyncs by receiving the **full chain from genesis** in
+> 40-block chunks (1,111 chunks at 44k blocks). The broadcast restarts before the
+> requester reaches the tip, so the newest block never arrives, the requester's
+> `Added/Parked` counts stay 0, and — because the leader for the next height cannot
+> produce without that parent — the network stalls. Live evidence: A and C correctly
+> SKIP height 44430 (leader `0ecfe262` = B); B already holds 44430 (tip 44,430) but
+> A/C remain at 44,429 with 680 "already exists" while 17 sync rounds report Added 0.
+> **Fix direction:** carry the requester's tip height in `RequestState` and have the
+> responder send only blocks above it (instead of always chunking from genesis).
 
 ---
 
