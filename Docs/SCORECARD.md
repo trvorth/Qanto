@@ -1,7 +1,7 @@
 # Qanto Protocol — Final Scorecard
 
-**Document Version:** 1.7  
-**Last Updated:** 2026-10-04  
+**Document Version:** 1.8  
+**Last Updated:** 2026-10-05  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
 
@@ -11,13 +11,13 @@
 
 | Metric | Value |
 |---|---|
-| **Overall Readiness Score** | **90 / 100** |
+| **Overall Readiness Score** | **91 / 100** |
 | **Verdict** | **Private Testnet Ready** |
 | **Critical Open Findings** | 0 (F-001 through F-007 resolved) |
 | **High Open Findings** | ~33 (remaining from audit, non-critical) |
 | **Remediated Critical** | 21 (7 Phase 0 + 14 Phase 1) |
 | **Build** | ✅ Clean (0 errors, workspace); wallet GUI `npm run build` ✓; tauri `cargo build --release` ✓ |
-| **Tests** | ✅ 1,467 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65) |
+| **Tests** | ✅ 1,475 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65) and the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound) |
 | **External crypto** | ✅ k256/sha3/sha2/hmac/hkdf in relayer only (EVM bridge carve-out); zero in node/core/DAG |
 | **2-node consensus** | ✅ **LIVE-VERIFIED**: two nodes bootstrap to the byte-identical genesis, gossip mesh grafts (1 peer/topic), chunked state sync flows, and both nodes finalize **identical blocks at identical heights** (verified at h=935 and h=2709, byte-for-byte IDs) |
 | **3-node multi-validator consensus** | ✅ **LIVE-VERIFIED (2026-10-04)**: three nodes running three DISTINCT validator wallets (1 primary + 2 additional genesis validators) with deterministic leader rotation (`schedule[height % 3]`, height > 0) finalize **identical block IDs at identical heights, h=0..9,835, zero mismatches, multi-hour lockstep** |
@@ -44,7 +44,7 @@
 | 13 | Performance | **15** | — | No change. |
 | 14 | Scalability | **15** | — | No change. |
 | 15 | Fee Sustainability | **20** | +10 | Fee floor UNIFIED to `MIN_TX_FEE = MIN_FEE_FLOOR = 1` base unit across mempool, pre-creation, and block paths (previously contradictory floors: mempool=1, block=100 — a fee-paying tx passed mempool then killed its whole block). Internal transfers (faucet) exempt; users pay the floor. |
-| 16 | Validator Economics | **40** | +35 | **Multi-validator genesis LIVE (2026-10-04, QCP-020 follow-up)**: genesis documents carry `additionalValidators` (each derive-checked from its own ML-DSA-65 key for this chain + duplicate-checked, fail-closed). Every node produces a byte-identical genesis regardless of which validator wallet it runs (the genesis block's validator identity comes from the document's primary validator). The DAG registers the full validator set (primary ∪ additional ∪ own). **Deterministic leader rotation**: `validator_schedule` (sorted set), leader = `schedule[height % N]` for height > 0 (genesis exempt — signed by the primary); `add_block` rejects non-leader blocks, the block creator skips non-designated heights. **Live 3-node verification: A (primary) + B (distinct) + C (distinct), 3-validator rotation, h=0..9,835 identical block IDs on all three nodes, zero mismatches, multi-hour lockstep.** Fork re-gate: 10 consecutive tip-mismatch rejections re-gate mining so a node that mined solo re-syncs onto the peer chain. Remaining: staking/economics beyond the rotation schedule (delegation weighting, stake-based leader probability) is still Phase-3. |
+| 16 | Validator Economics | **50** | +45 | **Multi-validator genesis LIVE (2026-10-04, QCP-020 follow-up)**: genesis documents carry `additionalValidators` (each derive-checked from its own ML-DSA-65 key for this chain + duplicate-checked, fail-closed). Every node produces a byte-identical genesis regardless of which validator wallet it runs (the genesis block's validator identity comes from the document's primary validator). The DAG registers the full validator set (primary ∪ additional ∪ own). **Deterministic leader rotation**: `validator_schedule` (sorted set), leader = `schedule[height % N]` for height > 0 (genesis exempt — signed by the primary); `add_block` rejects non-leader blocks, the block creator skips non-designated heights. **Stake-weighted leader selection (2026-10-05)**: the rotation table is built from each validator's registered stake — slots = clamp(stake / MIN_VALIDATOR_STAKE, 1, cap), interleaved by largest-reserve (Bresenham) so heavy validators spread evenly rather than clustering; total table capped at 1,000 slots so a whale cannot explode or monopolise it; equal stakes degenerate byte-identically to the verified round-robin; `rebuild_validator_schedule()` is the hook for governance-driven stake updates. **Live 3-node verification: A (primary) + B (distinct) + C (distinct), weighted 6-slot table, 44,430 blocks, identical block-ID sets on all three nodes (A∩C = 44,430/44,430), zero forks.** Fork re-gate: 10 consecutive tip-mismatch rejections re-gate mining so a node that mined solo re-syncs onto the peer chain. Remaining: delegation-weighted stake (delegators' stake currently does not contribute to leader weight) and slashing are Phase-3. |
 | 17 | Fair-Launch Integrity | **20** | +10 | V2 genesis: 80% supply via emission, 20% prefund (15% EcoDev + 5% Liquidity). No 100% prefund. |
 | 18 | Treasury Sustainability | **0** | — | No change. |
 
@@ -69,12 +69,14 @@
 | Validator set in genesis (`additionalValidators`) | ✅ 3 validators (1 primary + 2 additional), each derive-checked from its own ML-DSA-65 key + duplicate-checked |
 | Byte-identical genesis across wallets | ✅ A/B/C (three distinct wallets) all bootstrap to genesis `60bf3aad…` — the genesis identity comes from the document's primary validator, not the node's wallet |
 | Validator registration | ✅ each node registers primary ∪ additional ∪ own; blocks from every genesis validator pass the validator-set check |
-| Leader rotation | ✅ `schedule[height % 3]`, height > 0 (genesis exempt); producers skip non-designated heights; `add_block` rejects non-leader blocks |
-| Same-tip race elimination | ✅ the h=114 3-way fork of the pre-rotation run did not recur — h=0..9,835 identical on all 3 nodes |
-| Consensus lockstep (3 distinct validators) | ✅ identical block IDs at identical heights, 9,835 blocks, zero mismatched heights, multi-hour run |
+| Leader rotation | ✅ deterministic table, leader = `slots[height % len]`, height > 0 (genesis exempt); producers skip non-designated heights; `add_block` rejects non-leader blocks |
+| Same-tip race elimination | ✅ the h=114 3-way fork of the pre-rotation run did not recur |
+| Consensus lockstep (3 distinct validators) | ✅ identical block IDs, multi-hour run |
 | Fork re-gate (solo-miner recovery) | ✅ 10 consecutive tip-mismatch rejections re-gate mining; the node re-syncs onto the peer chain |
 | Pending-parents cascading drain | ✅ the genesis (loaded from persistence, never via `add_block`) now seeds the drain — first sync chunk applies (was: 1,507 parked, 0 applied) |
-| Tests | ✅ 1,467 workspace / 0 failed; clippy 0 errors |
+| **Stake-weighted leader selection (2026-10-05)** | ✅ rotation table built from registered stake (`clamp(stake/MIN_VALIDATOR_STAKE, 1, cap)`), largest-reserve interleave, 1,000-slot cap; equal stakes degenerate byte-identically to round-robin; 4 deterministic unit tests |
+| **Live 3-node run on the weighted schedule** | ✅ all three nodes log the same `3 validators, 6 slots (stake-weighted)` table; **44,430 blocks with identical block-ID sets** (A∩C = 44,430/44,430; A⊂B, C⊂B with B one block ahead) — zero forks |
+| Tests | ✅ 1,475 workspace / 0 failed; clippy 0 errors |
 
 ---
 
@@ -228,7 +230,7 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 |---|---|---|
 | Formal verification of consensus | Consensus Safety | +20 |
 | External independent audit | All domains | +10 |
-| Validator economics specification | Validator Economics | +40 |
+| Delegation-weighted stake + slashing (multi-validator genesis and stake-weighted leader selection are DONE and live-verified 2026-10-04/05) | Validator Economics | +15 |
 | Relayer EVM bridge hardening | Interoperability | +10 |
 
 ### 5.2 Phase 3: Mainnet Readiness (Target: 95/100)

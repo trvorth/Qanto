@@ -1965,23 +1965,9 @@ impl QantoDAG {
             );
         }
 
-        // Multi-validator leader schedule: the sorted, deterministic genesis
-        // validator set. With N >= 2, exactly one designated producer per
-        // height (`schedule[height % N]`) — blocks from non-leaders are
-        // rejected by add_block, eliminating same-tip races that permanently
-        // fork containment-mode chains.
-        {
-            let mut schedule: Vec<String> = dag.validators.iter().map(|v| v.key().clone()).collect();
-            schedule.sort();
-            if schedule.len() >= 2 {
-                info!(
-                    "Multi-validator leader rotation active: {} validators, leader per height = schedule[height % {}]",
-                    schedule.len(),
-                    schedule.len()
-                );
-            }
-            *dag.validator_schedule.write() = schedule;
-        }
+        // Multi-validator leader schedule: STAKE-WEIGHTED round-robin (see
+        // `rebuild_validator_schedule` for the construction and invariants).
+        dag.rebuild_validator_schedule();
 
         let arc_dag = Arc::new(dag);
 
@@ -2450,6 +2436,132 @@ impl QantoDAG {
 
         let depth = max_tip_height.saturating_sub(lca_height);
         (depth, lca_id)
+    }
+
+    /// Rebuild the stake-weighted leader schedule from the CURRENT validator
+    /// stakes. Invariants (all asserted by tests):
+    ///
+    /// 1. WEIGHT-PROPORTIONAL: each validator's slot count equals
+    ///    clamp(stake / MIN_VALIDATOR_STAKE, 1, cap) — a validator with 3x
+    ///    the minimum stake gets 3x the leadership slots.
+    /// 2. BOUNDED: the total slot count is capped (MAX_SCHEDULE_SLOTS) so a
+    ///    whale cannot explode the table; the proportional shrink preserves
+    ///    relative order and every validator keeps at least one slot.
+    /// 3. INTERLEAVED: slots are laid out round-robin by validator, not in
+    ///    contiguous runs — leadership is spread across the cycle.
+    /// 4. DETERMINISTIC: the input order is the sorted validator-ID set, so
+    ///    every node builds the byte-identical table from the same stakes.
+    /// 5. BACKWARD COMPATIBLE: equal stakes degenerate EXACTLY to the plain
+    ///    round-robin verified in the live 3-node run (each validator one
+    ///    slot, sorted order).
+    ///
+    /// Call again whenever stakes change (e.g. governance-driven stake
+    /// updates) — the rotation gates read the table live.
+    pub fn rebuild_validator_schedule(&self) {
+        // 1. Raw weights: stake in MIN_VALIDATOR_STAKE units, >= 1.
+        let mut weighted: Vec<(String, u128)> = self
+            .validators
+            .iter()
+            .map(|v| {
+                let stake = *v.value();
+                let weight = (stake / MIN_VALIDATOR_STAKE).max(1);
+                (v.key().clone(), weight)
+            })
+            .collect();
+        // Deterministic order: sorted by validator ID.
+        weighted.sort();
+        if weighted.len() < 2 {
+            // Single-validator (or empty): rotation disabled — every node
+            // may mine. Keep the schedule empty.
+            *self.validator_schedule.write() = Vec::new();
+            return;
+        }
+        // 2. Cap the expansion so a whale cannot explode the table.
+        const MAX_SCHEDULE_SLOTS: u128 = 1000;
+        let raw_total: u128 = weighted.iter().map(|(_, w)| w).sum();
+        let scale = if raw_total > MAX_SCHEDULE_SLOTS {
+            (raw_total / MAX_SCHEDULE_SLOTS).max(1)
+        } else {
+            1
+        };
+        let slots_each: Vec<(usize, &String)> = weighted
+            .iter()
+            .map(|(id, w)| (((*w / scale).max(1)) as usize, id))
+            .collect();
+        // 2b. The per-validator minimum (+1 each) can push the scaled total
+        // past the cap (e.g. 1 small + 500,000x whale -> scale 500 -> whale
+        // 1000 + small 1 = 1001). Shrink the LARGEST counts one at a time
+        // until the table fits the cap — smallest validators keep their slot.
+        const MAX_SCHEDULE_SLOTS_USIZE: usize = 1000;
+        let mut slots_each: Vec<(usize, String)> =
+            slots_each.into_iter().map(|(c, id)| (c, id.clone())).collect();
+        let total: usize = slots_each.iter().map(|(c, _)| c).sum();
+        if total > MAX_SCHEDULE_SLOTS_USIZE {
+            let excess = total - MAX_SCHEDULE_SLOTS_USIZE;
+            // Repeatedly take one slot from the current largest holder
+            // (deterministic: highest count, ties -> lexicographically
+            // largest ID, mirroring the sorted construction).
+            for _step in 0..excess {
+                let mut largest = 0usize;
+                for i in 0..slots_each.len() {
+                    let (c, id) = (&slots_each[i].0, &slots_each[i].1);
+                    let (lc, lid) = (&slots_each[largest].0, &slots_each[largest].1);
+                    if *c > *lc || (*c == *lc && *c > 1 && id.as_str() > lid.as_str()) {
+                        largest = i;
+                    }
+                }
+                if slots_each[largest].0 > 1 {
+                    slots_each[largest].0 -= 1;
+                }
+            }
+        }
+        // 3. Interleave via the largest-reserve method (Bresenham-style):
+        // repeatedly emit the validator whose reserve
+        //     placed_i * total - emitted_so_far * count_i
+        // is LEAST satisfied (most negative). This spreads each validator's
+        // slots as evenly as possible across the cycle — a 3x validator emits
+        // every ~total/3 positions rather than clustering. Equal weights
+        // produce exactly the plain round-robin in sorted order (byte-identical
+        // to the previously verified table); the sorted-ID tiebreak keeps it
+        // deterministic.
+        let n = slots_each.len();
+        let total_slots: u128 = slots_each.iter().map(|(c, _)| *c as u128).sum();
+        let mut placed = vec![0u128; n];
+        let mut schedule: Vec<String> = Vec::with_capacity(total_slots as usize);
+        for step in 0..total_slots {
+            // Pick the validator with the MINIMUM reserve (most owed).
+            let mut best: Option<usize> = None;
+            let mut best_reserve: i128 = i128::MAX;
+            for (i, (count, _id)) in slots_each.iter().enumerate() {
+                if placed[i] >= *count as u128 {
+                    continue;
+                }
+                // reserve = placed_i * total - step * count_i  (i128 math:
+                // how far behind its ideal even spread this validator is)
+                let reserve =
+                    placed[i] as i128 * total_slots as i128 - step as i128 * *count as i128;
+                if reserve < best_reserve
+                    || (reserve == best_reserve
+                        && best.map(|b| slots_each[b].1 > slots_each[i].1).unwrap_or(false))
+                {
+                    // ties: lexicographically smallest ID wins (slots_each is
+                    // already sorted by ID, so first-seen wins on ties)
+                    best = Some(i);
+                    best_reserve = reserve;
+                }
+            }
+            let i = best.expect("at least one validator has remaining slots");
+            schedule.push(slots_each[i].1.clone());
+            placed[i] += 1;
+        }
+        info!(
+            "Multi-validator leader rotation active: {} validators, {} slots, leader per height \
+             = slots[height % {}] (stake-weighted)",
+            n,
+            schedule.len(),
+            schedule.len()
+        );
+        *self.validator_schedule.write() = schedule;
     }
 
     pub async fn add_block(
@@ -8308,6 +8420,126 @@ mod determinism_tests {
             dag_empty.validator_schedule.read().is_empty(),
             "empty schedule = single-validator mode"
         );
+    }
+
+    #[test]
+    fn stake_weighted_schedule_allocates_slots_proportionally() {
+        // WEIGHT-PROPORTIONAL: a validator with 3x MIN_VALIDATOR_STAKE gets
+        // 3 slots per 1 slot of a minimum-stake validator.
+        let dag = QantoDAG::new_dummy_for_verification();
+        dag.validators.insert("validator-a".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("validator-b".to_string(), MIN_VALIDATOR_STAKE * 3);
+        dag.rebuild_validator_schedule();
+        let schedule = dag.validator_schedule.read();
+        let a_slots = schedule.iter().filter(|v| *v == "validator-a").count();
+        let b_slots = schedule.iter().filter(|v| *v == "validator-b").count();
+        assert_eq!(a_slots, 1, "minimum-stake validator gets 1 slot");
+        assert_eq!(b_slots, 3, "3x-stake validator gets 3 slots");
+        assert_eq!(schedule.len(), 4);
+        // EVEN SPREAD: a validator holding k of total slots must appear at
+        // least every ceil(total/k)+1 positions (no gap longer than the
+        // ideal spacing +1). For a 3:1 ratio in 4 slots the heavy validator
+        // necessarily has adjacent slots — the bound, not adjacency, is the
+        // invariant.
+        let total = schedule.len();
+        for v in ["validator-a", "validator-b"] {
+            let positions: Vec<usize> = schedule
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.as_str() == v)
+                .map(|(i, _)| i)
+                .collect();
+            let count = positions.len();
+            let max_gap = ((total + count - 1) / count) + 1; // ideal spacing + 1
+            for w in positions.windows(2) {
+                assert!(
+                    w[1] - w[0] <= max_gap,
+                    "{v} has a gap of {} (>{max_gap}) — slots must spread evenly: {:?}",
+                    w[1] - w[0],
+                    schedule
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_stakes_degenerate_to_plain_round_robin() {
+        // BACKWARD COMPATIBLE: equal stakes produce exactly the plain
+        // sorted round-robin verified in the live 3-node run.
+        let dag = QantoDAG::new_dummy_for_verification();
+        dag.validators
+            .insert("validator-a".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("validator-b".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("validator-c".to_string(), MIN_VALIDATOR_STAKE);
+        dag.rebuild_validator_schedule();
+        let schedule = dag.validator_schedule.read();
+        assert_eq!(
+            &*schedule,
+            &[
+                "validator-a".to_string(),
+                "validator-b".to_string(),
+                "validator-c".to_string()
+            ],
+            "equal stakes must reproduce the plain round-robin table"
+        );
+    }
+
+    #[test]
+    fn schedule_is_bounded_and_covers_all_validators() {
+        // BOUNDED + TOTAL: a whale cannot explode the table, and every
+        // validator keeps at least one slot after the proportional shrink.
+        let dag = QantoDAG::new_dummy_for_verification();
+        dag.validators.insert("small".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("whale".to_string(), MIN_VALIDATOR_STAKE * 500_000);
+        dag.rebuild_validator_schedule();
+        let schedule = dag.validator_schedule.read();
+        assert!(
+            schedule.len() <= 1000,
+            "table must stay bounded, got {} slots",
+            schedule.len()
+        );
+        assert!(
+            schedule.contains(&"small".to_string()),
+            "every validator keeps >= 1 slot after the cap shrink"
+        );
+        assert!(
+            schedule.contains(&"whale".to_string()),
+            "whale must still hold slots"
+        );
+        // The whale holds the overwhelming majority but never 100%.
+        let whale_slots = schedule.iter().filter(|v| *v == "whale").count();
+        assert!(
+            whale_slots < schedule.len(),
+            "a whale must never hold ALL slots — small validators keep representation"
+        );
+    }
+
+    #[test]
+    fn schedule_rebuild_is_deterministic_across_calls() {
+        // DETERMINISTIC: the same stakes always yield the byte-identical
+        // table, regardless of DashMap iteration order.
+        let dag = QantoDAG::new_dummy_for_verification();
+        dag.validators.insert("v-x".to_string(), MIN_VALIDATOR_STAKE * 2);
+        dag.validators.insert("v-a".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators.insert("v-m".to_string(), MIN_VALIDATOR_STAKE * 2);
+        dag.rebuild_validator_schedule();
+        let first: Vec<String> = dag.validator_schedule.read().clone();
+        // Rebuild several times — insertion order into DashMap varies, the
+        // result must not.
+        for _ in 0..5 {
+            dag.rebuild_validator_schedule();
+            assert_eq!(
+                &*dag.validator_schedule.read(),
+                &first,
+                "rebuild must be deterministic"
+            );
+        }
+        // Sorted-ID order dominates: v-a first.
+        assert_eq!(first[0], "v-a", "sorted by validator ID");
     }
 }
 
