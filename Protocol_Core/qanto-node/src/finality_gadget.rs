@@ -29,6 +29,32 @@ use qanto_consensus_primitives::hash::{DomainV2, hash_v2};
 use qanto_consensus_primitives::hash::HashV2;
 use thiserror::Error;
 
+/// First block height at which FSCP BFT finality certificates are ENFORCED
+/// on the live accept path (QCP-019 activation). Below this height the chain
+/// runs probabilistic (PoW) finality only, exactly as it does today.
+///
+/// `u64::MAX` means "not yet activated": the verification is wired into
+/// `QantoDAG::is_valid_block` (the live accept path reached from
+/// `add_block`) but permits every block, mirroring QCP-019's own Phase-4
+/// gating — activation requires the governance vote, and the vote transport
+/// itself is still Phase-1/2 work. When governance activates, a release
+/// sets a real height H; blocks at/above H must then carry a valid
+/// 2/3-supermajority finality certificate (fail-closed), while the entire
+/// pre-activation chain replays unchanged. Same pattern as the QCP-015
+/// treasury activation.
+pub const FSCP_ACTIVATION_HEIGHT: u64 = u64::MAX;
+
+/// Whether FSCP finality-certificate verification is enforced at `height`.
+///
+/// Written as a range predicate because a governance activation replaces the
+/// sentinel with a real height; with the sentinel (u64::MAX) the only "active"
+/// height is u64::MAX itself, which no producible block can reach.
+#[inline]
+#[allow(clippy::absurd_extreme_comparisons)] // sentinel activation height; see above
+pub fn fscp_active_at(height: u64) -> bool {
+    height >= FSCP_ACTIVATION_HEIGHT
+}
+
 /// A validator in the FSCP finality gadget
 #[derive(Clone, Debug)]
 pub struct FsValidator {
@@ -301,7 +327,10 @@ impl FsFinalityGadget {
 }
 
 /// Extract validator stakes from a QantoDAG
-pub fn extract_validator_stakes(dag: &Arc<crate::qantodag::QantoDAG>) -> Vec<FsValidator> {
+///
+/// Takes the DAG by plain reference so both `&QantoDAG` (the live accept
+/// path, `is_valid_block(&self)`) and `&Arc<QantoDAG>` (via deref) work.
+pub fn extract_validator_stakes(dag: &crate::qantodag::QantoDAG) -> Vec<FsValidator> {
     let validators_map = dag.validators.as_ref();
     validators_map
         .iter()
@@ -590,6 +619,22 @@ mod tests {
             result,
             Err(FsFinalityError::CertificateInvalid(_))
         ));
+    }
+
+    #[test]
+    fn fscp_activation_gate_semantics() {
+        // QCP-019 is governance-gated: until a release sets a real activation
+        // height, the sentinel FSCP_ACTIVATION_HEIGHT = u64::MAX means the
+        // enforcement code is wired on the live accept path
+        // (QantoDAG::is_valid_block) but no producible block height is
+        // affected — genesis is 0, tips are far below u64::MAX, and the
+        // pre-activation chain runs probabilistic (PoW) finality unchanged.
+        assert_eq!(FSCP_ACTIVATION_HEIGHT, u64::MAX);
+        assert!(!fscp_active_at(0));
+        assert!(!fscp_active_at(1));
+        assert!(!fscp_active_at(60_000));
+        assert!(!fscp_active_at(u64::MAX - 1));
+        assert!(fscp_active_at(u64::MAX));
     }
 }
 

@@ -38,6 +38,7 @@ pub fn treasury_active_at(height: u64) -> bool {
     height >= TREASURY_ACTIVATION_HEIGHT
 }
 
+
 /// Governance parameters
 pub const PROPOSAL_VOTING_BLOCKS: u64 = 1000; // ~1 week at 1 block/min
 pub const PROPOSAL_QUORUM_PERCENT: u128 = 10; // 10% of total stake must vote

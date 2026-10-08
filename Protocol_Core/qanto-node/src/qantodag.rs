@@ -3894,6 +3894,45 @@ impl QantoDAG {
             return Err(QantoDAGError::QuantumSignature(PQError::VerificationError));
         }
 
+        // --- FSCP BFT Finality Verification (QCP-019, on the LIVE accept
+        // path) ---
+        // Fail-closed from FSCP_ACTIVATION_HEIGHT: blocks at/above the
+        // activation height must carry a valid 2/3-supermajority finality
+        // certificate. Genesis (height 0) is implicitly finalized. Before
+        // activation the chain runs probabilistic (PoW) finality — the gate
+        // permits everything, matching QCP-019 Phase-4 governance gating.
+        // NOTE: this is the wiring the scorecard previously claimed via
+        // consensus.rs::validate_block, which was DEAD CODE (zero production
+        // callers) — the live path is add_block -> is_valid_block, so the
+        // enforcement belongs HERE. The gadget's delegation rules protect
+        // single-validator/supermajority-stake chains from halting.
+        if crate::finality_gadget::fscp_active_at(block.height) {
+            let gadget = crate::finality_gadget::FsFinalityGadget::new(
+                crate::finality_gadget::extract_validator_stakes(self),
+            );
+            let block_id_bytes = hex::decode(&block.id).map_err(|e| {
+                QantoDAGError::InvalidBlock(format!("Block ID is not valid hex: {e}"))
+            })?;
+            let block_id_32: [u8; 32] = block_id_bytes.as_slice().try_into().map_err(|_| {
+                QantoDAGError::InvalidBlock("Block ID is not 32 bytes".to_string())
+            })?;
+            let block_hash =
+                qanto_consensus_primitives::hash::HashV2::from_bytes(block_id_32);
+            crate::finality_gadget::verify_block_finality(
+                &block_hash,
+                block.height,
+                block.finality_proof.as_deref(),
+                &gadget,
+            )
+            .map_err(|e| {
+                QantoDAGError::InvalidBlock(format!("FSCP finality verification failed: {e}"))
+            })?;
+            debug!(
+                "FSCP finality verification passed for block {} at height {}",
+                block.id, block.height
+            );
+        }
+
         if block.height != 0 {
             let validator_stake = self.validators.get(&block.validator).ok_or_else(|| {
                 QantoDAGError::InvalidBlock(format!(
