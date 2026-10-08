@@ -1,7 +1,7 @@
 # Qanto Protocol — Final Scorecard
 
 **Document Version:** 2.0  
-**Last Updated:** 2026-10-08  
+**Last Updated:** 2026-10-09  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
 
@@ -17,7 +17,7 @@
 | **High Open Findings** | ~33 (remaining from audit, non-critical) |
 | **Remediated Critical** | 21 (7 Phase 0 + 14 Phase 1) |
 | **Build** | ✅ Clean (0 errors, workspace); wallet GUI `npm run build` ✓; tauri `cargo build --release` ✓ |
-| **Tests** | ✅ 1,480 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback), the QCP-015 treasury contract (canonical address, exact split, activation boundary), and the FSCP activation-gate semantics (sentinel = not-yet-active) |
+| **Tests** | ✅ 1,482 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback), the QCP-015 treasury contract (canonical address, exact split, activation boundary), and the FSCP activation-gate semantics (sentinel = not-yet-active) |
 | **External crypto** | ✅ k256/sha3/sha2/hmac/hkdf in relayer only (EVM bridge carve-out); zero in node/core/DAG |
 | **2-node consensus** | ✅ **LIVE-VERIFIED**: two nodes bootstrap to the byte-identical genesis, gossip mesh grafts (1 peer/topic), chunked state sync flows, and both nodes finalize **identical blocks at identical heights** (verified at h=935 and h=2709, byte-for-byte IDs) |
 | **3-node multi-validator consensus** | ✅ **LIVE-VERIFIED (2026-10-04)**: three nodes running three DISTINCT validator wallets (1 primary + 2 additional genesis validators) with deterministic leader rotation (`schedule[height % 3]`, height > 0) finalize **identical block IDs at identical heights, h=0..9,835, zero mismatches, multi-hour lockstep** |
@@ -28,7 +28,7 @@
 
 | # | Domain | Score / 100 | Change | Evidence |
 |---|--------|-------------|--------|----------|
-| 1 | Consensus Safety | **55** | +35 | **Deterministic block IDs (2026-10-03)**: `compute_block_id` no longer commits ML-DSA-65 signature bytes (hedged signing → per-node genesis divergence, observed live A `0e3029…` vs B `b3c36e…`); the ID commits to the signing digest + signer pubkey. Golden vector updated; determinism tests assert signature-independence + tamper still caught by `verify_signature`. **Two nodes bootstrap to the byte-identical genesis.** **FSCP finality gadget (QCP-019) — CORRECTED 2026-10-08 (was overstated)**: the previous row claimed the gadget was "wired into consensus.rs::validate_block — fail-closed", but tracing showed that function was DEAD CODE (the `Consensus` struct is never constructed in production; the live accept path is `add_block → is_valid_block`). The verification is now ACTUALLY wired into `is_valid_block` (after signature verification, before PoW), fail-closed from `FSCP_ACTIVATION_HEIGHT`, which is the sentinel `u64::MAX` until QCP-019's own Phase-4 governance vote activates it — the vote transport itself (Phase-1/2: round timeouts, vote aggregation, slashing conditions) does not exist yet, so enforcement is dormant by design and the chain runs probabilistic (PoW) finality exactly as before. Live-verified on the 3-node fleet: zero FSCP rejections, identical block-ID sets, treasury still accruing. 8 gadget unit tests + activation-gate semantics test pass. |
+| 1 | Consensus Safety | **60** | +40 | **Deterministic block IDs (2026-10-03)**: `compute_block_id` no longer commits ML-DSA-65 signature bytes (hedged signing → per-node genesis divergence, observed live A `0e3029…` vs B `b3c36e…`); the ID commits to the signing digest + signer pubkey. Golden vector updated; determinism tests assert signature-independence + tamper still caught by `verify_signature`. **Two nodes bootstrap to the byte-identical genesis.** **FSCP finality gadget (QCP-019) — Phase-1 transport COMPLETE (2026-10-09, commit cb26db257)**: the previous row claimed the gadget was "wired into consensus.rs::validate_block — fail-closed", but tracing showed that function was DEAD CODE (the `Consensus` struct is never constructed in production; the live accept path is `add_block → is_valid_block`). The verification is now ACTUALLY wired into `is_valid_block` (after signature verification, before PoW), fail-closed from `FSCP_ACTIVATION_HEIGHT`, which is the sentinel `u64::MAX` until QCP-019's own Phase-4 governance vote activates it. **Phase-1 vote transport now EXISTS** (commit cb26db257): dedicated `/finality_votes/1` gossip topic (meshed 3/3 live), `FINALITY_VOTE=6` protobuf payload, `FsVoteEnvelope` signed with ML-DSA-65 over a domain-separated preimage (`QANTO\0FSCP-VOTE\0` ‖ height ‖ block hash) that binds the vote to a specific (height, block) — cross-message replay impossible; receivers verify against the validator's REGISTERED genesis public key (never self-reported) and aggregate toward the 2/3 stake supermajority with cross-bucket double-vote equivocation detection and slashable-evidence tracking (`FsFinalityAggregator`). All of it is INERT while the activation height is the sentinel — the vote task wakes, sees finality inactive, sleeps; zero vote traffic live-verified on 55,416 identical blocks ×3 nodes, zero forks. Phase-2 (round timeouts, aggregation network mechanics at scale) and Phase-3 (slashing enforcement on-chain) remain future work. 10 FSCP tests total in finality_gadget.rs (2 new this commit: signature/identity binding, aggregator stake/equivocation/idempotency/certificate; plus the pre-existing gadget + activation-gate semantics tests). |
 | 2 | Consensus Liveness | **70** | +45 | Stale-tip race + fee-floor unification (v1.5). **Mine-after-sync gate (2026-10-03)**: peer-configured nodes start mining-gated (`sync_backlog` counter shared via `OnceLock`); the block creator skips candidates while sync blocks are parked, and the gate drains as parked blocks apply or a clean sync round completes — a joining node extends the peer's chain instead of forking at genesis (containment mode makes a genesis fork unmergeable). **Delta state sync (2026-10-08, NET-003 liveness core)**: `RequestState` now carries the requester's tip on the wire; a peer that is ahead serves only the blocks above it (1 chunk for a node that restarts near the tip, vs 1,111 full-chain chunks), full-chain fallback for an unknown/divergent tip, and a 45s periodic re-request heals a node that misses a block without a reconnect. Two liveness blockers fixed during live verification: the swarm build no longer reads raw resolv.conf (libp2p `with_websocket` hardcodes system DNS — a transient macOS `fe80::1%en0` entry permanently degraded nodes to solo mode), and the state-sync rate limiter no longer blacklists healthy peers mid-sync (5→25 msg/s). **Live: the previously permanently stalled 3-node network converged to identical block-ID sets at 46k+ blocks, still producing, zero forks.** 2-node consensus: identical blocks at identical heights across 2,700+ blocks. |
 | 2b | Pipeline Liveness | **45** | +45 | Three concurrency defects fixed after live stall diagnosis (v1.5). **SAGA stack-overflow fix (2026-10-01, reproduced 3× before fix)**: the epoch-evolution future is huge-by-value and overflowed tokio's 2 MB worker stack (fatal abort at epochs 75/160/215/465); now runs via `spawn_blocking` + 16 MB worker stacks (`Builder::new_multi_thread().thread_stack_size(16_777_216)` in `bin/qanto.rs`). 10-min stable run: 618 epochs/1,236 blocks/0 crashes. |
 | 3 | Determinism | **45** | +25 | **Block IDs are now deterministic across nodes** (signature bytes removed from the ID commitment — ML-DSA-65 hedged signing is non-deterministic). Signing-digest golden vector unchanged; block-ID golden vector updated. 10/10 determinism tests. |
@@ -76,7 +76,7 @@
 | Pending-parents cascading drain | ✅ the genesis (loaded from persistence, never via `add_block`) now seeds the drain — first sync chunk applies (was: 1,507 parked, 0 applied) |
 | **Stake-weighted leader selection (2026-10-05)** | ✅ rotation table built from registered stake (`clamp(stake/MIN_VALIDATOR_STAKE, 1, cap)`), largest-reserve interleave, 1,000-slot cap; equal stakes degenerate byte-identically to round-robin; 4 deterministic unit tests |
 | **Live 3-node run on the weighted schedule** | ✅ all three nodes log the same `3 validators, 6 slots (stake-weighted)` table; **44,430 blocks with identical block-ID sets** (A∩C = 44,430/44,430; A⊂B, C⊂B with B one block ahead) — zero forks |
-| Tests | ✅ 1,480 workspace / 0 failed; clippy 0 errors |
+| Tests | ✅ 1,482 workspace / 0 failed; clippy 0 errors |
 
 ---
 
@@ -103,13 +103,18 @@ python3 -c "import json; d=json.load(open('config/genesis.json')); print(f'proto
 ### 3.2 F-007: BFT Finality (FSCP) ✅ RESOLVED
 
 **Files:**
-- `Protocol_Core/qanto-node/src/finality_gadget.rs` — 520 lines, `FsFinalityGadget`, `verify_block_finality`, `extract_validator_stakes`, `decode_finality_proof`, 8 tests
+- `Protocol_Core/qanto-node/src/finality_gadget.rs` — 520 lines, `FsFinalityGadget`, `verify_block_finality`, `extract_validator_stakes`, `decode_finality_proof`, 8 tests; **+ Phase-1 vote transport (commit cb26db257)**: `sign_finality_vote`/`verify_finality_vote_signature` (ML-DSA-65 over domain-separated preimage `QANTO\0FSCP-VOTE\0` ‖ height(8 BE) ‖ block hash(32)), `FsVoteEnvelope`, `FsFinalityAggregator` (2/3 stake-weighted aggregation, cross-bucket double-vote equivocation detection, certificate builder) — 10 FSCP tests total (2 new this commit)
 - `Protocol_Core/qanto-node/src/consensus.rs` — lines 154-179: FSCP block validation, fail-closed
 - `Protocol_Core/qanto-node/src/lib.rs` — line 10: `pub mod finality_gadget;`
+- `Protocol_Core/qanto-node/src/p2p.rs` — `/finality_votes/1` gossip topic, `FINALITY_VOTE=6` protobuf payload, `FinalityVoteFromPeer` decode arm, `BroadcastFinalityVote` command
+- `Protocol_Core/qanto-node/src/node.rs` — registered-key verification of received votes (never self-reported), aggregation toward certificates, per-height vote-broadcast task (inert at sentinel)
 
 **Verification:**
 ```bash
-test result: ok. 8 passed; 0 failed; 0 ignored; 251 filtered out
+# FSCP test set:
+test result: ok. 10 passed; 0 failed; 0 ignored; 294 filtered out
+# Live 3-node fleet at sentinel: finality topic meshed 3/3, zero vote
+# traffic, 55,416 identical block-ID sets ×3, zero forks, treasury accruing.
 ```
 
 ### 3.3 F-012: External Crypto Dependencies Removed ✅ RESOLVED
