@@ -1072,14 +1072,34 @@ impl QantoBlock {
         // declared reward = transferred fees + base block subsidy.
         let base_subsidy = crate::QANTO_SCALE * 100;
         let total_reward = reward.saturating_add(base_subsidy);
+        // QCP-015: mirror the production treasury split — 10% of the reward to
+        // the canonical on-chain treasury, the exact remainder to the producer
+        // — but only from TREASURY_ACTIVATION_HEIGHT, matching the activation
+        // gate in both validation sites. Pre-activation test blocks keep the
+        // historical single-output coinbase.
+        let (treasury_share, producer_share) = if crate::treasury::treasury_active_at(self.height)
+        {
+            crate::treasury::split_reward(total_reward)
+        } else {
+            (0, total_reward)
+        };
+        let treasury_address = crate::treasury::treasury_address_v2(network_chain_id);
+        let mut coinbase_outputs = vec![Output {
+            address: reward_address.clone(),
+            amount: producer_share,
+            homomorphic_encrypted: HomomorphicEncrypted::default(),
+        }];
+        if treasury_share > 0 {
+            coinbase_outputs.push(Output {
+                address: treasury_address,
+                amount: treasury_share,
+                homomorphic_encrypted: HomomorphicEncrypted::default(),
+            });
+        }
         let coinbase = Transaction::new_coinbase(
             reward_address.clone(),
             total_reward,
-            vec![Output {
-                address: reward_address,
-                amount: total_reward,
-                homomorphic_encrypted: HomomorphicEncrypted::default(),
-            }],
+            coinbase_outputs,
             signing_key,
             network_chain_id,
             Self::compute_coinbase_context(
@@ -3635,12 +3655,25 @@ impl QantoDAG {
         // Fee policy during containment is exact: all fees go to the producer.
         // Ecosystem/development funds belong in the V2 genesis allocation,
         // never in a node-local configurable coinbase percentage.
+        // QCP-015 treasury routing (activates at TREASURY_ACTIVATION_HEIGHT):
+        // a fixed 10% of the coinbase (subsidy + fees) is paid to the
+        // canonical on-chain treasury account; the producer keeps the exact
+        // remainder. Deterministic integer math; shares always sum to `reward`
+        // so the downstream `total_coinbase_output == block.reward` validation
+        // is unchanged. Pre-activation heights keep the single-output coinbase.
+        // dev_fee stays 0 during containment — ecosystem/development funds
+        // live in the V2 genesis allocation, not a node-local coinbase fee.
+        let treasury_fee = if crate::treasury::treasury_active_at(height) {
+            crate::treasury::split_reward(reward).0
+        } else {
+            0
+        };
         let dev_fee = 0u128;
-        // Ensure validator_amount + dev_fee equals reward exactly by adjusting
-        // validator_amount This prevents rounding discrepancies that cause
-        // reward mismatch errors
-        let validator_amount = reward.saturating_sub(dev_fee);
-        let mut coinbase_outputs = Vec::with_capacity(2);
+        let validator_amount = reward
+            .checked_sub(treasury_fee)
+            .and_then(|rest| rest.checked_sub(dev_fee))
+            .ok_or_else(|| QantoDAGError::InvalidBlock("Coinbase split underflow".to_string()))?;
+        let mut coinbase_outputs = Vec::with_capacity(3);
         coinbase_outputs.push(Output {
             address: reward_address.clone(),
             amount: validator_amount,
@@ -3649,6 +3682,15 @@ impl QantoDAG {
                 &public_key_material,
             ),
         });
+        if treasury_fee > 0 {
+            let treasury_address =
+                crate::treasury::treasury_address_v2(network_chain_id).to_string();
+            coinbase_outputs.push(Output {
+                address: treasury_address.clone(),
+                amount: treasury_fee,
+                homomorphic_encrypted: HomomorphicEncrypted::new(treasury_fee, &public_key_material),
+            });
+        }
         if dev_fee > 0 {
             coinbase_outputs.push(Output {
                 address: DEV_ADDRESS.to_string(),
@@ -3659,7 +3701,8 @@ impl QantoDAG {
 
         // Verify that outputs sum equals reward (should always be true now)
         let actual_coinbase_total = validator_amount
-            .checked_add(dev_fee)
+            .checked_add(treasury_fee)
+            .and_then(|sum| sum.checked_add(dev_fee))
             .ok_or_else(|| QantoDAGError::InvalidBlock("Coinbase sum overflow".to_string()))?;
         debug_assert_eq!(
             actual_coinbase_total, reward,
@@ -4105,8 +4148,24 @@ impl QantoDAG {
         }
 
         // Validate outputs distribution according to consensus dev fee rate rules
+        // QCP-015: from TREASURY_ACTIVATION_HEIGHT the coinbase carries the
+        // canonical treasury output (10% of the reward); the producer output
+        // is the exact remainder. Pre-activation blocks keep the historical
+        // single-output rule so the existing chain replays unchanged. dev_fee
+        // stays 0 during containment.
         let expected_dev_fee = 0u128;
-        let expected_validator_amount = expected_reward_total.saturating_sub(expected_dev_fee);
+        let expected_treasury_share = if crate::treasury::treasury_active_at(block.height) {
+            crate::treasury::split_reward(expected_reward_total).0
+        } else {
+            0
+        };
+        let expected_validator_amount = expected_reward_total
+            .saturating_sub(expected_treasury_share)
+            .saturating_sub(expected_dev_fee);
+        let expected_treasury_address = crate::treasury::treasury_address_v2(
+            crate::transaction::GLOBAL_CHAIN_ID.load(Ordering::Relaxed) as u32,
+        )
+        .to_string();
 
         if expected_dev_fee > 0 {
             if coinbase_tx.outputs.len() != 2 {
@@ -4130,6 +4189,32 @@ impl QantoDAG {
                     expected_validator_amount,
                     DEV_ADDRESS,
                     expected_dev_fee,
+                    coinbase_tx.outputs
+                )));
+            }
+        } else if expected_treasury_share > 0 {
+            // QCP-015: producer + treasury split, no dev fee during containment.
+            if coinbase_tx.outputs.len() != 2 {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase transaction must have exactly 2 outputs (producer + treasury), got {}",
+                    coinbase_tx.outputs.len()
+                )));
+            }
+            let has_validator_output = coinbase_tx.outputs.iter().any(|o| {
+                o.address == expected_reward_address && o.amount == expected_validator_amount
+            });
+            let has_treasury_output = coinbase_tx.outputs.iter().any(|o| {
+                o.address == expected_treasury_address
+                    && o.amount == expected_treasury_share
+            });
+            if !has_validator_output || !has_treasury_output {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase outputs incorrect (QCP-015 treasury split). Expected producer: {} ({}), \
+                     treasury: {} ({}). Outputs: {:?}",
+                    expected_reward_address,
+                    expected_validator_amount,
+                    expected_treasury_address,
+                    expected_treasury_share,
                     coinbase_tx.outputs
                 )));
             }
@@ -4698,7 +4783,21 @@ impl QantoDAG {
         }
 
         let expected_dev_fee = 0u128;
-        let expected_validator_amount = expected_reward_total.saturating_sub(expected_dev_fee);
+        // QCP-015: from TREASURY_ACTIVATION_HEIGHT fee-only blocks also route
+        // 10% of the (fee) reward to the canonical treasury; pre-activation
+        // blocks keep the historical single-output rule.
+        let expected_treasury_share = if crate::treasury::treasury_active_at(block.height) {
+            crate::treasury::split_reward(expected_reward_total).0
+        } else {
+            0
+        };
+        let expected_validator_amount = expected_reward_total
+            .saturating_sub(expected_treasury_share)
+            .saturating_sub(expected_dev_fee);
+        let expected_treasury_address = crate::treasury::treasury_address_v2(
+            crate::transaction::GLOBAL_CHAIN_ID.load(Ordering::Relaxed) as u32,
+        )
+        .to_string();
 
         if expected_dev_fee > 0 {
             if coinbase_tx.outputs.len() != 2 {
@@ -4722,6 +4821,32 @@ impl QantoDAG {
                     expected_validator_amount,
                     DEV_ADDRESS,
                     expected_dev_fee,
+                    coinbase_tx.outputs
+                )));
+            }
+        } else if expected_treasury_share > 0 {
+            if coinbase_tx.outputs.len() != 2 {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase transaction must have exactly 2 outputs (producer + treasury), got \
+                     {}",
+                    coinbase_tx.outputs.len()
+                )));
+            }
+            let has_validator_output = coinbase_tx.outputs.iter().any(|o| {
+                o.address == expected_reward_address && o.amount == expected_validator_amount
+            });
+            let has_treasury_output = coinbase_tx
+                .outputs
+                .iter()
+                .any(|o| o.address == expected_treasury_address && o.amount == expected_treasury_share);
+            if !has_validator_output || !has_treasury_output {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Coinbase outputs incorrect (QCP-015 treasury split). Expected producer: {} \
+                     ({}), treasury: {} ({}). Outputs: {:?}",
+                    expected_reward_address,
+                    expected_validator_amount,
+                    expected_treasury_address,
+                    expected_treasury_share,
                     coinbase_tx.outputs
                 )));
             }

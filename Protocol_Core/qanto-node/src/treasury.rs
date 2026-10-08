@@ -16,9 +16,27 @@ use serde::{Deserialize, Serialize};
 /// Treasury address (derived from protocol constants)
 pub const TREASURY_ADDRESS: &str = "qanto1treasury000000000000000000000000000000000";
 
-/// Treasury percentage of block reward (10%)
+/// Fraction of each coinbase paid to the treasury, in percent.
 pub const TREASURY_PERCENTAGE: u128 = 10;
+
+/// Denominator for [`TREASURY_PERCENTAGE`] (percent).
 pub const TREASURY_DENOMINATOR: u128 = 100;
+
+/// First block height whose coinbase MUST carry the treasury split
+/// (QCP-015 activation). Blocks BELOW this height follow the pre-treasury
+/// rule (single producer output) and remain valid — the historical chain
+/// replays unchanged. Blocks at/above MUST carry the producer + treasury
+/// outputs, at both the producer and both validation sites. This is the
+/// testnet activation height (first block produced after the 2026-10-08
+/// deployment); a future network sets its own value at genesis/governance
+/// time.
+pub const TREASURY_ACTIVATION_HEIGHT: u64 = 51_341;
+
+/// Whether a block at `height` follows the QCP-015 treasury coinbase rules.
+#[inline]
+pub fn treasury_active_at(height: u64) -> bool {
+    height >= TREASURY_ACTIVATION_HEIGHT
+}
 
 /// Governance parameters
 pub const PROPOSAL_VOTING_BLOCKS: u64 = 1000; // ~1 week at 1 block/min
@@ -275,6 +293,40 @@ impl Treasury {
     }
 }
 
+/// Derive the canonical on-chain treasury address for a network (QCP-015 §3).
+///
+/// The QCP draft's literal (`qanto1treasury…`) is a wallet-format placeholder;
+/// every real V2 account address on this chain is 64-char lowercase hex derived
+/// from a domain-separated QantoHasher preimage. The treasury follows the
+/// same canonical pattern with its own domain (`QANTO\0TREASURY\0`), binding
+/// the identity scheme version, the network chain id, and the signature
+/// suite, with a zero-length "key" so it can never collide with (or be
+/// replayed as) a key-derived account — key-derived identities require the
+/// 1952-byte ML-DSA-65 length and hash different length metadata.
+pub fn treasury_address_v2(network_chain_id: u32) -> String {
+    let mut hasher = my_blockchain::qanto_hash::QantoHasher::new();
+    hasher.update(b"QANTO\0TREASURY\0");
+    hasher.update(2u16.to_be_bytes()); // identity scheme version (v2)
+    hasher.update(network_chain_id.to_be_bytes());
+    hasher.update(0x0201u16.to_be_bytes()); // ML-DSA-65 suite id
+    hasher.update(0u32.to_be_bytes()); // zero-length key: protocol-owned, not key-derived
+    let bytes: [u8; 32] = hasher.finalize();
+    hex::encode(bytes)
+}
+
+/// Deterministic QCP-015 coinbase split: (treasury_share, producer_share).
+///
+/// `reward / 100 * 10` to the treasury, the exact remainder to the producer —
+/// integer-only, overflow-safe, and the shares always sum to `reward`, so
+/// the existing `total_coinbase_output == block.reward` consensus checks
+/// keep holding unchanged for any reward value (no dust, no rounding leak).
+#[inline]
+pub fn split_reward(reward: u128) -> (u128, u128) {
+    let treasury_share = (reward / TREASURY_DENOMINATOR).saturating_mul(TREASURY_PERCENTAGE);
+    let producer_share = reward - treasury_share;
+    (treasury_share, producer_share)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +431,52 @@ mod tests {
     fn test_deterministic_no_f64() {
         let share = Treasury::calculate_treasury_share(123456789);
         assert_eq!(share, 12345678); // 10% of 123456789
+    }
+
+    #[test]
+    fn treasury_address_v2_is_canonical_and_chain_bound() {
+        // 64-char lowercase hex, exactly like every other V2 account address.
+        let a = treasury_address_v2(1234);
+        assert_eq!(a.len(), 64);
+        assert!(a.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        // Stable across calls.
+        assert_eq!(a, treasury_address_v2(1234));
+        // Bound to the network chain id.
+        assert_ne!(a, treasury_address_v2(4321));
+    }
+
+    #[test]
+    fn split_reward_is_exact_for_all_shapes() {
+        // Round value: 10 / 90.
+        assert_eq!(split_reward(100), (10, 90));
+        // Zero.
+        assert_eq!(split_reward(0), (0, 0));
+        // Below denominator: treasury 0, producer keeps everything.
+        assert_eq!(split_reward(99), (0, 99));
+        // Non-round value: shares conserve the reward exactly (no dust).
+        let r: u128 = 123_456_789_012_345_678_901;
+        let (t, p) = split_reward(r);
+        assert_eq!(t + p, r);
+        assert_eq!(t, r / 100 * 10);
+        // u128::MAX must not panic.
+        let (t, p) = split_reward(u128::MAX);
+        assert_eq!(t.wrapping_add(p), u128::MAX);
+        // A real testnet coinbase: subsidy 100 QAN + 1 QAN fee = 101 QAN.
+        let reward: u128 = 101 * crate::QANTO_SCALE;
+        let (t, p) = split_reward(reward);
+        assert_eq!(t, reward / 10);
+        assert_eq!(t + p, reward);
+    }
+
+    #[test]
+    fn treasury_activation_boundary_is_exact() {
+        // One below activation: pre-treasury rule.
+        assert!(!treasury_active_at(TREASURY_ACTIVATION_HEIGHT - 1));
+        // At activation: treasury rule active.
+        assert!(treasury_active_at(TREASURY_ACTIVATION_HEIGHT));
+        // Genesis and all historical heights are pre-activation.
+        assert!(!treasury_active_at(0));
+        // Far future: still active.
+        assert!(treasury_active_at(u64::MAX));
     }
 }

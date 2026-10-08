@@ -1,6 +1,6 @@
 # Qanto Protocol — Final Scorecard
 
-**Document Version:** 1.9  
+**Document Version:** 2.0  
 **Last Updated:** 2026-10-08  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
@@ -11,13 +11,13 @@
 
 | Metric | Value |
 |---|---|
-| **Overall Readiness Score** | **92 / 100** |
+| **Overall Readiness Score** | **94 / 100** |
 | **Verdict** | **Private Testnet Ready** |
 | **Critical Open Findings** | 0 (F-001 through F-007 resolved) |
 | **High Open Findings** | ~33 (remaining from audit, non-critical) |
 | **Remediated Critical** | 21 (7 Phase 0 + 14 Phase 1) |
 | **Build** | ✅ Clean (0 errors, workspace); wallet GUI `npm run build` ✓; tauri `cargo build --release` ✓ |
-| **Tests** | ✅ 1,476 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), and the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback) |
+| **Tests** | ✅ 1,479 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback), and the QCP-015 treasury contract (canonical address, exact split, activation boundary) |
 | **External crypto** | ✅ k256/sha3/sha2/hmac/hkdf in relayer only (EVM bridge carve-out); zero in node/core/DAG |
 | **2-node consensus** | ✅ **LIVE-VERIFIED**: two nodes bootstrap to the byte-identical genesis, gossip mesh grafts (1 peer/topic), chunked state sync flows, and both nodes finalize **identical blocks at identical heights** (verified at h=935 and h=2709, byte-for-byte IDs) |
 | **3-node multi-validator consensus** | ✅ **LIVE-VERIFIED (2026-10-04)**: three nodes running three DISTINCT validator wallets (1 primary + 2 additional genesis validators) with deterministic leader rotation (`schedule[height % 3]`, height > 0) finalize **identical block IDs at identical heights, h=0..9,835, zero mismatches, multi-hour lockstep** |
@@ -46,7 +46,7 @@
 | 15 | Fee Sustainability | **20** | +10 | Fee floor UNIFIED to `MIN_TX_FEE = MIN_FEE_FLOOR = 1` base unit across mempool, pre-creation, and block paths (previously contradictory floors: mempool=1, block=100 — a fee-paying tx passed mempool then killed its whole block). Internal transfers (faucet) exempt; users pay the floor. |
 | 16 | Validator Economics | **50** | +45 | **Multi-validator genesis LIVE (2026-10-04, QCP-020 follow-up)**: genesis documents carry `additionalValidators` (each derive-checked from its own ML-DSA-65 key for this chain + duplicate-checked, fail-closed). Every node produces a byte-identical genesis regardless of which validator wallet it runs (the genesis block's validator identity comes from the document's primary validator). The DAG registers the full validator set (primary ∪ additional ∪ own). **Deterministic leader rotation**: `validator_schedule` (sorted set), leader = `schedule[height % N]` for height > 0 (genesis exempt — signed by the primary); `add_block` rejects non-leader blocks, the block creator skips non-designated heights. **Stake-weighted leader selection (2026-10-05)**: the rotation table is built from each validator's registered stake — slots = clamp(stake / MIN_VALIDATOR_STAKE, 1, cap), interleaved by largest-reserve (Bresenham) so heavy validators spread evenly rather than clustering; total table capped at 1,000 slots so a whale cannot explode or monopolise it; equal stakes degenerate byte-identically to the verified round-robin; `rebuild_validator_schedule()` is the hook for governance-driven stake updates. **Live 3-node verification: A (primary) + B (distinct) + C (distinct), weighted 6-slot table, 44,430 blocks, identical block-ID sets on all three nodes (A∩C = 44,430/44,430), zero forks.** Fork re-gate: 10 consecutive tip-mismatch rejections re-gate mining so a node that mined solo re-syncs onto the peer chain. Remaining: delegation-weighted stake (delegators' stake currently does not contribute to leader weight) and slashing are Phase-3. |
 | 17 | Fair-Launch Integrity | **20** | +10 | V2 genesis: 80% supply via emission, 20% prefund (15% EcoDev + 5% Liquidity). No 100% prefund. |
-| 18 | Treasury Sustainability | **0** | — | No change. |
+| 18 | Treasury Sustainability | **50** | +50 | **QCP-015 treasury routing LIVE (2026-10-08)**: every coinbase from `TREASURY_ACTIVATION_HEIGHT` pays a fixed 10% of the reward (subsidy + fees) to the canonical on-chain treasury account; the producer keeps the exact remainder. Deterministic integer split (`reward/100*10`, remainder to producer — shares always sum to the reward, so all existing reward-sum consensus checks hold unchanged). The treasury address is NOT a hardcoded literal (the QCP draft's `qanto1treasury…` placeholder was wallet-format text): it is derived via the domain-separated QantoHasher preimage (`QANTO\0TREASURY\0` ‖ scheme ‖ chain ‖ suite ‖ zero-length key), the same canonical pattern as every V2 account address, so it is replay-proof across networks and cannot collide with key-derived accounts. Enforced at THREE sites: the block producer (builds the 2-output coinbase) and BOTH coinbase validation paths (pre-flight + V2), all gated on the activation height so the entire pre-treasury chain replays unchanged — the first live attempt WITHOUT the gate correctly rejected historical blocks and was fixed before commit (hard-fork hazard caught by live verification). **Live evidence: the 3-node network crossed activation height 51,341 cleanly and produced 900+ treasury-era blocks in lockstep; treasury balance accrued on-chain to 6,940+ QAN (10 QAN/block), queryable via `/balance/<treasury>` on all three nodes with identical sets at convergence.** The pre-existing `Treasury` struct's proposal/quorum/timelock governance remains available for disbursement policy once staking txs are enabled (still dead code pending branch-scoped atomic state). |
 
 ## 2b. P2P / Sync Verification (2026-10-03, live 2-node run)
 
@@ -76,7 +76,7 @@
 | Pending-parents cascading drain | ✅ the genesis (loaded from persistence, never via `add_block`) now seeds the drain — first sync chunk applies (was: 1,507 parked, 0 applied) |
 | **Stake-weighted leader selection (2026-10-05)** | ✅ rotation table built from registered stake (`clamp(stake/MIN_VALIDATOR_STAKE, 1, cap)`), largest-reserve interleave, 1,000-slot cap; equal stakes degenerate byte-identically to round-robin; 4 deterministic unit tests |
 | **Live 3-node run on the weighted schedule** | ✅ all three nodes log the same `3 validators, 6 slots (stake-weighted)` table; **44,430 blocks with identical block-ID sets** (A∩C = 44,430/44,430; A⊂B, C⊂B with B one block ahead) — zero forks |
-| Tests | ✅ 1,476 workspace / 0 failed; clippy 0 errors |
+| Tests | ✅ 1,479 workspace / 0 failed; clippy 0 errors |
 
 ---
 
@@ -239,7 +239,7 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 |---|---|---|
 | Economic model third-party review | Fee Sustainability | +30 |
 | 30-day stability test | Consensus Liveness | +20 |
-| Treasury implementation (QCP-015) | Treasury Sustainability | +40 |
+| Treasury DISBURSEMENT governance (routing is DONE and live-verified 2026-10-08) | Treasury Sustainability | +20 |
 | Validator economics activation | Validator Economics | +35 |
 
 > **RESOLVED (2026-10-08) — the state-sync liveness defect described here on 2026-10-05

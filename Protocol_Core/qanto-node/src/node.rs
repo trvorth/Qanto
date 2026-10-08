@@ -1425,6 +1425,26 @@ impl Node {
                                         "Delta state request from peer at height {tip_height}: local \
                                          chain is not ahead, nothing to serve"
                                     );
+                                    // CAUGHT-UP ACK: publish an empty SyncResponse so
+                                    // the requester can release its mine-after-sync
+                                    // gate. Under delta sync a caught-up network is
+                                    // SILENT — without this ack the requester never
+                                    // processes a sync round and its gate never drains
+                                    // (observed live: all three nodes stuck mining-gated
+                                    // at the shared tip, each waiting for a "first sync"
+                                    // that carries nothing). A 0-block response is a
+                                    // legitimate "you are up to date" signal.
+                                    let empty: HashMap<String, QantoBlock> = HashMap::new();
+                                    let ack_cmd =
+                                        P2PCommand::BroadcastState(empty, HashMap::new());
+                                    if let Err(e) = p2p_tx_clone.send(ack_cmd).await {
+                                        error!("Failed to send caught-up ack: {e}");
+                                    } else {
+                                        info!(
+                                            "Caught-up ack to peer at height {tip_height}: \
+                                             nothing to serve"
+                                        );
+                                    }
                                 }
                                 Some(delta_blocks) => {
                                     let served = delta_blocks.len();

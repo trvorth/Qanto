@@ -1390,8 +1390,24 @@ impl P2PServer {
                 .await
             }
             P2PCommand::BroadcastState(blocks, utxos) => {
-                Self::broadcast_state_in_chunks(self, blocks, utxos).await;
-                Ok(())
+                if blocks.is_empty() {
+                    // CAUGHT-UP ACK (QCP delta sync): an intentionally EMPTY
+                    // state snapshot — "you are up to date, nothing to serve".
+                    // The receiver's sync-round logic treats a 0-block
+                    // response as a clean sync and releases its
+                    // mine-after-sync gate. Without it, a caught-up network is
+                    // silent and a peer-configured node stays mining-gated
+                    // forever (observed live on all 3 nodes at a shared tip).
+                    self.broadcast_message(
+                        NetworkMessageData::State(blocks, utxos),
+                        4,
+                        "caught-up ack (empty state snapshot)",
+                    )
+                    .await
+                } else {
+                    Self::broadcast_state_in_chunks(self, blocks, utxos).await;
+                    Ok(())
+                }
             }
             P2PCommand::BroadcastCarbonCredential(cred) => {
                 let mut log_msg = String::with_capacity(18 + cred.id.len());
