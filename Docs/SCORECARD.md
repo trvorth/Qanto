@@ -1,7 +1,7 @@
 # Qanto Protocol — Final Scorecard
 
-**Document Version:** 1.8  
-**Last Updated:** 2026-10-05  
+**Document Version:** 1.9  
+**Last Updated:** 2026-10-08  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
 
@@ -11,13 +11,13 @@
 
 | Metric | Value |
 |---|---|
-| **Overall Readiness Score** | **91 / 100** |
+| **Overall Readiness Score** | **92 / 100** |
 | **Verdict** | **Private Testnet Ready** |
 | **Critical Open Findings** | 0 (F-001 through F-007 resolved) |
 | **High Open Findings** | ~33 (remaining from audit, non-critical) |
 | **Remediated Critical** | 21 (7 Phase 0 + 14 Phase 1) |
 | **Build** | ✅ Clean (0 errors, workspace); wallet GUI `npm run build` ✓; tauri `cargo build --release` ✓ |
-| **Tests** | ✅ 1,475 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65) and the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound) |
+| **Tests** | ✅ 1,476 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), and the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback) |
 | **External crypto** | ✅ k256/sha3/sha2/hmac/hkdf in relayer only (EVM bridge carve-out); zero in node/core/DAG |
 | **2-node consensus** | ✅ **LIVE-VERIFIED**: two nodes bootstrap to the byte-identical genesis, gossip mesh grafts (1 peer/topic), chunked state sync flows, and both nodes finalize **identical blocks at identical heights** (verified at h=935 and h=2709, byte-for-byte IDs) |
 | **3-node multi-validator consensus** | ✅ **LIVE-VERIFIED (2026-10-04)**: three nodes running three DISTINCT validator wallets (1 primary + 2 additional genesis validators) with deterministic leader rotation (`schedule[height % 3]`, height > 0) finalize **identical block IDs at identical heights, h=0..9,835, zero mismatches, multi-hour lockstep** |
@@ -29,7 +29,7 @@
 | # | Domain | Score / 100 | Change | Evidence |
 |---|--------|-------------|--------|----------|
 | 1 | Consensus Safety | **55** | +35 | FSCP finality gadget (QCP-019) wired into `consensus.rs::validate_block` — fail-closed, 8 tests pass. V2 genesis activated. **Deterministic block IDs (2026-10-03)**: `compute_block_id` no longer commits ML-DSA-65 signature bytes (hedged signing → per-node genesis divergence, observed live A `0e3029…` vs B `b3c36e…`); the ID commits to the signing digest + signer pubkey. Golden vector updated; determinism tests assert signature-independence + tamper still caught by `verify_signature`. **Two nodes now bootstrap to the byte-identical genesis.** |
-| 2 | Consensus Liveness | **55** | +30 | Stale-tip race + fee-floor unification (v1.5). **Mine-after-sync gate (2026-10-03)**: peer-configured nodes start mining-gated (`sync_backlog` counter shared via `OnceLock`); the block creator skips candidates while sync blocks are parked, and the gate drains as parked blocks apply or a clean sync round completes — a joining node extends the peer's chain instead of forking at genesis (containment mode makes a genesis fork unmergeable). **2-node consensus live: identical blocks at identical heights across 2,700+ blocks.** |
+| 2 | Consensus Liveness | **70** | +45 | Stale-tip race + fee-floor unification (v1.5). **Mine-after-sync gate (2026-10-03)**: peer-configured nodes start mining-gated (`sync_backlog` counter shared via `OnceLock`); the block creator skips candidates while sync blocks are parked, and the gate drains as parked blocks apply or a clean sync round completes — a joining node extends the peer's chain instead of forking at genesis (containment mode makes a genesis fork unmergeable). **Delta state sync (2026-10-08, NET-003 liveness core)**: `RequestState` now carries the requester's tip on the wire; a peer that is ahead serves only the blocks above it (1 chunk for a node that restarts near the tip, vs 1,111 full-chain chunks), full-chain fallback for an unknown/divergent tip, and a 45s periodic re-request heals a node that misses a block without a reconnect. Two liveness blockers fixed during live verification: the swarm build no longer reads raw resolv.conf (libp2p `with_websocket` hardcodes system DNS — a transient macOS `fe80::1%en0` entry permanently degraded nodes to solo mode), and the state-sync rate limiter no longer blacklists healthy peers mid-sync (5→25 msg/s). **Live: the previously permanently stalled 3-node network converged to identical block-ID sets at 46k+ blocks, still producing, zero forks.** 2-node consensus: identical blocks at identical heights across 2,700+ blocks. |
 | 2b | Pipeline Liveness | **45** | +45 | Three concurrency defects fixed after live stall diagnosis (v1.5). **SAGA stack-overflow fix (2026-10-01, reproduced 3× before fix)**: the epoch-evolution future is huge-by-value and overflowed tokio's 2 MB worker stack (fatal abort at epochs 75/160/215/465); now runs via `spawn_blocking` + 16 MB worker stacks (`Builder::new_multi_thread().thread_stack_size(16_777_216)` in `bin/qanto.rs`). 10-min stable run: 618 epochs/1,236 blocks/0 crashes. |
 | 3 | Determinism | **45** | +25 | **Block IDs are now deterministic across nodes** (signature bytes removed from the ID commitment — ML-DSA-65 hedged signing is non-deterministic). Signing-digest golden vector unchanged; block-ID golden vector updated. 10/10 determinism tests. |
 | 4 | Supply Integrity | **40** | +30 | V2 genesis activated: ACTIVATION_HEIGHT=1, 2 accounts (3.15B EcoDev + 1.05B Liquidity), protocolVersion=2, maxSupply=21B. |
@@ -76,7 +76,7 @@
 | Pending-parents cascading drain | ✅ the genesis (loaded from persistence, never via `add_block`) now seeds the drain — first sync chunk applies (was: 1,507 parked, 0 applied) |
 | **Stake-weighted leader selection (2026-10-05)** | ✅ rotation table built from registered stake (`clamp(stake/MIN_VALIDATOR_STAKE, 1, cap)`), largest-reserve interleave, 1,000-slot cap; equal stakes degenerate byte-identically to round-robin; 4 deterministic unit tests |
 | **Live 3-node run on the weighted schedule** | ✅ all three nodes log the same `3 validators, 6 slots (stake-weighted)` table; **44,430 blocks with identical block-ID sets** (A∩C = 44,430/44,430; A⊂B, C⊂B with B one block ahead) — zero forks |
-| Tests | ✅ 1,475 workspace / 0 failed; clippy 0 errors |
+| Tests | ✅ 1,476 workspace / 0 failed; clippy 0 errors |
 
 ---
 
@@ -241,18 +241,27 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 | 30-day stability test | Consensus Liveness | +20 |
 | Treasury implementation (QCP-015) | Treasury Sustainability | +40 |
 | Validator economics activation | Validator Economics | +35 |
-| **State-sync from-peers liveness at scale (OPEN)** | Consensus Liveness | +15 |
 
-> **Known open defect (2026-10-05, characterized not fixed):** a node that restarts
-> while its peers are ahead resyncs by receiving the **full chain from genesis** in
-> 40-block chunks (1,111 chunks at 44k blocks). The broadcast restarts before the
-> requester reaches the tip, so the newest block never arrives, the requester's
-> `Added/Parked` counts stay 0, and — because the leader for the next height cannot
-> produce without that parent — the network stalls. Live evidence: A and C correctly
-> SKIP height 44430 (leader `0ecfe262` = B); B already holds 44430 (tip 44,430) but
-> A/C remain at 44,429 with 680 "already exists" while 17 sync rounds report Added 0.
-> **Fix direction:** carry the requester's tip height in `RequestState` and have the
-> responder send only blocks above it (instead of always chunking from genesis).
+> **RESOLVED (2026-10-08) — the state-sync liveness defect described here on 2026-10-05
+> is FIXED and live-verified.** Delta state sync (NET-003's liveness core):
+> `RequestState` now publishes a signed wire request carrying the requester's tip
+> (`StateRequest { tip_block_id, tip_height }`, protobuf `STATE_REQUEST = 5`);
+> a responder that is ahead serves ONLY the blocks above that height via
+> `QantoDAG::state_sync_delta` (clean graft), with a full-chain fallback for an
+> unknown/divergent tip, and a 45s periodic re-request so a node that misses a block
+> self-heals without waiting for a reconnect. Two further liveness bugs found and
+> fixed during live verification: (a) libp2p 0.56 `SwarmBuilder::with_websocket`
+> hardcodes raw system DNS — a transient macOS `fe80::1%en0` resolv.conf entry
+> failed the ENTIRE swarm build and the node degraded to solo mode permanently;
+> the WS transport is now composed over the sanitized DNS resolver; (b) the
+> state-sync rate limiter (5 msg/s per peer) blacklisted healthy peers mid-sync
+> (a legitimate sync burst exceeds it) — raised to 25/s. **Live evidence
+> (2026-10-08, 3 nodes, persisted 44k-block chains): the previously permanently
+> stalled network now converges — 46,207 blocks, identical block-ID sets on all
+> three nodes, zero forks, zero blacklists, chain still producing; a node one
+> block behind heals within one 45s delta round instead of stalling forever.**
+> Remaining in this domain (unchanged): authenticated snapshot sync (peer UTXOs
+> are still discarded at the accept path — containment intact).
 
 ---
 

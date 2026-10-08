@@ -398,6 +398,18 @@ pub struct BalanceUpdate {
     #[prost(uint64, tag = "3")]
     pub timestamp: u64,
 }
+/// A state-sync request. `tip_block_id`/`tip_height` describe the requester's
+/// current chain tip. A responder that is AHEAD of the requester answers with
+/// only the blocks above `tip_height` (a clean graft onto `tip_block_id`), or
+/// with its full chain if the requester's tip is unknown / on another branch.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StateRequest {
+    #[prost(string, tag = "1")]
+    pub tip_block_id: ::prost::alloc::string::String,
+    #[prost(uint64, tag = "2")]
+    pub tip_height: u64,
+}
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Utxo {
@@ -537,6 +549,9 @@ pub enum P2pPayloadType {
     State = 2,
     TransactionBatch = 3,
     Credential = 4,
+    /// State-sync request (delta sync): the requester advertises its current tip
+    /// and a responder serves only the blocks above it.
+    StateRequest = 5,
 }
 impl P2pPayloadType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -550,6 +565,7 @@ impl P2pPayloadType {
             P2pPayloadType::State => "STATE",
             P2pPayloadType::TransactionBatch => "TRANSACTION_BATCH",
             P2pPayloadType::Credential => "CREDENTIAL",
+            P2pPayloadType::StateRequest => "STATE_REQUEST",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -560,6 +576,7 @@ impl P2pPayloadType {
             "STATE" => Some(Self::State),
             "TRANSACTION_BATCH" => Some(Self::TransactionBatch),
             "CREDENTIAL" => Some(Self::Credential),
+            "STATE_REQUEST" => Some(Self::StateRequest),
             _ => None,
         }
     }

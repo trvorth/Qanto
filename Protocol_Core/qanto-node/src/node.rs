@@ -1404,31 +1404,48 @@ impl Node {
                             }
                         }
                         P2PCommand::RequestState => {
-                            info!("Received RequestState command, broadcasting current state");
-
-                            // Collect current blocks from DAG as HashMap
-                            let blocks: HashMap<String, QantoBlock> = dag_clone
-                                .blocks
-                                .iter()
-                                .map(|entry| (entry.key().clone(), entry.value().clone()))
-                                .collect();
-
-                            // Collect current UTXOs
-                            let utxos = {
-                                let utxos_reader = utxos_clone.read().await;
-                                utxos_reader.clone()
-                            };
-
-                            // Send BroadcastState command with current state (tuple syntax)
-                            let broadcast_cmd = P2PCommand::BroadcastState(blocks, utxos);
-                            if let Err(e) = p2p_tx_clone.send(broadcast_cmd).await {
-                                error!("Failed to send BroadcastState command: {}", e);
-                            } else {
-                                info!(
-                                    "Successfully sent state broadcast with {} blocks and {} UTXOs",
-                                    dag_clone.blocks.len(),
-                                    utxos_clone.read().await.len()
-                                );
+                            // Connection-triggered catch-up. Forward to the P2P
+                            // loop, which publishes a DELTA request carrying this
+                            // node's current tip; peers that are ahead answer
+                            // with only the blocks above it (NET-003).
+                            if let Err(e) = p2p_tx_clone.send(P2PCommand::RequestState).await {
+                                error!("Failed to forward RequestState to the P2P server: {e}");
+                            }
+                        }
+                        P2PCommand::StateRequestFromPeer {
+                            tip_block_id,
+                            tip_height,
+                        } => {
+                            // A peer advertised its tip. Serve the blocks above it
+                            // (or the full chain when its tip is unknown / on
+                            // another branch — see QantoDAG::state_sync_delta).
+                            match dag_clone.state_sync_delta(&tip_block_id, tip_height) {
+                                None => {
+                                    debug!(
+                                        "Delta state request from peer at height {tip_height}: local \
+                                         chain is not ahead, nothing to serve"
+                                    );
+                                }
+                                Some(delta_blocks) => {
+                                    let served = delta_blocks.len();
+                                    let blocks: HashMap<String, QantoBlock> = delta_blocks
+                                        .into_iter()
+                                        .map(|b| (b.id.clone(), b))
+                                        .collect();
+                                    let utxos = {
+                                        let utxos_reader = utxos_clone.read().await;
+                                        utxos_reader.clone()
+                                    };
+                                    let broadcast_cmd = P2PCommand::BroadcastState(blocks, utxos);
+                                    if let Err(e) = p2p_tx_clone.send(broadcast_cmd).await {
+                                        error!("Failed to send delta state broadcast: {e}");
+                                    } else {
+                                        info!(
+                                            "Serving delta state to a peer at height {tip_height}: \
+                                             {served} blocks"
+                                        );
+                                    }
+                                }
                             }
                         }
                         _ => { /* Ignore other command types not relevant to this processor */ }

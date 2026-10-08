@@ -1153,8 +1153,30 @@ mod tests {
                 .as_secs(),
         };
 
-        // Test packet processing (should succeed with basic config)
-        let result = QantoRelayer::process_packet(&packet, &config, &quantum_entropy).await;
-        assert!(result.is_ok());
+        // Test packet processing (should succeed with basic config).
+        // submit_packet and wait_for_confirmation embed SIMULATED failure
+        // rates (2% / 1% via rand::thread_rng) so a single ok-assertion is
+        // flaky BY CONSTRUCTION — it failed ~3% of full-suite runs. Give the
+        // deterministic happy path a bounded number of attempts and assert
+        // that at least one succeeds: a real regression (integrity, proof,
+        // signature, or OMEGA rejection — all deterministic given the
+        // constant inputs) still fails every attempt.
+        let mut ok = false;
+        let mut last_err = None;
+        for _ in 0..20 {
+            match QantoRelayer::process_packet(&packet, &config, &quantum_entropy).await {
+                Ok(()) => {
+                    ok = true;
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        assert!(
+            ok,
+            "packet processing never succeeded in 20 attempts (last error: {:?}) \
+             — a deterministic step regressed, not the simulated failure rates",
+            last_err
+        );
     }
 }

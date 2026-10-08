@@ -2114,6 +2114,48 @@ impl QantoDAG {
         self.blocks.get(block_id).map(|entry| entry.value().clone())
     }
 
+    /// Compute the block set to serve a peer whose chain tip is
+    /// `requester_tip_id` at `requester_tip_height` (delta state sync).
+    ///
+    /// Returns:
+    /// - `None` when we hold nothing above the requester's height (nothing to send);
+    /// - the blocks ABOVE the requester's tip when our chain grafts cleanly onto
+    ///   it (the lowest block's parent is exactly `requester_tip_id`);
+    /// - the FULL chain when the requester's tip is unknown or on another branch
+    ///   (fallback: the receiver's pending-parents machinery parks what it cannot
+    ///   apply immediately and drains it in ancestor order).
+    ///
+    /// Blocks are height-ascending so a receiver can apply them in ancestor order
+    /// as the chunks arrive.
+    pub fn state_sync_delta(
+        &self,
+        requester_tip_id: &str,
+        requester_tip_height: u64,
+    ) -> Option<Vec<QantoBlock>> {
+        let sort_key = |b: &QantoBlock| (b.height, b.timestamp);
+        let mut above: Vec<QantoBlock> = self
+            .blocks
+            .iter()
+            .filter(|e| e.value().height > requester_tip_height)
+            .map(|e| e.value().clone())
+            .collect();
+        if above.is_empty() {
+            return None;
+        }
+        above.sort_by_key(sort_key);
+        let grafts = above
+            .first()
+            .is_some_and(|b| b.parents.iter().any(|p| p == requester_tip_id));
+        if grafts {
+            return Some(above);
+        }
+        // Unknown/divergent tip: serve the whole chain so the receiver can park
+        // the blocks it cannot apply yet and graft from the common ancestor.
+        let mut all: Vec<QantoBlock> = self.blocks.iter().map(|e| e.value().clone()).collect();
+        all.sort_by_key(sort_key);
+        Some(all)
+    }
+
     pub async fn get_blocks_paginated(&self, limit: usize, offset: usize) -> Vec<QantoBlock> {
         self.blocks
             .iter()
@@ -8540,6 +8582,56 @@ mod determinism_tests {
         }
         // Sorted-ID order dominates: v-a first.
         assert_eq!(first[0], "v-a", "sorted by validator ID");
+    }
+
+    #[test]
+    fn state_sync_delta_serves_only_blocks_above_a_clean_tip() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        // Chain: g(0) <- a(1) <- b(2) <- c(3)
+        let mut g = QantoBlock::new_test_block("g".to_string());
+        g.height = 0;
+        g.parents = vec![];
+        dag.blocks.insert(g.id.clone(), g.clone());
+        let mut a = QantoBlock::new_test_block("a".to_string());
+        a.height = 1;
+        a.parents = vec![g.id.clone()];
+        dag.blocks.insert(a.id.clone(), a.clone());
+        let mut b = QantoBlock::new_test_block("b".to_string());
+        b.height = 2;
+        b.parents = vec![a.id.clone()];
+        dag.blocks.insert(b.id.clone(), b.clone());
+        let mut c = QantoBlock::new_test_block("c".to_string());
+        c.height = 3;
+        c.parents = vec![b.id.clone()];
+        dag.blocks.insert(c.id.clone(), c.clone());
+
+        // DELTA: requester sits at b (height 2) on our own chain -> exactly [c].
+        let delta = dag.state_sync_delta(&b.id, 2).expect("delta");
+        assert_eq!(delta.len(), 1, "only the block above the requester's tip");
+        assert_eq!(delta[0].id, c.id);
+        assert_eq!(delta[0].height, 3);
+
+        // CAUGHT UP: requester at our tip -> nothing to send (None, not an
+        // empty broadcast: this is the O(1) fast path that keeps a synced
+        // network from re-flooding anything).
+        assert!(dag.state_sync_delta(&c.id, 3).is_none());
+
+        // FRESH: requester holds only genesis -> every block above it, ascending.
+        let delta = dag.state_sync_delta(&g.id, 0).expect("delta");
+        assert_eq!(
+            delta.iter().map(|b| b.height).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "ascending so chunks apply in ancestor order"
+        );
+
+        // DIVERGENT: requester's tip is not on our chain -> full-chain fallback
+        // (the receiver parks what it cannot apply and grafts at the ancestor).
+        let delta = dag.state_sync_delta("not-on-this-chain", 2).expect("fallback");
+        assert_eq!(delta.len(), 4, "full chain on an unknown tip");
+        assert_eq!(
+            delta.iter().map(|b| b.height).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
     }
 }
 

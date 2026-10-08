@@ -40,6 +40,7 @@ use libp2p::{
 };
 use my_blockchain::qanto_hash;
 use nonzero_ext::nonzero;
+use libp2p::core::Transport as _;
 use prometheus::{register_int_counter, IntCounter};
 use prost::Message;
 use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey};
@@ -50,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{
     sync::{mpsc, RwLock},
-    time::interval,
+    time::{interval, interval_at},
 };
 use tracing::{error, info, instrument, warn};
 
@@ -168,7 +169,12 @@ pub enum NetworkMessageData {
     Transaction(Transaction),
     TransactionBatch(Vec<Transaction>),
     State(HashMap<String, QantoBlock>, HashMap<String, UTXO>),
-    StateRequest,
+    /// Delta state-sync request: the requester's current tip. A responder
+    /// that is ahead answers with only the blocks above `tip_height`.
+    StateRequest {
+        tip_block_id: String,
+        tip_height: u64,
+    },
     CarbonOffsetCredential(CarbonOffsetCredential),
 }
 
@@ -457,6 +463,12 @@ pub enum P2PCommand {
     BroadcastTransaction(Transaction),
     BroadcastTransactionBatch(Vec<Transaction>),
     RequestState,
+    /// A peer's delta state-sync request, decoded from the wire. The node
+    /// command processor answers it with only the blocks above the peer's tip.
+    StateRequestFromPeer {
+        tip_block_id: String,
+        tip_height: u64,
+    },
     BroadcastState(HashMap<String, QantoBlock>, HashMap<String, UTXO>),
     BroadcastCarbonCredential(CarbonOffsetCredential),
     SyncResponse {
@@ -630,6 +642,23 @@ impl P2PServer {
             qds: qds_behaviour,
         };
 
+        // Transport composition (custom, NOT SwarmBuilder::with_websocket —
+        // see the DNS note below):
+        //   tcp -> noise -> yamux                       (direct dial path)
+        //   or_transport
+        //   dns(tcp) -> websocket -> noise -> yamux      (ws/wss dial path)
+        // Both DNS layers use the SANITIZED resolver config; libp2p 0.56's
+        // with_dns_config/with_websocket pair cannot express this because
+        // with_websocket hardcodes libp2p_dns::tokio::Transport::system,
+        // which reads /etc/resolv.conf RAW — a transient macOS zone-indexed
+        // nameserver (fe80::1%en0) then fails the ENTIRE swarm build with
+        // "invalid IP address syntax" and the node permanently degrades to
+        // solo mode after 5 retries (observed live on all 3 fleet nodes).
+        // NOTE: TcpPhase::with_other_transport drops the TCP transport, so
+        // the WS transport here IS the complete dial path: a plain TCP
+        // multiaddr (/ip4/…/tcp/…) dials fine through the WS transport's
+        // inner tcp layer (ws upgrade is negotiated per-connection only when
+        // the address carries /ws or /wss).
         let mut swarm = SwarmBuilder::with_existing_identity(config.local_keypair)
             .with_tokio()
             .with_tcp(
@@ -638,10 +667,25 @@ impl P2PServer {
                 yamux::Config::default,
             )
             .map_err(|e| P2PError::SwarmBuild(format!("TCP error: {:?}", e)))?
-            .with_dns_config(Self::sanitized_system_dns_config(), Default::default())
-            .with_websocket(noise::Config::new, yamux::Config::default)
-            .await
-            .map_err(|e| P2PError::SwarmBuild(format!("Websocket error: {:?}", e)))?
+            .with_other_transport(
+                |key| -> Result<
+                    _,
+                    Box<dyn std::error::Error + Send + Sync>,
+                > {
+                    let ws_dns = libp2p::dns::tokio::Transport::custom(
+                        libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default()),
+                        Self::sanitized_system_dns_config(),
+                        Default::default(),
+                    );
+                    let ws = libp2p::websocket::Config::new(ws_dns)
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(noise::Config::new(key)?)
+                        .multiplex(yamux::Config::default())
+                        .map(|(p, c), _| (p, libp2p::core::muxing::StreamMuxerBox::new(c)));
+                    Ok(ws)
+                },
+            )
+            .map_err(|e| P2PError::SwarmBuild(format!("Websocket transport error: {e:?}")))?
             .with_behaviour(|_key| Ok(behaviour))
             .map_err(|e| {
                 let e_str = format!("{e:?}");
@@ -884,12 +928,28 @@ impl P2PServer {
         // query every KEEPALIVE_INTERVAL_SECS to exercise TCP/WSS connections
         // and simultaneously discover new peers.
         let mut keepalive_ticker = interval(Duration::from_secs(KEEPALIVE_INTERVAL_SECS));
+        // Delta state-sync re-request: every 45s a node advertises its tip so a
+        // peer that fell behind (a missed block message, a restart, a dropped
+        // chunk) self-heals WITHOUT waiting for a reconnect. In steady state
+        // every node is at the same tip, so responders find nothing above it
+        // and publish nothing — the cost is one tiny signed message per node
+        // per interval, and one O(1) height comparison per peer on receipt.
+        let mut state_request_ticker = interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(45),
+            Duration::from_secs(45),
+        );
         let blacklist = Arc::new(RwLock::new(HashMap::new()));
 
         let rate_limiters = GossipRateLimiters {
             block: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(10u32)))),
             tx: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32)))),
-            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(5u32)))),
+            // State-sync limiter: a legitimate sync burst is many messages in
+            // ONE second (duplicate request deliveries per connection, several
+            // chunk publishes from multiple ahead-peers answering the same
+            // request). 5/s blacklisted healthy peers mid-sync (observed live:
+            // B permanently blacklisted A during a 3-node delta sync, then
+            // starved). 25/s bounds abuse while absorbing real bursts.
+            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(25u32)))),
             credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(20u32)))),
         };
 
@@ -933,6 +993,11 @@ impl P2PServer {
                 // Sprint 15B: WSS keep-alive — query our own peer ID's
                 // closest neighbours to send traffic on idle WSS/TCP
                 // connections, preventing proxy/NAT/LB timeouts.
+                _ = state_request_ticker.tick() => {
+                    if let Err(e) = self.process_internal_command(P2PCommand::RequestState).await {
+                        error!("Periodic delta state request failed: {e}");
+                    }
+                }
                 _ = keepalive_ticker.tick() => {
                     let local_peer_id = *self.swarm.local_peer_id();
                     let _query_id = self
@@ -1296,28 +1361,33 @@ impl P2PServer {
                 .await
             }
             P2PCommand::RequestState => {
-                // Collect current blocks from DAG as HashMap
-                let blocks: HashMap<String, QantoBlock> = self
-                    .dag
-                    .blocks
-                    .iter()
-                    .map(|entry| (entry.key().clone(), entry.value().clone()))
-                    .collect();
-
-                // Collect current UTXOs
-                let utxos = {
-                    let utxos_guard = self.utxos.read().await;
-                    utxos_guard.clone()
+                // DELTA SYNC (NET-003): publish a request carrying OUR tip
+                // instead of flooding our own full chain. A peer that is ahead
+                // answers with only the blocks above our tip (one chunk when we
+                // restarted near the tip); a peer that is caught up answers
+                // with nothing. The old behaviour — every node broadcasting its
+                // whole chain on every connection — needed ~1,111 chunks at 44k
+                // blocks, and any sweep restart (a re-fired request, or one
+                // failed chunk publish aborting the loop) preempted the tail:
+                // a node one block behind never received the tip block and the
+                // network stalled (live-observed, 17 sync rounds "Added 0").
+                let tip = self.dag.get_latest_block().await;
+                let (tip_block_id, tip_height) = match tip {
+                    Some(b) => (b.id, b.height),
+                    // No blocks at all (no genesis yet): ask for everything.
+                    None => (String::new(), 0),
                 };
-
-                // Broadcast the current state in CHUNKS: a single snapshot of
-                // a real chain (thousands of blocks) exceeds the gossipsub
-                // max message size and the whole sync fails with
-                // MessageTooLarge (observed live in the 2-node test). Each
-                // chunk re-carries all UTXOs so any single received chunk is
-                // independently applicable.
-                Self::broadcast_state_in_chunks(self, blocks, utxos).await;
-                Ok(())
+                info!("Publishing delta state request (local tip height {tip_height})");
+                let log_info = format!("state request (tip height {tip_height})");
+                self.broadcast_message(
+                    NetworkMessageData::StateRequest {
+                        tip_block_id,
+                        tip_height,
+                    },
+                    4,
+                    &log_info,
+                )
+                .await
             }
             P2PCommand::BroadcastState(blocks, utxos) => {
                 Self::broadcast_state_in_chunks(self, blocks, utxos).await;
@@ -1526,6 +1596,24 @@ impl P2PServer {
                     }
                     Err(e) => {
                         error!("Failed to decode protobuf Credential: {}", e);
+                        return;
+                    }
+                }
+            }
+            proto::P2pPayloadType::StateRequest => {
+                match proto::StateRequest::decode(envelope.payload_bytes.as_slice()) {
+                    Ok(req) => {
+                        info!(
+                            "Processing delta state request from {} (peer tip {} at height {})",
+                            source, req.tip_block_id, req.tip_height
+                        );
+                        P2PCommand::StateRequestFromPeer {
+                            tip_block_id: req.tip_block_id,
+                            tip_height: req.tip_height,
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to decode protobuf StateRequest: {}", e);
                         return;
                     }
                 }
@@ -1915,10 +2003,15 @@ impl P2PServer {
                 let snap = proto::StateSnapshot { blocks, utxos };
                 (proto::P2pPayloadType::State as i32, snap.encode_to_vec())
             }
-            NetworkMessageData::StateRequest => {
-                // Not yet supported in protobuf path
-                warn!("Skipping unsupported protobuf payload for {}", log_info);
-                return Ok(());
+            NetworkMessageData::StateRequest {
+                ref tip_block_id,
+                tip_height,
+            } => {
+                let req = proto::StateRequest {
+                    tip_block_id: tip_block_id.clone(),
+                    tip_height,
+                };
+                (proto::P2pPayloadType::StateRequest as i32, req.encode_to_vec())
             }
         };
 
@@ -2218,7 +2311,13 @@ mod tests {
         GossipRateLimiters {
             block: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(10u32)))),
             tx: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32)))),
-            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(5u32)))),
+            // State-sync limiter: a legitimate sync burst is many messages in
+            // ONE second (duplicate request deliveries per connection, several
+            // chunk publishes from multiple ahead-peers answering the same
+            // request). 5/s blacklisted healthy peers mid-sync (observed live:
+            // B permanently blacklisted A during a 3-node delta sync, then
+            // starved). 25/s bounds abuse while absorbing real bursts.
+            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(25u32)))),
             credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(20u32)))),
         }
     }
