@@ -254,6 +254,10 @@ pub struct Node {
     #[cfg(feature = "infinite-strata")]
     isnm_service: Arc<InfiniteStrataNode>,
     pub hlld: Arc<RwLock<HLLDConsensus>>,
+    /// FSCP finality vote aggregator (QCP-019 Phase-1 transport): collects
+    /// signature-verified validator votes per (height, block) and tracks
+    /// equivocators. Inert while FSCP_ACTIVATION_HEIGHT is the sentinel.
+    pub finality_aggregator: Arc<RwLock<crate::finality_gadget::FsFinalityAggregator>>,
     /// F-3 (RPC audit): when false, the GraphQL `mempool` and
     /// `pendingTransactions` resolvers return only counts — never the full
     /// list of pending transactions. Default false for privacy / anti-
@@ -489,6 +493,30 @@ impl Node {
                 .iter()
                 .map(|entry| entry.validator_id.clone())
                 .collect(),
+            // FSCP vote verification (QCP-019): the genesis validator set's
+            // REGISTERED public keys — primary first, then additional
+            // validators in document order. Votes verify against these
+            // identity-bound keys, never self-reported ones.
+            genesis_validator_public_keys: {
+                let mut keys = Vec::with_capacity(
+                    genesis_state.document.additional_validators.len() + 1,
+                );
+                if let Some(pk_hex) = genesis_state
+                    .document
+                    .genesis_validator_public_key
+                    .as_deref()
+                {
+                    if let Ok(bytes) = hex::decode(pk_hex) {
+                        keys.push(bytes);
+                    }
+                }
+                for entry in &genesis_state.document.additional_validators {
+                    if let Ok(bytes) = hex::decode(&entry.public_key) {
+                        keys.push(bytes);
+                    }
+                }
+                keys
+            },
             // The genesis block's validator identity comes from the genesis
             // document's primary validator — byte-identical genesis on every
             // node regardless of which validator wallet the node runs.
@@ -604,6 +632,9 @@ impl Node {
             #[cfg(feature = "infinite-strata")]
             isnm_service,
             hlld,
+            finality_aggregator: Arc::new(RwLock::new(
+                crate::finality_gadget::FsFinalityAggregator::new(),
+            )),
         })
     }
 
@@ -825,6 +856,12 @@ impl Node {
             let mempool_batch_size = self.config.mempool_batch_size.unwrap_or(40000);
             let external_block_tx_clone = external_block_tx.clone();
             let tx_event_sender_clone = tx_event_sender.clone();
+            // FSCP vote aggregator (QCP-019): per-node verified-vote state.
+            // Only actively used while fscp_active_at(height) — inert at the
+            // sentinel activation height.
+            let finality_aggregator_clone = self
+                .finality_aggregator
+                .clone();
             let mut pending_p2p_blocks: HashMap<String, PendingP2PBlock> = HashMap::new();
             let mut pending_children_by_parent: HashMap<String, HashSet<String>> = HashMap::new();
 
@@ -1394,6 +1431,65 @@ impl Node {
                                 );
                             }
                         }
+                        P2PCommand::FinalityVoteFromPeer(envelope) => {
+                            // FSCP vote transport (QCP-019 Phase-1): verify the
+                            // vote's ML-DSA-65 signature against the claimed
+                            // validator's REGISTERED public key (genesis-bound,
+                            // never self-reported), then aggregate. Unverifiable
+                            // votes are dropped with a warning — a peer cannot
+                            // inflate finality stake by claiming an identity.
+                            let Ok(vote) = envelope.into_vote() else {
+                                warn!("Dropping malformed finality vote envelope");
+                                continue;
+                            };
+                            let validator_id_hex = hex::encode(vote.validator_id.as_bytes());
+                            let Some(registered_pk) =
+                                dag_clone.validator_pubkeys.get(&validator_id_hex)
+                            else {
+                                warn!(
+                                    validator = %validator_id_hex,
+                                    "Finality vote from unregistered validator — dropped"
+                                );
+                                continue;
+                            };
+                            let block_hash = vote.block_hash;
+                            let height = vote.height;
+                            if let Err(e) = crate::finality_gadget::verify_finality_vote_signature(
+                                &validator_id_hex,
+                                height,
+                                &block_hash,
+                                &vote.signature,
+                                registered_pk.value(),
+                            ) {
+                                warn!(
+                                    validator = %validator_id_hex,
+                                    "Invalid finality vote signature ({e}) — dropped"
+                                );
+                                continue;
+                            }
+                            // Signature verified: aggregate. This node only
+                            // builds certificates while FSCP is ACTIVE
+                            // (sentinel u64::MAX = inactive), so aggregation is
+                            // inert bookkeeping until governance activates.
+                            if crate::finality_gadget::fscp_active_at(height) {
+                                let mut agg = finality_aggregator_clone.write().await;
+                                let validators =
+                                    crate::finality_gadget::extract_validator_stakes(&dag_clone);
+                                match agg.ingest_verified(vote, &validators) {
+                                    Ok(true) => {
+                                        info!(
+                                            height,
+                                            "FSCP: 2/3 supermajority reached — block finalized"
+                                        );
+                                        agg.mark_finalized(height);
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => {
+                                        warn!(height, "FSCP equivocation detected: {e}")
+                                    }
+                                }
+                            }
+                        }
                         P2PCommand::BroadcastCarbonCredential(cred) => {
                             if let Err(e) =
                                 saga_clone.verify_and_store_credential(cred.clone()).await
@@ -1475,6 +1571,80 @@ impl Node {
             }
         };
         let _command_task_handle = join_set.spawn(command_processor_task);
+
+        // --- FSCP vote-broadcast task (QCP-019 Phase-1 transport) ---
+        // When finality is ACTIVATED (a real FSCP_ACTIVATION_HEIGHT), every
+        // validator node signs a finality vote for each newly accepted block
+        // and gossips it on the finality_votes topic; peers verify against the
+        // REGISTERED genesis pubkey and aggregate toward the 2/3 certificate.
+        // While the activation height is the sentinel u64::MAX (QCP-019
+        // status: Proposed, awaiting the Phase-4 governance vote), this task
+        // is completely inert — it wakes, sees finality inactive, and sleeps.
+        {
+            let dag_arc = self.dag.clone();
+            let wallet_arc = self.wallet.clone();
+            let mut vote_tx = tx_to_p2p.clone();
+            let mut last_voted_height: u64 = 0;
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            join_set.spawn(async move {
+                loop {
+                    ticker.tick().await;
+                    if !crate::finality_gadget::fscp_active_at(last_voted_height + 1) {
+                        // Finality not yet activated at the next height —
+                        // nothing to vote on. This keeps the task inert at
+                        // the sentinel while still starting automatically the
+                        // moment a release sets a real activation height.
+                        continue;
+                    }
+                    let Ok((sk, _pk)) = wallet_arc.get_keypair() else {
+                        continue;
+                    };
+                    let Some(tip) = dag_arc.get_latest_block().await else {
+                        continue;
+                    };
+                    // Only vote ONCE per height, and only for blocks at/above
+                    // activation.
+                    if tip.height <= last_voted_height
+                        || !crate::finality_gadget::fscp_active_at(tip.height)
+                    {
+                        continue;
+                    }
+                    last_voted_height = tip.height;
+                    let Ok(id_bytes) = hex::decode(&tip.id) else {
+                        continue;
+                    };
+                    let Ok(id_32): Result<[u8; 32], _> = id_bytes.try_into() else {
+                        continue;
+                    };
+                    let block_hash =
+                        qanto_consensus_primitives::hash::HashV2::from_bytes(id_32);
+                    let signature = crate::finality_gadget::sign_finality_vote(
+                        &sk,
+                        tip.height,
+                        &block_hash,
+                    );
+                    let envelope = crate::finality_gadget::FsVoteEnvelope {
+                        validator_id: wallet_arc.validator_id(),
+                        height: tip.height,
+                        block_id: tip.id.clone(),
+                        signature,
+                    };
+                    if let Err(e) = vote_tx
+                        .send(P2PCommand::BroadcastFinalityVote(envelope))
+                        .await
+                    {
+                        error!("Failed to broadcast finality vote: {e}");
+                    } else {
+                        info!(
+                            height = tip.height,
+                            "FSCP: broadcast finality vote for block {}",
+                            tip.id
+                        );
+                    }
+                }
+            });
+        }
 
         // Register the command processor task with resource cleanup
         self.resource_cleanup
@@ -2022,6 +2192,7 @@ impl Node {
                 saga_pallet: self.saga_pallet.clone(),
                 analytics: self.analytics.clone(),
                 hlld: self.hlld.clone(),
+                finality_aggregator: self.finality_aggregator.clone(),
                 optimized_block_builder: self.optimized_block_builder.clone(),
                 resource_cleanup: self.resource_cleanup.clone(),
                 // F-3 (RPC audit): default false; only flip to true via config

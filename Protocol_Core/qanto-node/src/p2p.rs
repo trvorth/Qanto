@@ -175,6 +175,10 @@ pub enum NetworkMessageData {
         tip_block_id: String,
         tip_height: u64,
     },
+    /// FSCP finality vote (QCP-019 Phase-1 vote transport): gossip of a
+    /// validator's signed vote for a block. Receivers verify the signature
+    /// against the REGISTERED validator public key before aggregating.
+    FinalityVote(crate::finality_gadget::FsVoteEnvelope),
     CarbonOffsetCredential(CarbonOffsetCredential),
 }
 
@@ -470,6 +474,13 @@ pub enum P2PCommand {
         tip_height: u64,
     },
     BroadcastState(HashMap<String, QantoBlock>, HashMap<String, UTXO>),
+    /// A peer's finality vote decoded from the wire (QCP-019). The node
+    /// command processor verifies the signature against the REGISTERED
+    /// validator pubkey and forwards to the aggregator.
+    FinalityVoteFromPeer(Box<crate::finality_gadget::FsVoteEnvelope>),
+    /// Broadcast a locally produced finality vote on the finality_votes
+    /// gossip topic.
+    BroadcastFinalityVote(crate::finality_gadget::FsVoteEnvelope),
     BroadcastCarbonCredential(CarbonOffsetCredential),
     SyncResponse {
         blocks: Vec<QantoBlock>,
@@ -886,6 +897,7 @@ impl P2PServer {
             &format!("/{}/transactions/1", topic_prefix),
             &format!("/{}/carbon_credentials/1", topic_prefix),
             &format!("/{}/state_sync/1", topic_prefix),
+            &format!("/{}/finality_votes/1", topic_prefix),
         ];
 
         let mut topics = Vec::new();
@@ -1409,6 +1421,23 @@ impl P2PServer {
                     Ok(())
                 }
             }
+            P2PCommand::BroadcastFinalityVote(vote) => {
+                // FSCP vote transport (QCP-019): publish on the dedicated
+                // finality_votes gossip topic (index 5). Signature verification
+                // happens at the RECEIVERS against the registered validator
+                // keys; the broadcast itself is authenticated by the standard
+                // P2P envelope (HMAC + ML-DSA-65 node signature).
+                let log_info = format!(
+                    "finality vote (validator {}, height {})",
+                    vote.validator_id, vote.height
+                );
+                self.broadcast_message(
+                    NetworkMessageData::FinalityVote(vote),
+                    5,
+                    &log_info,
+                )
+                .await
+            }
             P2PCommand::BroadcastCarbonCredential(cred) => {
                 let mut log_msg = String::with_capacity(18 + cred.id.len());
                 log_msg.push_str("carbon credential ");
@@ -1464,6 +1493,8 @@ impl P2PServer {
         } else if topic_str.contains("utxo") || topic_str.contains("state_sync") {
             &rate_limiters.state
         } else if topic_str.contains("carbon_credentials") {
+            &rate_limiters.credential
+        } else if topic_str.contains("finality_votes") {
             &rate_limiters.credential
         } else {
             warn!("Received message on unknown topic: {}", topic_str);
@@ -1630,6 +1661,27 @@ impl P2PServer {
                     }
                     Err(e) => {
                         error!("Failed to decode protobuf StateRequest: {}", e);
+                        return;
+                    }
+                }
+            }
+            proto::P2pPayloadType::FinalityVote => {
+                // FSCP vote transport (QCP-019): decode the envelope; the
+                // command processor verifies the ML-DSA-65 signature against
+                // the REGISTERED validator public key before aggregation.
+                match serde_json::from_slice::<
+                    crate::finality_gadget::FsVoteEnvelope,
+                >(envelope.payload_bytes.as_slice())
+                {
+                    Ok(vote_env) => {
+                        info!(
+                            "Processing finality vote from validator {} (height {}, block {})",
+                            vote_env.validator_id, vote_env.height, vote_env.block_id
+                        );
+                        P2PCommand::FinalityVoteFromPeer(Box::new(vote_env))
+                    }
+                    Err(e) => {
+                        error!("Failed to decode finality vote envelope: {}", e);
                         return;
                     }
                 }
@@ -2027,7 +2079,21 @@ impl P2PServer {
                     tip_block_id: tip_block_id.clone(),
                     tip_height,
                 };
-                (proto::P2pPayloadType::StateRequest as i32, req.encode_to_vec())
+                (
+                    proto::P2pPayloadType::StateRequest as i32,
+                    req.encode_to_vec(),
+                )
+            }
+            NetworkMessageData::FinalityVote(ref envelope) => {
+                // FSCP vote transport (QCP-019): the vote envelope is
+                // JSON-serialized inside the payload. A dedicated protobuf
+                // message can replace this at the next schema bump; the
+                // envelope is small (validator id + height + block id +
+                // ML-DSA-65 signature).
+                (
+                    proto::P2pPayloadType::FinalityVote as i32,
+                    serde_json::to_vec(envelope).unwrap_or_default(),
+                )
             }
         };
 

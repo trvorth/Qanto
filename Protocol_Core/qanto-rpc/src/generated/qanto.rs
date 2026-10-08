@@ -552,6 +552,9 @@ pub enum P2pPayloadType {
     /// State-sync request (delta sync): the requester advertises its current tip
     /// and a responder serves only the blocks above it.
     StateRequest = 5,
+    /// FSCP finality vote (QCP-019): a validator's signed vote for a block,
+    /// JSON-serialized FsVoteEnvelope in the payload.
+    FinalityVote = 6,
 }
 impl P2pPayloadType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -566,6 +569,7 @@ impl P2pPayloadType {
             P2pPayloadType::TransactionBatch => "TRANSACTION_BATCH",
             P2pPayloadType::Credential => "CREDENTIAL",
             P2pPayloadType::StateRequest => "STATE_REQUEST",
+            P2pPayloadType::FinalityVote => "FINALITY_VOTE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -577,6 +581,7 @@ impl P2pPayloadType {
             "TRANSACTION_BATCH" => Some(Self::TransactionBatch),
             "CREDENTIAL" => Some(Self::Credential),
             "STATE_REQUEST" => Some(Self::StateRequest),
+            "FINALITY_VOTE" => Some(Self::FinalityVote),
             _ => None,
         }
     }

@@ -267,6 +267,9 @@ enum P2PPayloadType {
   // State-sync request (delta sync): the requester advertises its current tip
   // and a responder serves only the blocks above it.
   STATE_REQUEST = 5;
+  // FSCP finality vote (QCP-019): a validator's signed vote for a block,
+  // JSON-serialized FsVoteEnvelope in the payload.
+  FINALITY_VOTE = 6;
 }
 
 // A state-sync request. `tip_block_id`/`tip_height` describe the requester's

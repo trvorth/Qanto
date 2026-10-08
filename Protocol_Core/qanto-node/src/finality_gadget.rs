@@ -55,6 +55,247 @@ pub fn fscp_active_at(height: u64) -> bool {
     height >= FSCP_ACTIVATION_HEIGHT
 }
 
+/// Canonical byte domain for FSCP finality votes (QCP-019): a vote signature
+/// commits to exactly this preimage, so a signature cannot be replayed as a
+/// different message type. Layout (all big-endian):
+///   "QANTO\0FSCP-VOTE\0" || height(8) || block_hash(32)
+pub const FSCP_VOTE_DOMAIN: &[u8] = b"QANTO\0FSCP-VOTE\0";
+
+/// Build the canonical signed preimage for a finality vote.
+#[inline]
+pub fn vote_signing_preimage(height: u64, block_hash: &HashV2) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(FSCP_VOTE_DOMAIN.len() + 8 + 32);
+    msg.extend_from_slice(FSCP_VOTE_DOMAIN);
+    msg.extend_from_slice(&height.to_be_bytes());
+    msg.extend_from_slice(block_hash.as_bytes());
+    msg
+}
+
+/// Sign a finality vote with the node's validator key (ML-DSA-65).
+///
+/// The signature commits to the canonical domain-separated preimage, so it
+/// cannot be replayed as any other message type on this chain.
+pub fn sign_finality_vote(
+    signing_key: &crate::post_quantum_crypto::QantoPQPrivateKey,
+    height: u64,
+    block_hash: &HashV2,
+) -> Vec<u8> {
+    let msg = vote_signing_preimage(height, block_hash);
+    let sig = crate::post_quantum_crypto::pq_sign(signing_key, &msg)
+        .expect("FSCP vote signing must not fail with a valid key");
+    sig.as_bytes().to_vec()
+}
+
+/// Verify a finality vote signature against the validator's REGISTERED
+/// public key (from `QantoDAG::validator_pubkeys`, populated at genesis load
+/// from identity-bound entries — never a self-reported key).
+///
+/// Returns `Ok(())` when the signature is a valid ML-DSA-65 signature by the
+/// registered key over the canonical vote preimage for (height, block_hash).
+pub fn verify_finality_vote_signature(
+    validator_id: &str,
+    height: u64,
+    block_hash: &HashV2,
+    signature: &[u8],
+    registered_pubkey: &[u8],
+) -> Result<(), FsFinalityError> {
+    if signature.is_empty() {
+        return Err(FsFinalityError::InvalidSignature);
+    }
+    let Ok(pk) = crate::post_quantum_crypto::QantoPQPublicKey::from_bytes(registered_pubkey)
+    else {
+        return Err(FsFinalityError::InvalidSignature);
+    };
+    // The registered key must BE the claimed validator's identity: derive the
+    // validator ID from the key and compare — a vote signed by any other key
+    // claiming this ID is a forgery attempt.
+    let Ok(pk_arr): Result<&[u8; 1952], _> = registered_pubkey.try_into() else {
+        return Err(FsFinalityError::InvalidSignature);
+    };
+    let network_chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let derived_id = qanto_core::protocol_identity::validator_id_v2(
+        pk_arr,
+        network_chain_id,
+        qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
+    )
+    .to_string();
+    if derived_id != validator_id {
+        return Err(FsFinalityError::InvalidSignature);
+    }
+    let Ok(sig) = crate::post_quantum_crypto::QantoPQSignature::from_bytes(signature) else {
+        return Err(FsFinalityError::InvalidSignature);
+    };
+    let msg = vote_signing_preimage(height, block_hash);
+    if crate::post_quantum_crypto::pq_verify(&pk, &msg, &sig).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(FsFinalityError::InvalidSignature)
+    }
+}
+
+/// A finality vote as it travels on the wire (FSCP gossip).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FsVoteEnvelope {
+    /// Claiming validator ID (hex). Verified against the registered pubkey.
+    pub validator_id: String,
+    pub height: u64,
+    /// Voted block ID (hex-encoded 32 bytes).
+    pub block_id: String,
+    /// ML-DSA-65 signature over the canonical vote preimage.
+    pub signature: Vec<u8>,
+}
+
+impl FsVoteEnvelope {
+    /// Decode into the gadget's vote representation. Does NOT verify the
+    /// signature — use [`verify_finality_vote_signature`] with the
+    /// validator's REGISTERED public key before counting the vote.
+    pub fn into_vote(self) -> Result<FsFinalityVote, FsFinalityError> {
+        let id_bytes = hex::decode(&self.validator_id).map_err(|_| {
+            FsFinalityError::CertificateInvalid("validator_id is not hex".to_string())
+        })?;
+        let id_32: [u8; 32] = id_bytes
+            .try_into()
+            .map_err(|_| FsFinalityError::CertificateInvalid("validator_id not 32 bytes".to_string()))?;
+        let block_bytes = hex::decode(&self.block_id).map_err(|_| {
+            FsFinalityError::CertificateInvalid("block_id is not hex".to_string())
+        })?;
+        let block_32: [u8; 32] = block_bytes
+            .try_into()
+            .map_err(|_| FsFinalityError::CertificateInvalid("block_id not 32 bytes".to_string()))?;
+        Ok(FsFinalityVote {
+            validator_id: HashV2::from_bytes(id_32),
+            height: self.height,
+            block_hash: HashV2::from_bytes(block_32),
+            signature: self.signature,
+        })
+    }
+}
+
+
+/// Per-node FSCP vote aggregator (QCP-019 Phase-1 transport).
+///
+/// Collects signature-VERIFIED finality votes per (height, block), detects
+/// equivocation (two different blocks at the same height by the same
+/// validator), and builds broadcastable certificates once the 2/3
+/// supermajority is reached. The aggregator never trusts vote fields —
+/// every accepted vote passed [`verify_finality_vote_signature`] against
+/// the validator's REGISTERED public key first.
+pub struct FsFinalityAggregator {
+    /// Verified votes, keyed by (height, block_hash-bytes-hex).
+    votes: HashMap<(u64, String), HashMap<HashV2, FsFinalityVote>>,
+    /// Per (height, validator) -> the block that validator voted for.
+    /// Cross-bucket double-vote detection: the classic equivocation votes
+    /// land in DIFFERENT (height, block) buckets, so bucket-local checks
+    /// can never see it. This index makes the violation global per height.
+    voted_blocks: HashMap<(u64, HashV2), HashV2>,
+    /// Validators that equivocated (slashable evidence for Phase-3).
+    pub equivocators: HashSet<HashV2>,
+    /// Heights already finalized (certificate built) — late votes dropped.
+    finalized: HashSet<u64>,
+}
+
+impl Default for FsFinalityAggregator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FsFinalityAggregator {
+    pub fn new() -> Self {
+        Self {
+            votes: HashMap::default(),
+            voted_blocks: HashMap::default(),
+            equivocators: HashSet::default(),
+            finalized: HashSet::default(),
+        }
+    }
+
+    /// Ingest a verified vote. Returns Err on equivocation (the vote is
+    /// rejected and the validator recorded); Ok(true) when this vote
+    /// completes a 2/3 supermajority for (height, block), Ok(false)
+    /// otherwise.
+    pub fn ingest_verified(
+        &mut self,
+        vote: FsFinalityVote,
+        validators: &[FsValidator],
+    ) -> Result<bool, FsFinalityError> {
+        if self.finalized.contains(&vote.height) {
+            return Ok(false); // late vote for an already-finalized height
+        }
+        // CROSS-BUCKET EQUIVOCATION: the same validator voting a different
+        // block at the same height — regardless of which bucket each vote
+        // lands in. This is the classic double-vote; bucket-local duplicate
+        // checks cannot catch it because the two votes live in different
+        // (height, block) buckets.
+        match self
+            .voted_blocks
+            .get(&(vote.height, vote.validator_id))
+        {
+            Some(previous) if *previous != vote.block_hash => {
+                self.equivocators.insert(vote.validator_id);
+                return Err(FsFinalityError::EquivocationDetected);
+            }
+            _ => {}
+        }
+        self.voted_blocks
+            .insert((vote.height, vote.validator_id), vote.block_hash);
+        let key = (vote.height, hex::encode(vote.block_hash.as_bytes()));
+        let bucket = self.votes.entry(key).or_default();
+        if bucket.insert(vote.validator_id, vote).is_some() {
+            // Exact duplicate within the same bucket — idempotent. (A
+            // conflicting block was already caught by the cross-bucket
+            // check above.)
+            return Ok(false);
+        }
+        // Recompute voting stake from the actual (verified) votes.
+        let total_stake: u128 = validators.iter().map(|v| v.stake).sum();
+        let voting_stake: u128 = bucket
+            .keys()
+            .filter_map(|id| validators.iter().find(|v| v.id == *id))
+            .map(|v| v.stake)
+            .sum();
+        Ok(voting_stake * 3 >= total_stake * 2 && total_stake > 0)
+    }
+
+    /// Mark a height finalized (after building/broadcasting its certificate)
+    /// and drop its stored votes to bound memory.
+    pub fn mark_finalized(&mut self, height: u64) {
+        self.finalized.insert(height);
+        self.votes.retain(|(h, _), _| *h != height);
+    }
+
+    /// Build the broadcastable certificate for a finalized (height, block).
+    pub fn build_certificate(
+        &self,
+        height: u64,
+        block_hash: &HashV2,
+        validators: &[FsValidator],
+    ) -> Result<FsFinalityCertificate, FsFinalityError> {
+        let key = (height, hex::encode(block_hash.as_bytes()));
+        let bucket = self
+            .votes
+            .get(&key)
+            .ok_or_else(|| FsFinalityError::CertificateInvalid("no votes for block".into()))?;
+        let votes: Vec<FsFinalityVote> = bucket.values().cloned().collect();
+        let total_stake: u128 = validators.iter().map(|v| v.stake).sum();
+        let voting_stake: u128 = votes
+            .iter()
+            .filter_map(|v| validators.iter().find(|val| val.id == v.validator_id))
+            .map(|v| v.stake)
+            .sum();
+        if voting_stake * 3 < total_stake * 2 {
+            return Err(FsFinalityError::InsufficientStake);
+        }
+        Ok(FsFinalityCertificate {
+            height,
+            block_hash: *block_hash,
+            votes,
+            total_stake,
+            voting_stake,
+        })
+    }
+}
+
 /// A validator in the FSCP finality gadget
 #[derive(Clone, Debug)]
 pub struct FsValidator {
@@ -635,6 +876,75 @@ mod tests {
         assert!(!fscp_active_at(60_000));
         assert!(!fscp_active_at(u64::MAX - 1));
         assert!(fscp_active_at(u64::MAX));
+    }
+
+    #[test]
+    fn vote_signature_binds_identity_and_message() {
+        crate::transaction::GLOBAL_CHAIN_ID.store(1234, std::sync::atomic::Ordering::SeqCst);
+        let (pk, sk) = crate::post_quantum_crypto::generate_pq_keypair(None).unwrap();
+        let pk_arr: &[u8; 1952] = pk.as_bytes().try_into().unwrap();
+        let validator_id = qanto_core::protocol_identity::validator_id_v2(
+            pk_arr,
+            1234,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
+        )
+        .to_string();
+        let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"vote-target-block");
+
+        // Valid signature by the registered key verifies.
+        let sig = sign_finality_vote(&sk, 42, &block_hash);
+        assert!(verify_finality_vote_signature(&validator_id, 42, &block_hash, &sig, pk.as_bytes()).is_ok());
+
+        // Wrong height does NOT verify (signature binds the height).
+        assert!(verify_finality_vote_signature(&validator_id, 43, &block_hash, &sig, pk.as_bytes()).is_err());
+        // Wrong block does NOT verify.
+        let other = hash_v2(DomainV2::BlockCore, 0, 0, b"other-block");
+        assert!(verify_finality_vote_signature(&validator_id, 42, &other, &sig, pk.as_bytes()).is_err());
+        // A DIFFERENT validator's claimed identity does NOT verify against
+        // this key — identity forgery is rejected.
+        let (other_pk, _other_sk) = crate::post_quantum_crypto::generate_pq_keypair(Some([9u8; 32])).unwrap();
+        assert!(verify_finality_vote_signature(&validator_id, 42, &block_hash, &sig, other_pk.as_bytes()).is_err());
+        // Empty signature rejected.
+        assert!(verify_finality_vote_signature(&validator_id, 42, &block_hash, &[], pk.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn aggregator_counts_stake_and_detects_equivocation() {
+        let v1 = make_validator(1, 100);
+        let v2 = make_validator(2, 100);
+        let v3 = make_validator(3, 100);
+        let validators = vec![v1.clone(), v2.clone(), v3.clone()];
+        let block_a = hash_v2(DomainV2::BlockCore, 0, 0, b"block-a");
+        let block_b = hash_v2(DomainV2::BlockCore, 0, 0, b"block-b");
+
+        let mut agg = FsFinalityAggregator::new();
+        // 1/3 stake: no finality yet.
+        assert!(!agg
+            .ingest_verified(make_vote(v1.id, block_a, 7), &validators)
+            .unwrap());
+        // 2/3 stake: finality reached.
+        assert!(agg
+            .ingest_verified(make_vote(v2.id, block_a, 7), &validators)
+            .unwrap());
+        // Duplicate vote is idempotent (no panic, no double count).
+        assert!(!agg
+            .ingest_verified(make_vote(v2.id, block_a, 7), &validators)
+            .unwrap());
+        // Same validator voting a DIFFERENT block at the same height:
+        // equivocation detected and recorded.
+        assert!(matches!(
+            agg.ingest_verified(make_vote(v2.id, block_b, 7), &validators),
+            Err(FsFinalityError::EquivocationDetected)
+        ));
+        assert!(agg.equivocators.contains(&v2.id));
+        // Certificate builds only for the block that reached 2/3.
+        assert!(agg.build_certificate(7, &block_a, &validators).is_ok());
+        assert!(agg.build_certificate(7, &block_b, &validators).is_err());
+        // After finalization the height is closed: late votes ignored.
+        agg.mark_finalized(7);
+        assert!(!agg
+            .ingest_verified(make_vote(v3.id, block_a, 7), &validators)
+            .unwrap());
     }
 }
 

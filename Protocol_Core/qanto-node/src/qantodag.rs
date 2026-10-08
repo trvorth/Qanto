@@ -1309,6 +1309,13 @@ pub struct QantoDagConfig {
     /// (multi-validator genesis). Each ID must already be genesis-validated
     /// (derive-checked by the genesis loader). Empty = single-validator.
     pub additional_validators: Vec<String>,
+    /// Public keys of the genesis validator set (primary first, then the
+    /// additional validators in document order) for FSCP finality-vote
+    /// verification (QCP-019): a vote only counts if its signature verifies
+    /// against the REGISTERED identity of the claimed validator — never a
+    /// self-reported key. Each was already derive-checked against its ID at
+    /// genesis load time.
+    pub genesis_validator_public_keys: Vec<Vec<u8>>,
     /// The genesis document's PRIMARY validator ID. When set, the genesis
     /// block's validator/miner fields use THIS value instead of the node's
     /// own wallet-derived validator — every node then produces the byte-
@@ -1356,6 +1363,11 @@ pub struct QantoDAG {
     /// that permanently fork containment-mode chains (observed live in the
     /// 3-node run: h=113 common ancestor, then 3 divergent branches).
     pub validator_schedule: Arc<ParkingRwLock<Vec<String>>>,
+    /// FSCP vote verification (QCP-019): registered public key of each
+    /// genesis validator, keyed by the validator ID it was derive-checked
+    /// against at genesis load. A finality vote only counts if its signature
+    /// verifies against THIS registered identity — never a self-reported key.
+    pub validator_pubkeys: Arc<DashMap<String, Vec<u8>>>,
     pub delegations: Arc<DashMap<(String, String), u128>>,
     pub target_block_time: u64,
     pub emission: Arc<RwLock<Emission>>,
@@ -1533,6 +1545,7 @@ impl QantoDAG {
             tips: Arc::new(DashMap::new()),
             validators: Arc::new(DashMap::new()),
             validator_schedule: Arc::new(ParkingRwLock::new(Vec::new())),
+            validator_pubkeys: Arc::new(DashMap::new()),
             delegations: Arc::new(DashMap::new()),
             target_block_time: config.target_block_time,
             emission: Arc::new(RwLock::new(persisted_emission)),
@@ -1983,6 +1996,43 @@ impl QantoDAG {
                 "Registered additional genesis validator: {}",
                 additional_validator
             );
+        }
+
+        // FSCP vote verification (QCP-019): register the validator-set public
+        // keys, keyed by the DERIVED validator ID (primary's key first, then
+        // each additional validator's in document order — the same order the
+        // genesis loader already derive-checked). A finality vote is only
+        // valid if its signature verifies against the key registered here for
+        // the claimed validator identity — never a self-reported key.
+        {
+            let network_chain_id =
+                crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
+                    as u32;
+            for pk_bytes in &config.genesis_validator_public_keys {
+                let Ok(pk_arr): Result<&[u8; 1952], _> = pk_bytes.as_slice().try_into() else {
+                    warn!(
+                        "Skipping genesis validator public key of {} bytes (expected 1952)",
+                        pk_bytes.len()
+                    );
+                    continue;
+                };
+                let validator_id = qanto_core::protocol_identity::validator_id_v2(
+                    pk_arr,
+                    network_chain_id,
+                    qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
+                )
+                .to_string();
+                // Only register keys for validators actually in the set —
+                // the derived ID must match a registered validator (the
+                // genesis loader already enforced derive-equality for every
+                // entry; this guard keeps the registry consistent even if a
+                // stale config mixes key sets).
+                if dag.validators.contains_key(&validator_id) {
+                    dag.validator_pubkeys
+                        .insert(validator_id.clone(), pk_bytes.clone());
+                    debug!("Registered finality-vote public key for validator {validator_id}");
+                }
+            }
         }
 
         // Multi-validator leader schedule: STAKE-WEIGHTED round-robin (see
@@ -7548,6 +7598,7 @@ impl Clone for QantoDAG {
             tips: self.tips.clone(),
             validators: self.validators.clone(),
             validator_schedule: self.validator_schedule.clone(),
+            validator_pubkeys: self.validator_pubkeys.clone(),
             delegations: self.delegations.clone(),
             target_block_time: self.target_block_time,
             emission: self.emission.clone(),
@@ -7686,6 +7737,7 @@ impl QantoDAGOptimizations for QantoDAG {
             tips: Arc::new(DashMap::new()),
             validators: Arc::new(DashMap::new()),
             validator_schedule: Arc::new(ParkingRwLock::new(Vec::new())),
+            validator_pubkeys: Arc::new(DashMap::new()),
             delegations: Arc::new(DashMap::new()),
             target_block_time: 1000,
             emission: Arc::new(RwLock::new(Emission::default_with_timestamp(0, 1))),
