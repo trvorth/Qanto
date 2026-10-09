@@ -215,33 +215,117 @@ fn test_message_id_uniqueness() {
 
 // ─── Finality Evidence Tests ────────────────────────────────────────────────
 
-/// Test: Finality proof validation logic.
-/// Property: A finality proof that matches the expected hash is accepted,
-/// and a mismatch is rejected.
+/// Test: FSCP finality-proof validation, against the REAL verifier.
+/// Property: verify_block_finality accepts a well-formed certificate
+/// carrying REAL validator signatures over the right block, and rejects
+/// the adversarial variants (wrong block, corrupted signature,
+/// unregistered identity).
+///
+/// This replaces a tautological string-comparison version of this test
+/// that exercised none of the production code.
 #[test]
 fn test_finality_proof_validation() {
-    let block_hash = "0xabcdef1234567890";
+    use qanto::finality_gadget::{
+        self as fscp, FsFinalityCertificate, FsFinalityError, FsFinalityGadget,
+    };
+    use qanto_consensus_primitives::hash::{DomainV2, HashV2, hash_v2};
 
-    // Valid proof: matches expected hash
-    let valid_proof = block_hash;
-    assert_eq!(
-        valid_proof, block_hash,
-        "valid proof must match expected hash"
-    );
+    qanto::transaction::GLOBAL_CHAIN_ID.store(1234, Ordering::SeqCst);
 
-    // Invalid proof: wrong hash
-    let invalid_proof = "0x0000000000000000";
-    assert_ne!(
-        invalid_proof, block_hash,
-        "invalid proof must not match expected hash"
-    );
+    // Two keyed validators (ids derive from real ML-DSA-65 keys, chain 1234).
+    let keyed = |seed: u8, stake: u128| -> (fscp::FsValidator, qanto::post_quantum_crypto::QantoPQPrivateKey) {
+        let (pk, sk) = qanto::post_quantum_crypto::generate_pq_keypair(Some([seed; 32])).unwrap();
+        let id = qanto_core::protocol_identity::validator_id_v2(
+            pk.as_bytes().try_into().unwrap(),
+            1234,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
+        )
+        .to_string();
+        let mut b = [0u8; 32];
+        b.copy_from_slice(&hex::decode(&id).unwrap()[..32]);
+        (
+            fscp::FsValidator {
+                id: HashV2::from_bytes(b),
+                stake,
+                registered_pubkey: Some(pk.as_bytes().to_vec()),
+            },
+            sk,
+        )
+    };
+    let (v0, sk0) = keyed(1, 100);
+    let (v1, sk1) = keyed(2, 100);
+    let validators = vec![v0.clone(), v1.clone()];
+    let gadget = FsFinalityGadget::new(validators.clone());
 
-    // Empty proof is rejected
-    let empty_proof = "";
+    // 2/3+ of stake votes for block_hash at height 1 with REAL signatures.
+    let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"finality-proof-validation");
+    let votes = vec![
+        fscp::FsFinalityVote {
+            validator_id: v0.id,
+            height: 1,
+            block_hash,
+            signature: fscp::sign_finality_vote(&sk0, 1, &block_hash),
+        },
+        fscp::FsFinalityVote {
+            validator_id: v1.id,
+            height: 1,
+            block_hash,
+            signature: fscp::sign_finality_vote(&sk1, 1, &block_hash),
+        },
+    ];
+    let cert = FsFinalityCertificate {
+        height: 1,
+        block_hash,
+        votes,
+        total_stake: 200,
+        voting_stake: 200,
+    };
+
+    // VALID: the certificate verifies against the real gadget.
     assert!(
-        !empty_proof.is_empty() == false,
-        "empty proof must be detected"
+        gadget.verify_certificate(&cert).is_ok(),
+        "a 2/3 certificate with real signatures must verify"
     );
+
+    // Round-trip through the canonical proof encoding (the wire format).
+    let proof = fscp::generate_finality_proof(&cert);
+    let decoded = fscp::decode_finality_proof(&proof, gadget.validators()).unwrap();
+    assert_eq!(decoded.block_hash, block_hash);
+    assert!(gadget.verify_certificate(&decoded).is_ok());
+
+    // WRONG BLOCK: verify_certificate checks the certificate's internal
+    // validity; the BLOCK BINDING is enforced by verify_block_finality
+    // (cert.block_hash vs the claimed block hash) — assert the real layer.
+    let wrong = FsFinalityCertificate { block_hash: hash_v2(DomainV2::BlockCore, 0, 0, b"other"), ..cert.clone() };
+    let wrong_proof = fscp::generate_finality_proof(&wrong);
+    assert!(matches!(
+        fscp::verify_block_finality(&block_hash, 1, Some(&wrong_proof), &gadget),
+        Err(FsFinalityError::CertificateInvalid(_))
+    ));
+    // And the correct proof against the correct block passes the full path.
+    assert!(fscp::verify_block_finality(&block_hash, 1, Some(&proof), &gadget).is_ok());
+
+    // CORRUPTED SIGNATURE: one flipped signature byte rejects the cert.
+    let mut forged = cert.clone();
+    forged.votes[0].signature[5] ^= 1;
+    assert!(gadget.verify_certificate(&forged).is_err());
+
+    // UNREGISTERED IDENTITY: a vote by an identity with no registered key
+    // cannot be authenticated.
+    let mut ghost = cert.clone();
+    ghost.votes[0].validator_id = HashV2::from_bytes([0xEE; 32]);
+    assert!(matches!(
+        gadget.verify_certificate(&ghost),
+        Err(FsFinalityError::InvalidSignature) | Err(FsFinalityError::UnknownValidator)
+    ));
+
+    // EMPTY PROOF: verify_block_finality fail-closed with no proof at a
+    // multi-validator height (PoW-only fallback does NOT apply: no
+    // validator holds >= 2/3 of stake).
+    assert!(matches!(
+        fscp::verify_block_finality(&block_hash, 1, None, &gadget),
+        Err(FsFinalityError::MissingProof)
+    ));
 }
 
 /// Test: Height progression enforcement.
