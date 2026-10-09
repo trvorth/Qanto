@@ -5187,10 +5187,17 @@ impl QantoDAG {
             .get(validator)
             .map(|v| *v.value())
             .unwrap_or(0);
+        // Delegations FROM OTHERS only: a self-delegation (delegator ==
+        // validator) would double-count the same stake — the self-stake is
+        // already counted above, so counting it again as "delegated" would
+        // inflate effective stake 2x and with it the leader-slot weight and
+        // consensus power. Rejected here rather than at process_delegate so
+        // the invariant holds no matter how the map is populated (governance
+        // imports, snapshots, future delegate-tx activation).
         let delegated_stake: u128 = self
             .delegations
             .iter()
-            .filter(|entry| entry.key().1 == validator)
+            .filter(|entry| entry.key().1 == validator && entry.key().0 != validator)
             .map(|entry| *entry.value())
             .sum();
         self_stake + delegated_stake
@@ -8811,6 +8818,33 @@ mod determinism_tests {
             schedule.iter().filter(|v| *v == "validator-b").count()
         };
         assert_eq!(b_slots, 1, "zero delegation must not add slots");
+
+        // SELF-DELEGATION PATH: a validator delegating to ITSELF must not
+        // double its own stake — the self-stake is already counted, so a
+        // self-delegation counted as "delegated" would 2x the weight (2x
+        // leader slots, 2x consensus power) from the same coins.
+        dag.delegations.insert(
+            ("validator-a".to_string(), "validator-a".to_string()),
+            MIN_VALIDATOR_STAKE, // matches existing delegator-x amount
+        );
+        dag.rebuild_validator_schedule();
+        let (a_slots, b_slots) = {
+            let schedule = dag.validator_schedule.read();
+            (
+                schedule.iter().filter(|v| *v == "validator-a").count(),
+                schedule.iter().filter(|v| *v == "validator-b").count(),
+            )
+        };
+        assert_eq!(
+            dag.get_effective_stake("validator-a"),
+            MIN_VALIDATOR_STAKE * 3,
+            "self-delegation must not inflate effective stake"
+        );
+        assert_eq!(
+            a_slots, 3,
+            "self-delegation must not add leader slots (still 3, not 4)"
+        );
+        assert_eq!(b_slots, 1);
     }
 
     #[test]
