@@ -768,7 +768,12 @@ impl Node {
                     tokio::select! {
                         biased;
                         _ = shutdown_clone.cancelled() => {
-                            // Checkpoint on graceful shutdown
+                            // Checkpoint on graceful shutdown. NOTE: shutdown
+                            // checkpoints share the SAME rotation as periodic
+                            // ones (below) — previously they were never pruned,
+                            // leaking a ~5GB directory per graceful shutdown
+                            // (163 dirs / 88GB observed on a 3-week-old test
+                            // node). All checkpoint kinds now rotate together.
                             let checkpoint_dir = std::path::Path::new(&data_dir)
                                 .join(format!("checkpoint_shutdown_{}", 
                                     std::time::SystemTime::now()
@@ -776,7 +781,10 @@ impl Node {
                                         .unwrap_or_default()
                                         .as_secs()));
                             match db_clone.create_checkpoint(&checkpoint_dir) {
-                                Ok(()) => info!("✅ Shutdown checkpoint created at {:?}", checkpoint_dir),
+                                Ok(()) => {
+                                    info!("✅ Shutdown checkpoint created at {:?}", checkpoint_dir);
+                                    rotate_checkpoints(&data_dir, max_checkpoints);
+                                }
                                 Err(e) => warn!("⚠️ Shutdown checkpoint failed: {}", e),
                             }
                             break;
@@ -792,33 +800,7 @@ impl Node {
                             match db_clone.create_checkpoint(&checkpoint_dir) {
                                 Ok(()) => {
                                     info!("✅ Periodic checkpoint created at {:?}", checkpoint_dir);
-
-                                    // Rotate: keep only max_checkpoints, delete oldest
-                                    if let Ok(entries) = std::fs::read_dir(&data_dir) {
-                                        let mut checkpoint_dirs: Vec<_> = entries
-                                            .filter_map(|e| e.ok())
-                                            .filter(|e| {
-                                                e.file_name()
-                                                    .to_str()
-                                                    .map(|n| n.starts_with("checkpoint_") && !n.starts_with("checkpoint_shutdown"))
-                                                    .unwrap_or(false)
-                                                    && e.path().is_dir()
-                                            })
-                                            .collect();
-                                        checkpoint_dirs.sort_by_key(|e| e.file_name());
-
-                                        while checkpoint_dirs.len() > max_checkpoints {
-                                            if let Some(oldest) = checkpoint_dirs.first() {
-                                                let oldest_path = oldest.path();
-                                                if let Err(e) = std::fs::remove_dir_all(&oldest_path) {
-                                                    warn!("Failed to remove old checkpoint {:?}: {}", oldest_path, e);
-                                                } else {
-                                                    info!("🗑️ Removed old checkpoint {:?}", oldest_path);
-                                                }
-                                                checkpoint_dirs.remove(0);
-                                            }
-                                        }
-                                    }
+                                    rotate_checkpoints(&data_dir, max_checkpoints);
                                 }
                                 Err(e) => warn!("⚠️ Periodic checkpoint failed: {}", e),
                             }
@@ -2927,6 +2909,48 @@ async fn publish_readiness_handler(
 struct BalanceResponse {
     balance: String,
     pub base_units: u128,
+}
+
+/// Rotate checkpoint directories (QantoStorage checkpoints): keep only the
+/// `max` most recent of ANY checkpoint kind (periodic `checkpoint_*` AND
+/// shutdown `checkpoint_shutdown_*`). Previously shutdown checkpoints were
+/// exempt from rotation, leaking ~5GB per graceful shutdown forever (163
+/// directories / 88GB observed on a test node). Sorted by filename — the
+/// timestamp suffix makes filename order chronological within each prefix;
+/// to keep the newest across BOTH prefixes, sort by parsed timestamp.
+fn rotate_checkpoints(data_dir: &str, max: usize) {
+    if let Ok(entries) = std::fs::read_dir(data_dir) {
+        let mut checkpoints: Vec<(u64, std::path::PathBuf)> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .map(|n| n.starts_with("checkpoint_"))
+                    .unwrap_or(false)
+                    && e.path().is_dir()
+            })
+            .filter_map(|e| {
+                // Parse the trailing epoch-seconds from the name so periodic
+                // and shutdown checkpoints compete on the same clock.
+                let ts = e
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| n.rsplit('_').next())
+                    .and_then(|t| t.parse::<u64>().ok())
+                    .unwrap_or(0);
+                Some((ts, e.path()))
+            })
+            .collect();
+        checkpoints.sort_by_key(|(ts, _)| *ts);
+        while checkpoints.len() > max {
+            let (_, oldest) = checkpoints.remove(0);
+            if let Err(e) = std::fs::remove_dir_all(&oldest) {
+                warn!("Failed to remove old checkpoint {:?}: {}", oldest, e);
+            } else {
+                info!("🗑️ Removed old checkpoint {:?}", oldest);
+            }
+        }
+    }
 }
 
 fn make_balance_response(utxos: &HashMap<String, UTXO>, address: &str) -> BalanceResponse {
@@ -5465,5 +5489,47 @@ mod balance_tests {
         let resp = make_balance_response(&utxos, address);
         assert_eq!(resp.base_units, q * 2 + q / 2);
         assert_eq!(resp.balance, "2.500000000");
+    }
+}
+
+#[cfg(test)]
+mod rotate_tests {
+    use super::rotate_checkpoints;
+
+    #[test]
+    fn rotate_checkpoints_keeps_only_newest_across_kinds() {
+        let dir = std::env::temp_dir().join(format!("qanto-cp-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, ts) in [
+            ("checkpoint_shutdown_1000", 1000),
+            ("checkpoint_1500", 1500),
+            ("checkpoint_shutdown_2000", 2000),
+            ("checkpoint_2500", 2500),
+            ("checkpoint_shutdown_3000", 3000),
+        ] {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("marker"), ts.to_string()).unwrap();
+        }
+        let keep = dir.join("wallets");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("k"), b"v").unwrap();
+
+        rotate_checkpoints(dir.to_str().unwrap(), 2);
+
+        let remaining: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(remaining.contains(&"checkpoint_shutdown_3000".to_string()));
+        assert!(remaining.contains(&"checkpoint_2500".to_string()));
+        assert!(remaining.contains(&"wallets".to_string()));
+        assert_eq!(
+            remaining.iter().filter(|n| n.starts_with("checkpoint")).count(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
