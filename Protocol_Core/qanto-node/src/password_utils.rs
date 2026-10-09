@@ -59,7 +59,15 @@ mod tests {
 
     use super::*;
 
+    // Both env-mutating tests set/remove the process-global WALLET_PASSWORD.
+    // Without serialization they race under the default parallel test
+    // harness: one test's remove_var lands between the other's set_var and
+    // its prompt_for_password call, so the code falls through to the
+    // INTERACTIVE stdin prompt and fails (observed as an intermittent
+    // "Enter wallet password:" panic in full-suite runs). serial_test
+    // serializes exactly these two against each other.
     #[test]
+    #[serial_test::serial]
     fn test_env_password_trimming() {
         // Test that environment variable passwords are properly trimmed
         env::set_var("WALLET_PASSWORD", "  test_password  \n");
@@ -71,6 +79,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_empty_env_password() {
         // Test that empty environment variable passwords are now permitted for seamless
         // node startup

@@ -303,6 +303,12 @@ pub struct FsValidator {
     pub id: HashV2,
     /// Stake weight for voting power
     pub stake: u128,
+    /// REGISTERED genesis public key (ML-DSA-65, 1952 bytes) for vote
+    /// signature verification. None = no key registered on this node —
+    /// certificates containing that validator's votes are REJECTED
+    /// (fail-closed: identity without a registered key cannot be
+    /// authenticated).
+    pub registered_pubkey: Option<Vec<u8>>,
 }
 
 /// A single finality vote from a validator
@@ -537,19 +543,33 @@ impl FsFinalityGadget {
             if !self.validators.iter().any(|v| v.id == vote.validator_id) {
                 return Err(FsFinalityError::UnknownValidator);
             }
-            // Check signatures
-            // In production: verify cryptographic signature against validator pubkey
-            if vote.signature.is_empty() {
-                return Err(FsFinalityError::InvalidSignature);
-            }
-            // Recompute the voting stake from the actual votes — never trust
-            // the self-reported field.
-            recomputed_stake += self
+            let validator = self
                 .validators
                 .iter()
                 .find(|val| val.id == vote.validator_id)
-                .map(|val| val.stake)
-                .unwrap_or(0);
+                .expect("known validator (checked above)");
+            // FAIL-CLOSED SIGNATURE VERIFICATION: every vote in the
+            // certificate must carry a REAL ML-DSA-65 signature by the
+            // validator's REGISTERED genesis public key over the FSCP vote
+            // preimage. This used to only assert signature presence ("In
+            // production: verify...") — a forged certificate with any
+            // non-empty garbage signature would have passed. Identity without
+            // a registered key cannot be authenticated and is rejected.
+            let Some(registered_pk) = validator.registered_pubkey.as_ref() else {
+                return Err(FsFinalityError::InvalidSignature);
+            };
+            let validator_id_hex = hex::encode(vote.validator_id.as_bytes());
+            verify_finality_vote_signature(
+                &validator_id_hex,
+                vote.height,
+                &vote.block_hash,
+                &vote.signature,
+                registered_pk,
+            )
+            .map_err(|_| FsFinalityError::InvalidSignature)?;
+            // Recompute the voting stake from the actual votes — never trust
+            // the self-reported field.
+            recomputed_stake += validator.stake;
         }
 
         // Check total voting stake meets 2/3 threshold (using the recomputed
@@ -588,6 +608,14 @@ pub fn extract_validator_stakes(dag: &crate::qantodag::QantoDAG) -> Vec<FsValida
             FsValidator {
                 id: HashV2::from_bytes(hash_bytes),
                 stake: *stake,
+                // REGISTERED genesis public key for vote-signature
+                // verification (QCP-019): certificates whose voters have no
+                // registered key are rejected by verify_certificate
+                // (fail-closed identity authentication).
+                registered_pubkey: dag
+                    .validator_pubkeys
+                    .get(id_str)
+                    .map(|pk| pk.value().clone()),
             }
         })
         .collect()
@@ -743,6 +771,47 @@ mod tests {
         FsValidator {
             id: HashV2::from_bytes(hash_bytes),
             stake,
+            registered_pubkey: None,
+        }
+    }
+
+    /// Test validator WITH a registered ML-DSA-65 key, so the validator ID
+    /// derives from the real key (chain 1234) exactly as genesis does.
+    fn make_keyed_validator(id: u64, stake: u128) -> (FsValidator, crate::post_quantum_crypto::QantoPQPrivateKey) {
+        crate::transaction::GLOBAL_CHAIN_ID.store(1234, std::sync::atomic::Ordering::SeqCst);
+        let (pk, sk) = crate::post_quantum_crypto::generate_pq_keypair(Some([id as u8; 32])).unwrap();
+        let validator_id = qanto_core::protocol_identity::validator_id_v2(
+            pk.as_bytes().try_into().unwrap(),
+            1234,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
+        )
+        .to_string();
+        let mut hash_bytes = [0u8; 32];
+        let idb = hex::decode(&validator_id).unwrap();
+        hash_bytes.copy_from_slice(&idb[..32]);
+        (
+            FsValidator {
+                id: HashV2::from_bytes(hash_bytes),
+                stake,
+                registered_pubkey: Some(pk.as_bytes().to_vec()),
+            },
+            sk,
+        )
+    }
+
+    /// Test vote with a REAL signature by the validator's key (the only kind
+    /// verify_certificate accepts now).
+    fn make_signed_vote(
+        validator: &FsValidator,
+        sk: &crate::post_quantum_crypto::QantoPQPrivateKey,
+        block_hash: HashV2,
+        height: u64,
+    ) -> FsFinalityVote {
+        FsFinalityVote {
+            validator_id: validator.id,
+            height,
+            block_hash,
+            signature: sign_finality_vote(sk, height, &block_hash),
         }
     }
 
@@ -801,14 +870,23 @@ mod tests {
 
     #[test]
     fn test_proof_generation_and_verification() {
-        let validators = vec![make_validator(1, 100), make_validator(2, 100)];
-        let v0_id = validators[0].id;
-        let v1_id = validators[1].id;
-        let mut gadget = FsFinalityGadget::new(validators);
+        // Keyed validators: the certificate carries REAL ML-DSA-65
+        // signatures and verify_certificate now enforces them against the
+        // REGISTERED keys (fail-closed since the signature-presence-only
+        // defect was fixed).
+        let (v0, sk0) = make_keyed_validator(1, 100);
+        let (v1, sk1) = make_keyed_validator(2, 100);
+        let v0_id = v0.id;
+        let v1_id = v1.id;
+        let mut gadget = FsFinalityGadget::new(vec![v0, v1]);
 
         let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
-        gadget.submit_vote(make_vote(v0_id, block_hash, 1)).unwrap();
-        gadget.submit_vote(make_vote(v1_id, block_hash, 1)).unwrap();
+        gadget
+            .submit_vote(make_signed_vote(&gadget.validators()[0].clone(), &sk0, block_hash, 1))
+            .unwrap();
+        gadget
+            .submit_vote(make_signed_vote(&gadget.validators()[1].clone(), &sk1, block_hash, 1))
+            .unwrap();
         gadget.try_finalize(1, block_hash).unwrap();
 
         let cert = gadget.build_certificate(1, block_hash).unwrap();
@@ -820,8 +898,27 @@ mod tests {
         assert_eq!(decoded.block_hash, block_hash);
         assert_eq!(decoded.voting_stake, 200);
 
-        // Verify against gadget
+        // Verify against gadget — REAL signatures against REGISTERED keys.
         assert!(gadget.verify_certificate(&decoded).is_ok());
+
+        // FORGERY REJECTED: the same certificate with a corrupted vote
+        // signature must fail verification (the old presence-only check
+        // would have accepted it).
+        let mut forged = decoded.clone();
+        forged.votes[0].signature[10] ^= 1;
+        assert!(gadget.verify_certificate(&forged).is_err(),
+            "a corrupted vote signature must reject the certificate");
+
+        // UNKNOWN-KEY REJECTED: a validator identity with no registered key
+        // cannot be authenticated, even with 2/3 "stake".
+        let mut nokey = decoded.clone();
+        nokey.votes[0].validator_id = {
+            let mut b = [0u8; 32];
+            b[0] = 0xEE;
+            HashV2::from_bytes(b)
+        };
+        assert!(gadget.verify_certificate(&nokey).is_err(),
+            "an unregistered validator identity must reject the certificate");
     }
 
     #[test]
