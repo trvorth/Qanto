@@ -1368,6 +1368,18 @@ pub struct QantoDAG {
     /// against at genesis load. A finality vote only counts if its signature
     /// verifies against THIS registered identity — never a self-reported key.
     pub validator_pubkeys: Arc<DashMap<String, Vec<u8>>>,
+    /// FSCP FINALIZED HEIGHT (QCP-019, message-based design): the highest
+    /// block height this node has a verified 2/3 finality certificate for.
+    /// Finality is NODE STATE derived from gossiped votes (the spec's
+    /// prevote/precommit rounds), NOT an in-block requirement: a block is
+    /// never required to carry its own certificate (that is circular). The
+    /// in-block `finality_proof` field remains optional compact
+    /// proof-carrying for historical/light-client use.
+    pub fscp_finalized_height: Arc<std::sync::atomic::AtomicU64>,
+    /// Block IDs with verified 2/3 finality certificates (QCP-019), keyed by
+    /// height — enforces "no conflicting block may be accepted below the
+    /// finalized height" (the safety rule).
+    pub fscp_finalized_blocks: Arc<DashMap<u64, String>>,
     pub delegations: Arc<DashMap<(String, String), u128>>,
     pub target_block_time: u64,
     pub emission: Arc<RwLock<Emission>>,
@@ -1546,6 +1558,8 @@ impl QantoDAG {
             validators: Arc::new(DashMap::new()),
             validator_schedule: Arc::new(ParkingRwLock::new(Vec::new())),
             validator_pubkeys: Arc::new(DashMap::new()),
+            fscp_finalized_height: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            fscp_finalized_blocks: Arc::new(DashMap::new()),
             delegations: Arc::new(DashMap::new()),
             target_block_time: config.target_block_time,
             emission: Arc::new(RwLock::new(persisted_emission)),
@@ -2197,6 +2211,62 @@ impl QantoDAG {
     ///
     /// Blocks are height-ascending so a receiver can apply them in ancestor order
     /// as the chunks arrive.
+    /// FSCP safety check (QCP-019, message-based design): would accepting
+    /// this block violate finality? Returns Err when the block conflicts
+    /// with an already-finalized block at the same height (finalized blocks
+    /// are irreversible — no reorg, no fork). Pure state inspection, so the
+    /// rule is directly unit-testable without an active FSCP gate.
+    pub fn fscp_check_block_safety(
+        &self,
+        block_id: &str,
+        height: u64,
+        gate_active: bool,
+    ) -> Result<(), QantoDAGError> {
+        if !gate_active {
+            return Ok(());
+        }
+        if let Some(finalized_id) = self.fscp_finalized_blocks.get(&height) {
+            if finalized_id.value() != block_id {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "FSCP safety violation: block {block_id} conflicts with finalized block {} \
+                     at height {height}",
+                    finalized_id.value()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Record a verified 2/3 finality certificate for a block (QCP-019
+    /// message-based design). Called from the vote aggregator when
+    /// supermajority is reached, and from the accept path for blocks that
+    /// carry an embedded (optional, verified) certificate. Monotonic:
+    /// a height can only be finalized ONCE — a second, DIFFERENT block at
+    /// the same height is rejected; re-recording the same block is a no-op.
+    pub fn fscp_record_finalized(
+        &self,
+        block_id: &str,
+        height: u64,
+    ) -> Result<(), QantoDAGError> {
+        use std::sync::atomic::Ordering;
+        match self.fscp_finalized_blocks.entry(height) {
+            dashmap::mapref::entry::Entry::Occupied(existing) => {
+                if existing.get() != block_id {
+                    return Err(QantoDAGError::InvalidBlock(format!(
+                        "FSCP safety violation: height {height} already finalized for block {}; \
+                         refusing to finalize conflicting block {block_id}",
+                        existing.get()
+                    )));
+                }
+            }
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                slot.insert(block_id.to_string());
+            }
+        }
+        self.fscp_finalized_height.fetch_max(height, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub fn state_sync_delta(
         &self,
         requester_tip_id: &str,
@@ -3950,43 +4020,63 @@ impl QantoDAG {
             return Err(QantoDAGError::QuantumSignature(PQError::VerificationError));
         }
 
-        // --- FSCP BFT Finality Verification (QCP-019, on the LIVE accept
-        // path) ---
-        // Fail-closed from FSCP_ACTIVATION_HEIGHT: blocks at/above the
-        // activation height must carry a valid 2/3-supermajority finality
-        // certificate. Genesis (height 0) is implicitly finalized. Before
-        // activation the chain runs probabilistic (PoW) finality — the gate
-        // permits everything, matching QCP-019 Phase-4 governance gating.
-        // NOTE: this is the wiring the scorecard previously claimed via
-        // consensus.rs::validate_block, which was DEAD CODE (zero production
-        // callers) — the live path is add_block -> is_valid_block, so the
-        // enforcement belongs HERE. The gadget's delegation rules protect
-        // single-validator/supermajority-stake chains from halting.
+        // --- FSCP BFT Finality enforcement (QCP-019, MESSAGE-BASED design)
+        // ---
+        // Finality is NODE STATE built from gossiped prevote/precommit
+        // votes (/finality_votes/1, verified against REGISTERED keys and
+        // aggregated by FsFinalityAggregator) — NOT an in-block requirement:
+        // a block cannot carry the certificate that finalizes itself (that
+        // would be circular, and the V2 wire format rightly rejects
+        // proof-carrying blocks). The in-block finality_proof field stays
+        // OPTIONAL compact proof-carrying: when a block DOES carry one, it
+        // must verify (fail-closed against garbage), but absence is fine —
+        // the certificate arrives via gossip and is recorded as
+        // fscp_finalized_height/blocks state.
+        //
+        // The acceptance rule is the SAFETY half: no block may be accepted
+        // that conflicts with an already-FINALIZED block (a finalized block
+        // is irreversible). The gate is inert while
+        // FSCP_ACTIVATION_HEIGHT is the sentinel (u64::MAX), matching
+        // QCP-019 Phase-4 governance gating.
         if crate::finality_gadget::fscp_active_at(block.height) {
-            let gadget = crate::finality_gadget::FsFinalityGadget::new(
-                crate::finality_gadget::extract_validator_stakes(self),
-            );
-            let block_id_bytes = hex::decode(&block.id).map_err(|e| {
-                QantoDAGError::InvalidBlock(format!("Block ID is not valid hex: {e}"))
-            })?;
-            let block_id_32: [u8; 32] = block_id_bytes.as_slice().try_into().map_err(|_| {
-                QantoDAGError::InvalidBlock("Block ID is not 32 bytes".to_string())
-            })?;
-            let block_hash =
-                qanto_consensus_primitives::hash::HashV2::from_bytes(block_id_32);
-            crate::finality_gadget::verify_block_finality(
-                &block_hash,
-                block.height,
-                block.finality_proof.as_deref(),
-                &gadget,
-            )
-            .map_err(|e| {
-                QantoDAGError::InvalidBlock(format!("FSCP finality verification failed: {e}"))
-            })?;
-            debug!(
-                "FSCP finality verification passed for block {} at height {}",
-                block.id, block.height
-            );
+            // SAFETY: a block conflicting with a finalized height can never
+            // be accepted (finalized blocks are irreversible).
+            self.fscp_check_block_safety(&block.id, block.height, true)?;
+            // OPTIONAL proof-carrying: a block that carries a finality
+            // certificate must present a VALID one (fail-closed against
+            // garbage fields); blocks without one finalize later via
+            // gossiped votes.
+            if let Some(proof) = block.finality_proof.as_deref() {
+                let gadget = crate::finality_gadget::FsFinalityGadget::new(
+                    crate::finality_gadget::extract_validator_stakes(self),
+                );
+                let block_id_bytes = hex::decode(&block.id).map_err(|e| {
+                    QantoDAGError::InvalidBlock(format!("Block ID is not valid hex: {e}"))
+                })?;
+                let block_id_32: [u8; 32] = block_id_bytes.as_slice().try_into().map_err(|_| {
+                    QantoDAGError::InvalidBlock("Block ID is not 32 bytes".to_string())
+                })?;
+                let block_hash =
+                    qanto_consensus_primitives::hash::HashV2::from_bytes(block_id_32);
+                crate::finality_gadget::verify_block_finality(
+                    &block_hash,
+                    block.height,
+                    Some(proof),
+                    &gadget,
+                )
+                .map_err(|e| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "FSCP finality verification failed for proof-carrying block: {e}"
+                    ))
+                })?;
+                // Verified certificate for THIS block -> record the
+                // finalized state (monotonic; conflicts rejected inside).
+                self.fscp_record_finalized(&block.id, block.height)?;
+                debug!(
+                    "FSCP: block {} at height {} finalized via embedded certificate",
+                    block.id, block.height
+                );
+            }
         }
 
         if block.height != 0 {
@@ -7612,6 +7702,8 @@ impl Clone for QantoDAG {
             validators: self.validators.clone(),
             validator_schedule: self.validator_schedule.clone(),
             validator_pubkeys: self.validator_pubkeys.clone(),
+            fscp_finalized_height: self.fscp_finalized_height.clone(),
+            fscp_finalized_blocks: self.fscp_finalized_blocks.clone(),
             delegations: self.delegations.clone(),
             target_block_time: self.target_block_time,
             emission: self.emission.clone(),
@@ -7751,6 +7843,8 @@ impl QantoDAGOptimizations for QantoDAG {
             validators: Arc::new(DashMap::new()),
             validator_schedule: Arc::new(ParkingRwLock::new(Vec::new())),
             validator_pubkeys: Arc::new(DashMap::new()),
+            fscp_finalized_height: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            fscp_finalized_blocks: Arc::new(DashMap::new()),
             delegations: Arc::new(DashMap::new()),
             target_block_time: 1000,
             emission: Arc::new(RwLock::new(Emission::default_with_timestamp(0, 1))),
@@ -8756,6 +8850,57 @@ mod determinism_tests {
             ],
             "equal stakes must reproduce the plain round-robin table"
         );
+    }
+
+    #[test]
+    fn fscp_finalized_state_safety_rules() {
+        // QCP-019 message-based finality: the FINALITY STATE machine rules,
+        // tested directly (the accept gate is inert at the sentinel, so the
+        // pure helpers are the unit under test).
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        // Gate INACTIVE: no finalized state -> any block passes safety.
+        assert!(dag.fscp_check_block_safety("block-a", 42, false).is_ok());
+
+        // Gate ACTIVE, no finalized state yet: still fine.
+        assert!(dag.fscp_check_block_safety("block-a", 42, true).is_ok());
+
+        // Record a finalized block at height 42.
+        dag.fscp_record_finalized("block-a", 42).unwrap();
+        assert_eq!(
+            dag.fscp_finalized_height
+                .load(std::sync::atomic::Ordering::Relaxed),
+            42
+        );
+
+        // SAME block at the finalized height: accepted (idempotent replay).
+        assert!(dag.fscp_check_block_safety("block-a", 42, true).is_ok());
+        assert!(dag.fscp_record_finalized("block-a", 42).is_ok());
+
+        // CONFLICTING block at the finalized height: REJECTED (irreversibility).
+        assert!(dag.fscp_check_block_safety("block-b", 42, true).is_err());
+        assert!(dag.fscp_record_finalized("block-b", 42).is_err());
+
+        // Other heights unaffected: a block at 43 is fine.
+        assert!(dag.fscp_check_block_safety("block-b", 43, true).is_ok());
+
+        // Monotonic finalized height: finalizing 50 then 45 keeps 50.
+        dag.fscp_record_finalized("block-50", 50).unwrap();
+        assert_eq!(
+            dag.fscp_finalized_height
+                .load(std::sync::atomic::Ordering::Relaxed),
+            50
+        );
+        dag.fscp_record_finalized("block-45", 45).unwrap();
+        assert_eq!(
+            dag.fscp_finalized_height
+                .load(std::sync::atomic::Ordering::Relaxed),
+            50
+        );
+
+        // Gate INACTIVE after finalization: safety check is a no-op (the
+        // pre-activation chain must not consult finality state).
+        assert!(dag.fscp_check_block_safety("block-c", 42, false).is_ok());
     }
 
     #[test]

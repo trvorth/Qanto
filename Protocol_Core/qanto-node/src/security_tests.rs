@@ -139,6 +139,8 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         validators: StdArc::new(DashMap::new()),
         validator_schedule: StdArc::new(parking_lot::RwLock::new(Vec::new())),
         validator_pubkeys: StdArc::new(dashmap::DashMap::new()),
+        fscp_finalized_height: StdArc::new(std::sync::atomic::AtomicU64::new(0)),
+        fscp_finalized_blocks: StdArc::new(dashmap::DashMap::new()),
         delegations: StdArc::new(DashMap::new()),
         target_block_time: 1000,
         emission: StdArc::new(tokio::sync::RwLock::new(
