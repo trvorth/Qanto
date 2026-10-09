@@ -2571,11 +2571,17 @@ impl QantoDAG {
     /// updates) — the rotation gates read the table live.
     pub fn rebuild_validator_schedule(&self) {
         // 1. Raw weights: stake in MIN_VALIDATOR_STAKE units, >= 1.
+        //
+        // EFFECTIVE stake = self-stake + delegated stake (get_effective_stake).
+        // Using raw self-stake here would make the delegations map invisible
+        // to leader selection while the same map already weights consensus
+        // power — a delegator's stake would earn zero leader slots and the
+        // validator's weight would differ between the two subsystems.
         let mut weighted: Vec<(String, u128)> = self
             .validators
             .iter()
             .map(|v| {
-                let stake = *v.value();
+                let stake = self.get_effective_stake(v.key());
                 let weight = (stake / MIN_VALIDATOR_STAKE).max(1);
                 (v.key().clone(), weight)
             })
@@ -8743,6 +8749,68 @@ mod determinism_tests {
             ],
             "equal stakes must reproduce the plain round-robin table"
         );
+    }
+
+    #[test]
+    fn delegation_weighted_schedule_counts_delegated_stake() {
+        // DELEGATION-WEIGHTED: the delegations map must move leader slots the
+        // same way it weights consensus power (get_effective_stake). This is
+        // a regression test for the defect where rebuild_validator_schedule
+        // used RAW self-stake — a validator with delegated stake would earn
+        // zero extra slots while its consensus power grew, and a delegator's
+        // stake would be silently wasted.
+        let dag = QantoDAG::new_dummy_for_verification();
+        dag.validators
+            .insert("validator-a".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("validator-b".to_string(), MIN_VALIDATOR_STAKE);
+        dag.rebuild_validator_schedule();
+        let before = dag.validator_schedule.read().clone();
+        assert_eq!(before.len(), 2, "equal stakes -> one slot each");
+
+        // A delegator (not itself a validator) delegates 2x MIN_VALIDATOR_STAKE
+        // to validator-a: effective stake 3x vs 1x -> 3:1 slot ratio.
+        dag.delegations.insert(
+            ("delegator-x".to_string(), "validator-a".to_string()),
+            MIN_VALIDATOR_STAKE * 2,
+        );
+        dag.rebuild_validator_schedule();
+        // Scope the read guard: a still-held reader on the same thread would
+        // deadlock the next rebuild's write lock (parking_lot waits for its
+        // own reader).
+        let (a_slots, b_slots, total) = {
+            let schedule = dag.validator_schedule.read();
+            (
+                schedule.iter().filter(|v| *v == "validator-a").count(),
+                schedule.iter().filter(|v| *v == "validator-b").count(),
+                schedule.len(),
+            )
+        };
+        assert_eq!(
+            a_slots, 3,
+            "delegated stake must earn slots: effective 3x minimum -> 3 slots"
+        );
+        assert_eq!(b_slots, 1, "undelegated minimum stake still 1 slot");
+        assert_eq!(total, 4);
+
+        // Effective-stake consistency: get_effective_stake must reflect the
+        // same weights the schedule was built from.
+        assert_eq!(
+            dag.get_effective_stake("validator-a"),
+            MIN_VALIDATOR_STAKE * 3
+        );
+        assert_eq!(dag.get_effective_stake("validator-b"), MIN_VALIDATOR_STAKE);
+
+        // ZERO-DELEGATION PATH: delegating 0 must be a no-op (weight floors at
+        // 1, no phantom slots).
+        dag.delegations
+            .insert(("delegator-y".to_string(), "validator-b".to_string()), 0);
+        dag.rebuild_validator_schedule();
+        let b_slots = {
+            let schedule = dag.validator_schedule.read();
+            schedule.iter().filter(|v| *v == "validator-b").count()
+        };
+        assert_eq!(b_slots, 1, "zero delegation must not add slots");
     }
 
     #[test]
