@@ -262,15 +262,17 @@ fn test_finality_proof_validation() {
     let votes = vec![
         fscp::FsFinalityVote {
             validator_id: v0.id,
+            round: fscp::VoteRound::Precommit,
             height: 1,
             block_hash,
-            signature: fscp::sign_finality_vote(&sk0, 1, &block_hash),
+            signature: fscp::sign_finality_vote(&sk0, fscp::VoteRound::Precommit, 1, &block_hash),
         },
         fscp::FsFinalityVote {
             validator_id: v1.id,
+            round: fscp::VoteRound::Precommit,
             height: 1,
             block_hash,
-            signature: fscp::sign_finality_vote(&sk1, 1, &block_hash),
+            signature: fscp::sign_finality_vote(&sk1, fscp::VoteRound::Precommit, 1, &block_hash),
         },
     ];
     let cert = FsFinalityCertificate {

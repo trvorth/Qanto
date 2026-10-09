@@ -1456,6 +1456,7 @@ impl Node {
                             let height = vote.height;
                             if let Err(e) = crate::finality_gadget::verify_finality_vote_signature(
                                 &validator_id_hex,
+                                vote.round,
                                 height,
                                 &block_hash,
                                 &vote.signature,
@@ -1477,10 +1478,24 @@ impl Node {
                                     crate::finality_gadget::extract_validator_stakes(&dag_clone);
                                 match agg.ingest_verified(vote, &validators) {
                                     Ok(true) => {
+                                        // 2/3 PRECOMMIT supermajority: the
+                                        // block is FINALIZED (Phase-2 commit
+                                        // rule). Record node state; the
+                                        // accept gate then rejects any
+                                        // conflicting block at this height.
                                         info!(
                                             height,
-                                            "FSCP: 2/3 supermajority reached — block finalized"
+                                            "FSCP: 2/3 precommit supermajority — block finalized"
                                         );
+                                        if let Err(e) = dag_clone.fscp_record_finalized(
+                                            &hex::encode(block_hash.as_bytes()),
+                                            height,
+                                        ) {
+                                            warn!(
+                                                height,
+                                                "FSCP: conflicting finalization rejected: {e}"
+                                            );
+                                        }
                                         agg.mark_finalized(height);
                                     }
                                     Ok(false) => {}
@@ -1619,16 +1634,24 @@ impl Node {
                     };
                     let block_hash =
                         qanto_consensus_primitives::hash::HashV2::from_bytes(id_32);
-                    let signature = crate::finality_gadget::sign_finality_vote(
+                    // Phase-2 commit rule (QCP-019 §3.1): emit a PREVOTE for
+                    // the observed block immediately; emit the PRECOMMIT only
+                    // once the LOCAL aggregator has observed a 2/3 prevote
+                    // supermajority for it (same block, same height). Both
+                    // rounds are signed with the round byte in the preimage,
+                    // so a prevote can never be replayed as a precommit.
+                    let prevote_sig = crate::finality_gadget::sign_finality_vote(
                         &sk,
+                        crate::finality_gadget::VoteRound::Prevote,
                         tip.height,
                         &block_hash,
                     );
                     let envelope = crate::finality_gadget::FsVoteEnvelope {
                         validator_id: wallet_arc.validator_id(),
+                        round: crate::finality_gadget::VoteRound::Prevote as u8,
                         height: tip.height,
                         block_id: tip.id.clone(),
-                        signature,
+                        signature: prevote_sig,
                     };
                     if let Err(e) = vote_tx
                         .send(P2PCommand::BroadcastFinalityVote(envelope))
