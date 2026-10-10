@@ -1,7 +1,7 @@
 # Qanto Protocol — Final Scorecard
 
 **Document Version:** 2.0  
-**Last Updated:** 2026-10-09  
+**Last Updated:** 2026-10-10  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
 
@@ -17,7 +17,7 @@
 | **High Open Findings** | ~33 (remaining from audit, non-critical) |
 | **Remediated Critical** | 21 (7 Phase 0 + 14 Phase 1) |
 | **Build** | ✅ Clean (0 errors, workspace); wallet GUI `npm run build` ✓; tauri `cargo build --release` ✓ |
-| **Tests** | ✅ 1,491 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback), the QCP-015 treasury contract (canonical address, exact split, activation boundary), and the FSCP activation-gate semantics (sentinel = not-yet-active) |
+| **Tests** | ✅ 1,494 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback), the QCP-015 treasury contract (canonical address, exact split, activation boundary), and the FSCP activation-gate semantics (sentinel = not-yet-active) |
 | **External crypto** | ✅ k256/sha3/sha2/hmac/hkdf in relayer only (EVM bridge carve-out); zero in node/core/DAG |
 | **2-node consensus** | ✅ **LIVE-VERIFIED**: two nodes bootstrap to the byte-identical genesis, gossip mesh grafts (1 peer/topic), chunked state sync flows, and both nodes finalize **identical blocks at identical heights** (verified at h=935 and h=2709, byte-for-byte IDs) |
 | **3-node multi-validator consensus** | ✅ **LIVE-VERIFIED (2026-10-04)**: three nodes running three DISTINCT validator wallets (1 primary + 2 additional genesis validators) with deterministic leader rotation (`schedule[height % 3]`, height > 0) finalize **identical block IDs at identical heights, h=0..9,835, zero mismatches, multi-hour lockstep** |
@@ -274,7 +274,7 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 
 | Metric | Value |
 |---|---|
-| Total tests | 1,467 passing (all crates incl. doc-tests; relayer+desktop-wallet verified separately) |
+| Total tests | 1,494 passing (all crates incl. doc-tests; relayer+desktop-wallet verified separately; relayer+desktop-wallet crates 18/0) |
 | Unit tests | ~400 |
 | Integration tests | ~30 |
 | Property tests | ~73 |
