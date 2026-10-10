@@ -1564,7 +1564,24 @@ impl QantoStorage {
                 return Err(QantoStorageError::from(e));
             }
 
-            let mut deserializer = crate::qanto_serde::BinaryDeserializer::new(&payload)?;
+            // FAIL-SOFT WAL TAIL: a corrupt-but-complete-length entry (bad
+            // magic/version/header length — bit rot or a torn write healed
+            // over) must stop recovery AT THIS ENTRY, keeping every prior
+            // replayed entry — the same policy as the deserialization breaks
+            // below. Propagating the error here instead made a single corrupt
+            // entry prevent node startup entirely (observed as a liveness
+            // defect: valid entries earlier in the same WAL were lost).
+            let mut deserializer = match crate::qanto_serde::BinaryDeserializer::new(&payload) {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!(
+                        "Corrupt WAL entry header encountered ({:?}), stopping recovery here — \
+                         all prior entries are preserved",
+                        e
+                    );
+                    break;
+                }
+            };
             let sequence =
                 match <u64 as crate::qanto_serde::QantoDeserialize>::deserialize(&mut deserializer)
                 {
@@ -2803,6 +2820,102 @@ mod tests {
         // Cleanup
         let _ = fs::remove_dir_all(&db_dir);
         let _ = fs::remove_dir_all(&checkpoint_dir);
+    }
+
+    #[test]
+    fn test_wal_recovery_torn_tail_truncated_payload() {
+        // Crash-during-append scenario: the length prefix was written but
+        // the payload was not (torn write). Recovery MUST replay every
+        // complete entry before the tear and ignore the partial tail —
+        // the exact corruption observed live on a real node
+        // ("Truncated WAL entry encountered at the tail").
+        let db_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            db.put(b"key1".to_vec(), b"value1".to_vec()).unwrap();
+            db.put(b"key2".to_vec(), b"value2".to_vec()).unwrap();
+        }
+
+        // Tear the WAL tail: append a length prefix claiming a payload
+        // that is not there.
+        let wal_path = db_dir.join("wal.log");
+        let size = std::fs::metadata(&wal_path).unwrap().len();
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&wal_path).unwrap();
+            f.write_all(&5000u32.to_le_bytes()).unwrap();
+        }
+        assert!(std::fs::metadata(&wal_path).unwrap().len() > size, "tail appended");
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("reopen with torn WAL");
+            // All complete entries replay.
+            assert_eq!(db.get(b"key1").unwrap(), Some(b"value1".to_vec()));
+            assert_eq!(db.get(b"key2").unwrap(), Some(b"value2".to_vec()));
+        }
+        let _ = fs::remove_dir_all(&db_dir);
+    }
+
+    #[test]
+    fn test_wal_recovery_torn_tail_partial_payload() {
+        // Crash mid-payload: the length prefix AND part of the payload
+        // were written. The torn entry must be dropped; prior entries
+        // must survive.
+        let db_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            db.put(b"alpha".to_vec(), b"1".to_vec()).unwrap();
+        }
+
+        let wal_path = db_dir.join("wal.log");
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&wal_path).unwrap();
+            // A valid-looking length prefix with only a fragment of payload.
+            f.write_all(&100u32.to_le_bytes()).unwrap();
+            f.write_all(&[0xAB, 0xCD, 0xEF]).unwrap();
+        }
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("reopen with partial payload");
+            assert_eq!(db.get(b"alpha").unwrap(), Some(b"1".to_vec()));
+        }
+        let _ = fs::remove_dir_all(&db_dir);
+    }
+
+    #[test]
+    fn test_wal_recovery_garbage_tail_entry_dropped() {
+        // A complete-length but corrupt entry (bit rot / garbage after a
+        // torn write healed to a full length). Recovery stops at the first
+    // undecodable entry and KEEPS everything replayed before it.
+        let db_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            db.put(b"before".to_vec(), b"kept".to_vec()).unwrap();
+        }
+
+        // Append a length-prefixed entry of random garbage bytes (decodes
+        // as an invalid tag).
+        let wal_path = db_dir.join("wal.log");
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&wal_path).unwrap();
+            let garbage = [0x3Au8; 40]; // arbitrary non-serializable bytes
+            f.write_all(&(garbage.len() as u32).to_le_bytes()).unwrap();
+            f.write_all(&garbage).unwrap();
+        }
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("reopen with garbage tail");
+            assert_eq!(db.get(b"before").unwrap(), Some(b"kept".to_vec()));
+        }
+        let _ = fs::remove_dir_all(&db_dir);
     }
 
     #[test]
