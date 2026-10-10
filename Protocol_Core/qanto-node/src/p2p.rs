@@ -77,7 +77,18 @@ const RECONNECT_MAX_DELAY_SECS: u64 = 300; // 5 minutes cap
 const RECONNECT_MULTIPLIER: f64 = 1.5;
 const RECONNECT_JITTER_FACTOR: f64 = 0.25; // ±25% jitter
 const KEEPALIVE_INTERVAL_SECS: u64 = 30; // WSS keep-alive ping interval
-const BLACKLIST_TTL_SECS: u64 = 86400; // 24-hour blacklist expiry
+const BLACKLIST_TTL_SECS: u64 = 86400; // 24-hour blacklist expiry (adversarial tier)
+/// Rate-violation tier: exceeding a gossip rate limit is transient congestion
+/// or a legitimate catch-up/load burst, NOT evidence of adversarial behavior —
+/// and a validator peer cut for 24h WEDGES the chain at its leader heights
+/// (observed live: a 500-tps flood burst blacklisted node A on B/C and the
+/// chain halted until restart). Rate offenders get a short penalty instead.
+const RATE_PENALTY_SECS: u64 = 30;
+/// How long a spent rate-strike is remembered for escalation. A peer that
+/// re-offends within this window escalates to the adversarial tier; a peer
+/// that bursts at most once per window never does (legitimate catch-up
+/// cadence, e.g. periodic delta-sync bursts, stays on the 30s tier).
+const RATE_STRIKE_MEMORY_SECS: u64 = 3600;
 
 lazy_static::lazy_static! {
     static ref MESSAGES_SENT: IntCounter = register_int_counter!("p2p_messages_sent_total", "Total messages sent").unwrap();
@@ -590,6 +601,38 @@ pub struct P2PServer {
 /// Prevents unbounded memory growth when the P2P mesh is empty.
 const MAX_PENDING_BLOCK_BROADCASTS: usize = 64;
 
+/// Why a peer is penalized. Drives penalty length: rate violations are
+/// transient (short penalty, chain liveness preserved); authentication
+/// failures (forged HMAC/signature) are adversarial (24h).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerPenalty {
+    /// Exceeded a gossip rate limit. Legitimate under bursts (sync, load).
+    RateLimit,
+    /// Failed HMAC or signature verification — forgery/replay evidence.
+    Adversarial,
+}
+
+impl PeerPenalty {
+    fn ttl_secs(self) -> u64 {
+        match self {
+            PeerPenalty::RateLimit => RATE_PENALTY_SECS,
+            PeerPenalty::Adversarial => BLACKLIST_TTL_SECS,
+        }
+    }
+}
+
+/// Blacklist entry: current penalty + strike memory. `strikes` counts prior
+/// rate offenses within RATE_STRIKE_MEMORY_SECS; the second strike escalates
+/// to Adversarial (sustained flooding), so a one-off catch-up burst never
+/// cuts a validator peer for 24h (chain-wedge hazard, live-observed).
+#[derive(Clone, Copy, Debug)]
+struct PenaltyEntry {
+    penalty: PeerPenalty,
+    since: Instant,
+    /// Timestamp of the LAST rate strike (for decay), not a count.
+    last_strike: Option<Instant>,
+}
+
 #[derive(Clone)]
 struct GossipRateLimiters {
     block: Arc<KeyedPeerRateLimiter>,
@@ -950,7 +993,8 @@ impl P2PServer {
             tokio::time::Instant::now() + Duration::from_secs(45),
             Duration::from_secs(45),
         );
-        let blacklist = Arc::new(RwLock::new(HashMap::new()));
+        let blacklist: Arc<RwLock<HashMap<PeerId, PenaltyEntry>>> =
+            Arc::new(RwLock::new(HashMap::new()));
 
         let rate_limiters = GossipRateLimiters {
             block: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(10u32)))),
@@ -1108,29 +1152,14 @@ impl P2PServer {
                 self.disconnect_timestamps.push(std::time::Instant::now());
                 self.update_peer_metrics().await;
             }
-            SwarmEvent::Behaviour(NodeBehaviourEvent::Gossipsub(gossipsub::Event::Message {
-                propagation_source,
-                message_id: _,
-                message,
-            })) => {
-                // Route gossip message through the static handler with fresh rate limiters
-                let blacklist = Arc::new(RwLock::new(HashMap::new()));
-                let rate_limiters = GossipRateLimiters {
-                    block: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(10u32)))),
-                    tx: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32)))),
-                    state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(5u32)))),
-                    credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(20u32)))),
-                };
-
-                Self::static_process_gossip_message(
-                    message,
-                    propagation_source,
-                    blacklist,
-                    self.p2p_command_sender.clone(),
-                    rate_limiters,
-                )
-                .await;
-            }
+            // NOTE: gossipsub::Event::Message never reaches this handler:
+            // run()'s select arm intercepts every gossip Message and routes it
+            // through the SHARED blacklist + rate limiters. This arm previously
+            // re-handled messages with a FRESH per-message blacklist and fresh
+            // limiters — i.e. zero rate enforcement — which would silently
+            // bypass all peer penalization if it ever became reachable again.
+            // Removed as dead-and-dangerous; the other Gossipsub event kinds
+            // fall through to the arms below.
             SwarmEvent::Behaviour(NodeBehaviourEvent::Kademlia(
                 KadEvent::OutboundQueryProgressed { result, .. },
             )) => match result {
@@ -1464,7 +1493,7 @@ impl P2PServer {
     async fn static_process_gossip_message(
         message: gossipsub::Message,
         source: PeerId,
-        blacklist: Arc<RwLock<HashMap<PeerId, Instant>>>,
+        blacklist: Arc<RwLock<HashMap<PeerId, PenaltyEntry>>>,
         p2p_command_sender: mpsc::Sender<P2PCommand>,
         rate_limiters: GossipRateLimiters,
     ) {
@@ -1476,12 +1505,31 @@ impl P2PServer {
 
         let blacklisted = {
             let mut bl = blacklist.write().await;
-            // Expire stale entries using BLACKLIST_TTL_SECS
-            bl.retain(|_, ts| ts.elapsed() < Duration::from_secs(BLACKLIST_TTL_SECS));
-            bl.contains_key(&source)
+            let now = Instant::now();
+            bl.retain(|_, entry| {
+                let ttl = entry.penalty.ttl_secs();
+                let active = now.duration_since(entry.since) < Duration::from_secs(ttl);
+                if !active && entry.penalty == PeerPenalty::Adversarial {
+                    // Fully expired adversarial entry: drop entirely.
+                    return false;
+                }
+                if !active && entry.penalty == PeerPenalty::RateLimit {
+                    // Penalty served. Keep ONLY as strike memory (peer no
+                    // longer blocked) and decay the memory after
+                    // RATE_STRIKE_MEMORY_SECS of quiet.
+                    return entry
+                        .last_strike
+                        .is_some_and(|t| now.duration_since(t) < Duration::from_secs(RATE_STRIKE_MEMORY_SECS));
+                }
+                true
+            });
+            // Active-penalty check: a served (expired) rate entry must NOT
+            // block the peer — it is kept only for strike counting.
+            bl.get(&source)
+                .is_some_and(|e| now.duration_since(e.since) < Duration::from_secs(e.penalty.ttl_secs()))
         };
         if blacklisted {
-            warn!("Ignoring message from blacklisted peer: {}", source);
+            warn!("Ignoring message from penalized peer: {}", source);
             return;
         }
 
@@ -1503,8 +1551,37 @@ impl P2PServer {
 
         if rate_limiter_to_use.check_key(&source).is_err() {
             let mut blacklist_writer = blacklist.write().await;
-            if blacklist_writer.insert(source, Instant::now()).is_none() {
-                warn!("Peer {} exceeded rate limit. Blacklisting.", source);
+            let now = Instant::now();
+            // STRIKE-BASED ESCALATION: a rate offense while a prior strike is
+            // still in memory (< 1h old) escalates to Adversarial; a first
+            // offense (or one after an hour of quiet) gets the short 30s
+            // penalty. This keeps one-off catch-up bursts non-fatal for
+            // validator liveness while sustained flooding is cut off, and —
+            // unlike the old always-24h blacklist — a single burst can never
+            // wedge the chain at the peer's leader heights (live-observed).
+            let prior_strikes = blacklist_writer
+                .get(&source)
+                .map(|e| e.penalty == PeerPenalty::Adversarial || e.last_strike.is_some());
+            let penalty = match prior_strikes {
+                Some(true) => PeerPenalty::Adversarial,
+                Some(false) | None => PeerPenalty::RateLimit,
+            };
+            let is_new = !blacklist_writer.contains_key(&source);
+            blacklist_writer.insert(
+                source,
+                PenaltyEntry {
+                    penalty,
+                    since: now,
+                    last_strike: Some(now),
+                },
+            );
+            if is_new {
+                warn!(
+                    "Peer {} exceeded rate limit. Penalizing ({:?}) for {}s.",
+                    source,
+                    penalty,
+                    penalty.ttl_secs()
+                );
                 PEERS_BLACKLISTED.inc();
             }
             return;
@@ -1540,7 +1617,17 @@ impl P2PServer {
                 message.topic.as_str()
             );
             let mut blacklist_writer = blacklist.write().await;
-            if blacklist_writer.insert(source, Instant::now()).is_none() {
+            let now = Instant::now();
+            let is_new = !blacklist_writer.contains_key(&source);
+            blacklist_writer.insert(
+                source,
+                PenaltyEntry {
+                    penalty: PeerPenalty::Adversarial,
+                    since: now,
+                    last_strike: Some(now),
+                },
+            );
+            if is_new {
                 warn!("Peer {} failed HMAC check. Blacklisting.", source);
                 PEERS_BLACKLISTED.inc();
             }
@@ -1557,7 +1644,17 @@ impl P2PServer {
                     message.topic.as_str()
                 );
                 let mut blacklist_writer = blacklist.write().await;
-                if blacklist_writer.insert(source, Instant::now()).is_none() {
+                let now = Instant::now();
+                let is_new = !blacklist_writer.contains_key(&source);
+                blacklist_writer.insert(
+                    source,
+                    PenaltyEntry {
+                        penalty: PeerPenalty::Adversarial,
+                        since: now,
+                        last_strike: Some(now),
+                    },
+                );
+                if is_new {
                     warn!("Peer {} failed signature check. Blacklisting.", source);
                     PEERS_BLACKLISTED.inc();
                 }
@@ -1575,7 +1672,17 @@ impl P2PServer {
                 message.topic.as_str()
             );
             let mut blacklist_writer = blacklist.write().await;
-            if blacklist_writer.insert(source, Instant::now()).is_none() {
+            let now = Instant::now();
+            let is_new = !blacklist_writer.contains_key(&source);
+            blacklist_writer.insert(
+                source,
+                PenaltyEntry {
+                    penalty: PeerPenalty::Adversarial,
+                    since: now,
+                    last_strike: Some(now),
+                },
+            );
+            if is_new {
                 warn!("Peer {} failed signature check. Blacklisting.", source);
                 PEERS_BLACKLISTED.inc();
             }
@@ -2667,6 +2774,84 @@ mod tests {
         .await;
 
         assert!(blacklist.read().await.contains_key(&source));
+        if let Some(s) = orig_secret {
+            std::env::set_var("HMAC_SECRET", s);
+        } else {
+            std::env::remove_var("HMAC_SECRET");
+        }
+    }
+
+    /// The blacklist-wedge fix: a rate violation must be the SHORT (30s)
+    /// penalty tier, not the 24h adversarial tier — a validator peer cut
+    /// for 24h wedges the chain at its leader heights (observed live: a
+    /// 500-tps burst blacklisted node A on B/C and the chain halted until
+    /// restart). Escalation to adversarial happens only on re-offense.
+    #[serial]
+    #[tokio::test]
+    async fn rate_limit_first_offense_is_short_tier_not_24h() {
+        let orig_secret = std::env::var("HMAC_SECRET").ok();
+        std::env::set_var("HMAC_SECRET", "test_secret");
+        let source = gen_peer_id();
+        let blacklist: Arc<RwLock<HashMap<PeerId, PenaltyEntry>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+        let rate_limiters = make_rate_limiters_tx_1();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(2);
+
+        // Burst past the 1/s tx limiter with unauthenticated junk messages
+        // (HMAC failures would insert Adversarial on their own; we want the
+        // RATE path specifically, so send on the tx topic and let the rate
+        // check fire first — check_key runs before HMAC verification).
+        for i in 0..5 {
+            let m = make_message("/qanto/transactions/1", vec![i as u8; 32]);
+            P2PServer::static_process_gossip_message(
+                m,
+                source,
+                blacklist.clone(),
+                cmd_tx.clone(),
+                rate_limiters.clone(),
+            )
+            .await;
+        }
+
+        let entry = blacklist.read().await.get(&source).copied();
+        assert!(entry.is_some(), "rate burst must penalize the peer");
+        let entry = entry.unwrap();
+        assert_eq!(
+            entry.penalty,
+            PeerPenalty::RateLimit,
+            "FIRST rate offense must be the short penalty tier — a 24h cut \
+             wedges the chain when the peer is a leader (live-observed)"
+        );
+        assert_eq!(entry.penalty.ttl_secs(), RATE_PENALTY_SECS);
+        assert_ne!(entry.penalty.ttl_secs(), BLACKLIST_TTL_SECS);
+
+        // Serve the 30s penalty (advance time by dropping the active window):
+        // simulate expiry by backdating the entry, then burst again — the
+        // strike is still in memory (< 1h), so this re-offense escalates.
+        {
+            let mut bl = blacklist.write().await;
+            let e = bl.get_mut(&source).unwrap();
+            e.since = Instant::now() - Duration::from_secs(RATE_PENALTY_SECS + 5);
+            e.last_strike = Some(Instant::now());
+        }
+        let rate_limiters_fresh = make_rate_limiters_tx_1();
+        for i in 0..5 {
+            let m = make_message("/qanto/transactions/1", vec![i as u8; 32]);
+            P2PServer::static_process_gossip_message(
+                m,
+                source,
+                blacklist.clone(),
+                cmd_tx.clone(),
+                rate_limiters_fresh.clone(),
+            )
+            .await;
+        }
+        let entry2 = blacklist.read().await.get(&source).copied();
+        assert_eq!(
+            entry2.map(|e| e.penalty),
+            Some(PeerPenalty::Adversarial),
+            "re-offense while a prior strike is in memory must escalate"
+        );
         if let Some(s) = orig_secret {
             std::env::set_var("HMAC_SECRET", s);
         } else {
