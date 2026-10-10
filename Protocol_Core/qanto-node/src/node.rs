@@ -2176,6 +2176,7 @@ impl Node {
             transactions_accepted: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             transactions_rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             peak_mempool_size: peak_mempool_size.clone(),
+            local_wallet_selection: Arc::new(tokio::sync::Mutex::new(())),
         };
 
         // Create GraphQL context outside the async block
@@ -2713,6 +2714,14 @@ struct AppState {
     transactions_accepted: Arc<std::sync::atomic::AtomicU64>,
     transactions_rejected: Arc<std::sync::atomic::AtomicU64>,
     peak_mempool_size: Arc<std::sync::atomic::AtomicU64>,
+    /// Serializes local-wallet UTXO selection in the /transfer API. Without
+    /// it, concurrent transfers snapshot the same `pending_inputs` set,
+    /// all select the SAME smallest UTXO, build byte-identical
+    /// transactions, and every request after the first is rejected as a
+    /// duplicate (observed live: 18/20 concurrent same-sender transfers
+    /// rejected "Duplicate transaction"). Selection must be atomic with
+    /// mempool insertion so each transfer sees the previous one's inputs.
+    local_wallet_selection: Arc<tokio::sync::Mutex<()>>,
 }
 
 // --- API Error Handling ---
@@ -3157,6 +3166,15 @@ async fn transfer(
         crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
     let fee = req.fee.max(crate::transaction::MIN_FEE_FLOOR);
 
+    // Serialize local-wallet UTXO selection against concurrent /transfer
+    // calls: the read of pending mempool inputs and the mempool insert must
+    // be one atomic section. Without this, N concurrent requests snapshot
+    // the same pending set, all select the SAME smallest UTXO, and build
+    // byte-identical transactions - N-1 then fail as "Duplicate
+    // transaction" (observed live: 18/20 concurrent same-wallet transfers
+    // rejected). Local wallets only; remote/Gossiped transactions are not
+    // gated.
+    let _selection_guard = state.local_wallet_selection.lock().await;
     // Select an unspendable UTXO owned by this wallet with enough value to cover
     // amount + fee. Prefer the smallest sufficient UTXO to limit change churn.
     // Also exclude UTXOs already referenced by pending mempool transactions to

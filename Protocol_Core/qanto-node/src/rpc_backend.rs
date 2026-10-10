@@ -744,6 +744,13 @@ pub async fn handle_request_faucet_funds(
     _dag: &crate::qantodag::QantoDAG,
     receiver_address_hex: String,
 ) -> Result<String, String> {
+    // NOTE: the local-wallet selection guard (AppState::local_wallet_selection)
+    // serializes the /transfer path's UTXO pick against concurrent picks. This
+    // faucet path is defended by per-address + per-IP 24h rate limits, which
+    // makes a same-coin concurrent selection practically unreachable; it does
+    // NOT take the guard because it receives bare locks, not AppState, and
+    // retrofitting it would couple rpc_backend to the API layer for a
+    // rate-limited-out scenario.
     // 1. Get sender address and keys
     let sender = wallet.address();
     let (sk, pk) = wallet.get_keypair().map_err(|e| e.to_string())?;
