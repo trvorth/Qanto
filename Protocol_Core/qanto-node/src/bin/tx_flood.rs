@@ -124,14 +124,42 @@ async fn get_utxos_for_address(
     address: &str,
 ) -> Result<Vec<UTXO>, Box<dyn std::error::Error>> {
     let url = format!("{endpoint}/utxos/{address}");
-    let utxos_map = client
+    // The node's /utxos handler serializes amount as a STRING for display
+    // ("amount":"100000000000"), so a typed UTXO decode fails with "error
+    // decoding response body" (observed live). Parse the wire shape
+    // explicitly: map keyed by "<tx_id>_<output_index>", amount as string.
+    let raw_map = client
         .get(url)
         .send()
         .await?
         .error_for_status()?
-        .json::<HashMap<String, UTXO>>()
+        .json::<HashMap<String, serde_json::Value>>()
         .await?;
-    Ok(utxos_map.into_values().collect())
+    let mut out = Vec::with_capacity(raw_map.len());
+    for (key, v) in raw_map {
+        let amount = match v.get("amount").and_then(|a| a.as_str()) {
+            Some(s) => s.parse::<u128>().unwrap_or(0),
+            None => v
+                .get("amount")
+                .and_then(|a| a.as_u64())
+                .unwrap_or(0) as u128,
+        };
+        let (tx_id, output_index) = match key.rsplit_once('_') {
+            Some((t, idx)) => (t.to_string(), idx.parse().unwrap_or(0)),
+            None => (
+                v.get("tx_id").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                v.get("output_index").and_then(|t| t.as_u64()).unwrap_or(0) as u32,
+            ),
+        };
+        out.push(UTXO {
+            address: address.to_string(),
+            amount,
+            tx_id,
+            output_index,
+            explorer_link: String::new(),
+        });
+    }
+    Ok(out)
 }
 
 fn choose_best_funding_utxo(mut utxos: Vec<UTXO>) -> Option<UTXO> {
@@ -258,10 +286,16 @@ async fn build_funding_tx(
         (funding.amount, 0u128)
     };
 
-    // Evenly split the input value into many outputs; account for fee
-    let mut fee = calculate_dynamic_fee(split_amount);
+    // Evenly split the input value into many outputs; account for fee.
+    // MIN_FEE_FLOOR enforcement: the tier-1 rate is 0 for small amounts, but
+    // the mempool/creation floor is 1 base unit - a 0-fee funding tx fails
+    // "Transaction fee 0 is below minimum required fee 1" (observed live).
+    let mut fee = calculate_dynamic_fee(split_amount).max(qanto::transaction::MIN_FEE_FLOOR);
     if fee > split_amount {
-        fee = 0;
+        // Degenerate dust coin: fee exceeds value; spend it whole as fee +
+        // single tiny output is impossible, so skip (worker already filters
+        // spendable==0).
+        fee = qanto::transaction::MIN_FEE_FLOOR.min(split_amount);
     }
     let spendable = split_amount.saturating_sub(fee);
 
@@ -280,15 +314,22 @@ async fn build_funding_tx(
     };
 
     let mut outputs = Vec::with_capacity(effective_outputs + if change_amount > 0 { 1 } else { 0 });
+    // V2 strict signer-binding: tx.sender must equal the canonical address
+    // derived from the signer's public key, so the historical hash-derived
+    // fan-out addresses were UNSPENDABLE (stage-2 splits failed with
+    // SignerAddressMismatch - observed live). Fan out to the master wallet's
+    // own canonical address instead (self-churn): all outputs stay spendable
+    // by the master key and every later stage can split them further.
+    let master_addr = qanto::transaction::Transaction::pq_address_from_public_key(pk_bytes)
+        .map_err(|e| {
+            TransactionError::InvalidStructure(format!(
+                "failed to derive master wallet canonical address: {e:?}"
+            ))
+        })?;
     for i in 0..effective_outputs {
-        // Derive temporary address from master key material + index
-        let mut seed = Vec::with_capacity(pk_bytes.len() + 8);
-        seed.extend_from_slice(pk_bytes);
-        seed.extend_from_slice(&(i as u64).to_be_bytes());
-        let addr = hex::encode(qanto_hash(&seed).as_bytes());
         let extra = if (i as u128) < remainder { 1 } else { 0 };
         let amt = base + extra; // ensures strictly positive when effective_outputs <= spendable
-        outputs.push(make_output(addr, amt, pk_bytes));
+        outputs.push(make_output(master_addr.clone(), amt, pk_bytes));
     }
 
     if change_amount > 0 {
@@ -488,6 +529,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         QantoPQPrivateKey::generate(&mut rng)
     };
 
+    // Master wallet's canonical V2 address: every flood output self-churns to
+    // it (V2 strict signer-binding means hash-derived recipients would be
+    // unspendable). Derived once, used by the refiller and every worker.
+    let master_addr = qanto::transaction::Transaction::pq_address_from_public_key(
+        master_sk.public_key().as_bytes(),
+    )
+    .map_err(|e| format!("failed to derive master canonical address: {e:?}"))?;
+
     // Fetch or assume funding UTXO
     let genesis_utxos = if args.assume_genesis_utxo {
         vec![infer_genesis_utxo(&args.genesis_address)]
@@ -624,19 +673,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        let mut new_utxos = Vec::with_capacity(stage_txs.len() * factor);
-        for tx in &stage_txs {
-            for (i, o) in tx.outputs.iter().enumerate() {
-                new_utxos.push(UTXO {
-                    address: o.address.clone(),
-                    amount: o.amount,
-                    tx_id: tx.id.clone(),
-                    output_index: i as u32,
-                    explorer_link: String::new(),
-                });
-            }
-        }
-        current_utxos = new_utxos;
+        // Re-fetch the CONFIRMED UTXO set from the node after the wait/timeout.
+        // The historical code trusted its own just-submitted (unconfirmed)
+        // outputs here, so every subsequent stage spent coins that did not
+        // exist in the confirmed UTXO set yet -> mass "UTXO not found"
+        // rejections (observed live). Self-churn means all confirmed coins of
+        // the master wallet are valid split inputs, whatever stage produced
+        // them; cap per-utxo outputs keep the fan-out shape.
+        let confirmed = get_utxos_for_address(&clients[0], &args.endpoint, &master_addr)
+            .await
+            .unwrap_or_default();
+        // keep only coins large enough to be worth splitting (avoid dust
+        // flooding the pool with unspendable crumbs)
+        current_utxos = confirmed
+            .into_iter()
+            .filter(|u| u.amount > qanto::transaction::MIN_FEE_FLOOR * 100)
+            .collect();
         stage += 1;
     }
 
@@ -666,7 +718,82 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Initialize lock-free UTXO pools
     let utxo_pool = Arc::new(LockFreeUtxoPool::new(args.utxo_pools));
-    utxo_pool.bulk_push(current_utxos);
+    utxo_pool.bulk_push(current_utxos.clone());
+
+    // Single-spend bookkeeping: a coin (keyed "<tx_id>_<idx>") enters the pool
+    // at most once (pushed) and leaves it permanently once submitted (spent).
+    // The node validates spends against the CONFIRMED UTXO set only - an
+    // accepted tx's outputs do not become spendable until mined - so the old
+    // recycle-on-accept model submitted unconfirmed coins and was rejected
+    // "UTXO not found" (30,742 of 31,000 live). Self-churn outputs re-enter
+    // via the refiller below once the node confirms them.
+    let pushed_coins: Arc<std::sync::Mutex<HashSet<String>>> =
+        Arc::new(std::sync::Mutex::new(
+            current_utxos
+                .iter()
+                .map(|u| format!("{}_{}", u.tx_id, u.output_index))
+                .collect(),
+        ));
+    let spent_coins: Arc<std::sync::Mutex<HashSet<String>>> =
+        Arc::new(std::sync::Mutex::new(HashSet::new()));
+
+    // Confirmed-UTXO refiller: every 1.5s fetch the master wallet's confirmed
+    // coins and push any that have never been pushed before. This is what
+    // makes the flood SUSTAINED: each mined self-churn output becomes a new
+    // spendable coin on the next refill.
+    {
+        let client = clients[0].clone();
+        let endpoint = args.endpoint.clone();
+        let pool = utxo_pool.clone();
+        let pushed = pushed_coins.clone();
+        let spent = spent_coins.clone();
+        let master = master_addr.clone();
+        let stop_at = Instant::now() + Duration::from_secs(args.duration + args.duration / 2 + 30);
+        tokio::spawn(async move {
+            let mut tick = interval(Duration::from_millis(1500));
+            loop {
+                tick.tick().await;
+                if Instant::now() > stop_at {
+                    break;
+                }
+                let Ok(confirmed) =
+                    get_utxos_for_address(&client, &endpoint, &master).await
+                else {
+                    continue;
+                };
+                let mut to_push = Vec::new();
+                {
+                    let mut seen = pushed.lock().unwrap();
+                    let spent_set = spent.lock().unwrap();
+                    for u in confirmed {
+                        let key = format!("{}_{}", u.tx_id, u.output_index);
+                        // A confirmed coin whose CONSUMER tx is still pending in
+                        // the mempool must not re-enter the pool: the node's
+                        // confirmed-UTXO view doesn't know about the pending
+                        // spend, but re-offering it produces "UTXO conflict
+                        // with pending transaction" (the dominant rejection in
+                        // the live run: 14k of 19k). Filter: skip any coin
+                        // whose tx_id (the coin was created BY this flood tx)
+                        // is recorded as a pending consumer output - we track
+                        // spends by input key, and each flood tx consumes one
+                        // input and produces coins under its own tx id, so a
+                        // coin is safe to re-offer only when it was never an
+                        // input we marked spent (spent_set) and we have not
+                        // pushed it before.
+                        if !seen.contains(&key) && !spent_set.contains(&key) {
+                            seen.insert(key);
+                            to_push.push(u);
+                        }
+                    }
+                }
+                if !to_push.is_empty() {
+                    let n = to_push.len();
+                    pool.bulk_push(to_push);
+                    println!("Refiller: pushed {n} newly confirmed UTXOs into the pool");
+                }
+            }
+        });
+    }
 
     // Spawn enhanced workers with optimized batch processing
     let stop_at = Instant::now() + Duration::from_secs(args.duration);
@@ -683,6 +810,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let utxo_pool = utxo_pool.clone();
         let tx_timestamps = tx_timestamps.clone();
         let master_sk = master_sk.clone();
+        let master_addr = master_addr.clone();
         let total_bytes_sent = total_bytes_sent.clone();
         let latencies = latencies.clone();
 
@@ -710,6 +838,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let master_sk_clone = master_sk.clone();
                 let rt = tokio::runtime::Handle::current();
 
+                let master_addr_for_batch = master_addr.clone();
                 let pairs: Vec<(Transaction, UTXO)> = tokio::task::spawn_blocking(move || {
                     // Use Rayon's thread pool more efficiently
                     utxos_to_spend
@@ -722,18 +851,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let sender = utxo.address.clone();
 
                             // Create a simple spend transaction
-                            let fee = calculate_dynamic_fee(utxo.amount);
+                            let fee =
+                                calculate_dynamic_fee(utxo.amount).max(qanto::transaction::MIN_FEE_FLOOR);
                             let spendable = utxo.amount.saturating_sub(fee);
 
                             if spendable == 0 {
                                 return None;
                             }
 
-                            // Generate deterministic recipient address
-                            let mut seed = Vec::with_capacity(pk_bytes.len() + utxo.tx_id.len());
-                            seed.extend_from_slice(pk_bytes);
-                            seed.extend_from_slice(utxo.tx_id.as_bytes());
-                            let recipient = hex::encode(qanto_hash(&seed).as_bytes());
+                            // V2 strict signer-binding: the recipient must be
+                            // spendable by the master key, so self-churn to
+                            // the master wallet's canonical address. (The
+                            // historical hash-derived recipients could never
+                            // be spent back - SignerAddressMismatch.)
+                            let recipient = master_addr_for_batch.clone();
 
                             let output = make_output(recipient, spendable, pk_bytes);
                             let inputs = vec![Input {

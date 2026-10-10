@@ -3394,6 +3394,41 @@ impl QantoDAG {
         parents_override: Option<Vec<String>>, // Optional explicit parents
         difficulty_override: Option<crate::QDifficulty>, // Optional explicit difficulty
     ) -> Result<QantoBlock, QantoDAGError> {
+        // RESERVATION-LEAK FIX: selection now happens INSIDE the inner builder
+        // only AFTER the multi-validator leader gate, so the per-second SKIP
+        // path (the dominant leak: every non-leader attempt previously
+        // reserved the top txs under a random miner_id that was never
+        // released) no longer touches reservations at all. Remaining error
+        // paths after selection (clock drift, parent checks) are rare and
+        // covered by the 30s reservation expiry.
+        self.create_candidate_block_inner(
+            qr_signing_key,
+            qr_public_key,
+            validator_address,
+            mempool_arc,
+            _utxos_arc,
+            chain_id_val,
+            _miner,
+            homomorphic_public_key,
+            parents_override,
+            difficulty_override,
+        )
+        .await
+    }
+
+    async fn create_candidate_block_inner(
+        &self,
+        qr_signing_key: &QantoPQPrivateKey,
+        qr_public_key: &QantoPQPublicKey,
+        validator_address: &str,
+        mempool_arc: &Arc<RwLock<Mempool>>,
+        _utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
+        chain_id_val: u32,
+        _miner: &Arc<Miner>,
+        homomorphic_public_key: Option<&[u8]>,
+        parents_override: Option<Vec<String>>, // Optional explicit parents
+        difficulty_override: Option<crate::QDifficulty>, // Optional explicit difficulty
+    ) -> Result<QantoBlock, QantoDAGError> {
         let network_chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(Ordering::Relaxed) as u32;
         let signer_public_key = qr_signing_key.public_key();
         if signer_public_key.as_bytes() != qr_public_key.as_bytes() {
@@ -3469,8 +3504,68 @@ impl QantoDAG {
             }
         }
 
-        // Generate a unique miner ID for this block creation attempt (outside mempool
-        // guard)
+
+        // Determine parent tips with optional override for deterministic testing or
+        // special flows
+        let parent_tips: Vec<String> = match parents_override {
+            Some(parents) if !parents.is_empty() => parents,
+            _ => {
+                let tips = self.tips.get(&chain_id_val);
+                tips.map(|tip_set| {
+                    // Convert to vector and sort deterministically to ensure consistent parent
+                    // selection
+                    let mut tips_vec: Vec<String> = tip_set.iter().cloned().collect();
+                    tips_vec.sort(); // Deterministic lexicographic ordering
+                    tips_vec
+                })
+                .unwrap_or_default()
+            }
+        };
+        if parent_tips.is_empty() {
+            return Err(QantoDAGError::InvalidParent(
+                "No parent tips available for block production".to_string(),
+            ));
+        }
+        // Select the lexicographically smallest tip as the deterministic parent
+        let selected_parent = parent_tips[0].clone();
+
+        // Multi-validator leader rotation: with N >= 2 genesis validators, a
+        // non-designated producer must NOT build a candidate — its block would
+        // be deterministically rejected by add_block (only the designated
+        // leader for the next height may produce). Returning the skip error
+        // here lets the block creator move on without burning mining work.
+        {
+            let schedule = self.validator_schedule.read();
+            if schedule.len() >= 2 {
+                let next_height = {
+                    let blocks_guard = &self.blocks;
+                    parent_tips
+                        .iter()
+                        .filter_map(|p_id| blocks_guard.get(p_id))
+                        .map(|p_block| p_block.height + 1)
+                        .max()
+                        .unwrap_or(1)
+                };
+                let leader = schedule[(next_height as usize) % schedule.len()].clone();
+                if validator_address != leader {
+                    return Err(QantoDAGError::InvalidBlock(format!(
+                        "SKIP: not the designated leader for next height {} (leader: {})",
+                        next_height, leader
+                    )));
+                }
+            }
+        }
+
+        // RESERVATION-LEAK FIX (selection AFTER the leader gate): this call runs
+        // every second on every node of a multi-validator fleet, and the SKIP
+        // path above was previously reached only AFTER selection had reserved
+        // the mempool's top txs + their input UTXOs under a fresh random
+        // miner_id. Those reservations were never released (30s expiry only),
+        // so dead-uuid reservations stacked up and starved real leader turns -
+        // live-observed: 8k-tx mempool frozen while 6+ consecutive leader
+        // blocks carried only the coinbase. Selecting only past the leader
+        // gate removes the dominant leak; the remaining error paths below are
+        // rare (clock drift, no parents) and covered by the 30s expiry.
         let miner_id = format!("miner_{}", uuid::Uuid::new_v4());
 
         let selected_transactions = {
@@ -3562,56 +3657,7 @@ impl QantoDAG {
             }
             final_txs
         };
-        // Determine parent tips with optional override for deterministic testing or
-        // special flows
-        let parent_tips: Vec<String> = match parents_override {
-            Some(parents) if !parents.is_empty() => parents,
-            _ => {
-                let tips = self.tips.get(&chain_id_val);
-                tips.map(|tip_set| {
-                    // Convert to vector and sort deterministically to ensure consistent parent
-                    // selection
-                    let mut tips_vec: Vec<String> = tip_set.iter().cloned().collect();
-                    tips_vec.sort(); // Deterministic lexicographic ordering
-                    tips_vec
-                })
-                .unwrap_or_default()
-            }
-        };
-        if parent_tips.is_empty() {
-            return Err(QantoDAGError::InvalidParent(
-                "No parent tips available for block production".to_string(),
-            ));
-        }
-        // Select the lexicographically smallest tip as the deterministic parent
-        let selected_parent = parent_tips[0].clone();
 
-        // Multi-validator leader rotation: with N >= 2 genesis validators, a
-        // non-designated producer must NOT build a candidate — its block would
-        // be deterministically rejected by add_block (only the designated
-        // leader for the next height may produce). Returning the skip error
-        // here lets the block creator move on without burning mining work.
-        {
-            let schedule = self.validator_schedule.read();
-            if schedule.len() >= 2 {
-                let next_height = {
-                    let blocks_guard = &self.blocks;
-                    parent_tips
-                        .iter()
-                        .filter_map(|p_id| blocks_guard.get(p_id))
-                        .map(|p_block| p_block.height + 1)
-                        .max()
-                        .unwrap_or(1)
-                };
-                let leader = schedule[(next_height as usize) % schedule.len()].clone();
-                if validator_address != leader {
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "SKIP: not the designated leader for next height {} (leader: {})",
-                        next_height, leader
-                    )));
-                }
-            }
-        }
 
         let (height, new_timestamp) = {
             let blocks_guard = &self.blocks;
