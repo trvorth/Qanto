@@ -2842,32 +2842,52 @@ impl QantoDAG {
                 // proven by the block's own timestamps (waited since parent).
                 // View 0 is the plain rotation leader — normal operation is
                 // byte-identical to the pre-QCP-028 rule.
-                let parent_ts = block
-                    .parents
-                    .iter()
-                    .filter_map(|p| self.blocks.get(p).map(|b| b.timestamp))
-                    .max()
-                    .unwrap_or(block.timestamp);
-                let max_proven = proven_view(parent_ts, block.timestamp);
-                let mut is_leader = false;
-                let mut v0 = String::new();
-                for v in 0..=max_proven {
-                    if let Some(l) = leader_for_height_view(&schedule, block.height, v) {
-                        if v == 0 {
-                            v0 = l.clone();
-                        }
-                        if l == block.validator {
-                            is_leader = true;
-                            break;
+                //
+                // PARENT-UNKNOWN BYPASS (live-observed on the resumed debug
+                // fleet): this gate runs BEFORE the parent checks, so a block
+                // arriving ahead of its parent must NOT be leader-rejected —
+                // the timestamp proof needs the parent's timestamp, which is
+                // unavailable; the old fallback (parent_ts = block.timestamp)
+                // evaluated elapsed=0 and rejected legitimate view-1 blocks
+                // as hard errors, DROPPING them instead of letting the
+                // pending-parents queue park them (B rejected C's block while
+                // mid-sync and the fleet stopped converging). With the parent
+                // unknown, defer the leader check: the block is either parked
+                // by the pending-parents path (parent never arrives) or
+                // re-validated after its parent commits (the gate below then
+                // has the parent timestamp).
+                let parent_ts: Option<u64> = {
+                    let known = block
+                        .parents
+                        .iter()
+                        .filter_map(|p| self.blocks.get(p).map(|b| b.timestamp))
+                        .max();
+                    // Height-1 blocks may reference the genesis, which is in
+                    // the block map like any other block, so no special case.
+                    known
+                };
+                if let Some(parent_ts) = parent_ts {
+                    let max_proven = proven_view(parent_ts, block.timestamp);
+                    let mut is_leader = false;
+                    let mut v0 = String::new();
+                    for v in 0..=max_proven {
+                        if let Some(l) = leader_for_height_view(&schedule, block.height, v) {
+                            if v == 0 {
+                                v0 = l.clone();
+                            }
+                            if l == block.validator {
+                                is_leader = true;
+                                break;
+                            }
                         }
                     }
-                }
-                if !is_leader {
-                    drop(schedule);
-                    return Err(QantoDAGError::InvalidBlock(format!(
-                        "Validator {} is not a designated leader for height {} (view-0 leader: {})",
-                        block.validator, block.height, v0
-                    )));
+                    if !is_leader {
+                        drop(schedule);
+                        return Err(QantoDAGError::InvalidBlock(format!(
+                            "Validator {} is not a designated leader for height {} (view-0 leader: {})",
+                            block.validator, block.height, v0
+                        )));
+                    }
                 }
             }
         }
