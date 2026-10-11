@@ -89,6 +89,14 @@ const RATE_PENALTY_SECS: u64 = 30;
 /// that bursts at most once per window never does (legitimate catch-up
 /// cadence, e.g. periodic delta-sync bursts, stays on the 30s tier).
 const RATE_STRIKE_MEMORY_SECS: u64 = 3600;
+/// Rate offenses within the strike-memory window before the adversarial
+/// (24h) tier engages. 1 = the burst that tripped the limiter; 2 = a repeat
+/// within an hour; 3 = a sustained pattern. Live-observed: with the
+/// previous any-second-strike escalation, a 3-validator testnet node that
+/// legitimately supplies most tx gossip (> 50/s quota) was silently cut for
+/// 24h on its second burst within an hour — re-wedging the chain the tier
+/// fix was built to protect.
+const RATE_STRIKES_TO_ESCALATE: u32 = 3;
 
 lazy_static::lazy_static! {
     static ref MESSAGES_SENT: IntCounter = register_int_counter!("p2p_messages_sent_total", "Total messages sent").unwrap();
@@ -629,8 +637,13 @@ impl PeerPenalty {
 struct PenaltyEntry {
     penalty: PeerPenalty,
     since: Instant,
-    /// Timestamp of the LAST rate strike (for decay), not a count.
+    /// Timestamp of the LAST rate strike (for decay).
     last_strike: Option<Instant>,
+    /// Number of rate offenses within the strike-memory window. The
+    /// adversarial tier engages at RATE_STRIKES_TO_ESCALATE, so a single
+    /// catch-up burst (1 strike) can never cut a validator for 24h, and a
+    /// peer that keeps offending escalates deterministically.
+    strikes: u32,
 }
 
 #[derive(Clone)]
@@ -1515,8 +1528,10 @@ impl P2PServer {
                 }
                 if !active && entry.penalty == PeerPenalty::RateLimit {
                     // Penalty served. Keep ONLY as strike memory (peer no
-                    // longer blocked) and decay the memory after
-                    // RATE_STRIKE_MEMORY_SECS of quiet.
+                    // longer blocked); the memory — and thus the strike
+                    // count — decays entirely after RATE_STRIKE_MEMORY_SECS
+                    // of quiet, so an hour-old offense never counts against
+                    // a peer.
                     return entry
                         .last_strike
                         .is_some_and(|t| now.duration_since(t) < Duration::from_secs(RATE_STRIKE_MEMORY_SECS));
@@ -1559,29 +1574,43 @@ impl P2PServer {
             // validator liveness while sustained flooding is cut off, and —
             // unlike the old always-24h blacklist — a single burst can never
             // wedge the chain at the peer's leader heights (live-observed).
-            let prior_strikes = blacklist_writer
+            // Count the strike: this is offense #N within the memory window
+            // (an expired-window entry resets the count — see retain below).
+            // Escalation engages at RATE_STRIKES_TO_ESCALATE, NEVER on the
+            // second burst alone, and every tier transition is logged (the
+            // previous silent escalation cut a validator for 24h with no log
+            // line — live-observed).
+            let (prev_strikes, was_adversarial) = blacklist_writer
                 .get(&source)
-                .map(|e| e.penalty == PeerPenalty::Adversarial || e.last_strike.is_some());
-            let penalty = match prior_strikes {
-                Some(true) => PeerPenalty::Adversarial,
-                Some(false) | None => PeerPenalty::RateLimit,
+                .map(|e| (e.strikes, e.penalty == PeerPenalty::Adversarial))
+                .unwrap_or((0, false));
+            let strikes = prev_strikes.saturating_add(1);
+            let escalated = strikes >= RATE_STRIKES_TO_ESCALATE;
+            let penalty = if was_adversarial || escalated {
+                PeerPenalty::Adversarial
+            } else {
+                PeerPenalty::RateLimit
             };
-            let is_new = !blacklist_writer.contains_key(&source);
+            let is_new = prev_strikes == 0 && !was_adversarial;
             blacklist_writer.insert(
                 source,
                 PenaltyEntry {
                     penalty,
                     since: now,
                     last_strike: Some(now),
+                    strikes,
                 },
             );
-            if is_new {
-                warn!(
-                    "Peer {} exceeded rate limit. Penalizing ({:?}) for {}s.",
-                    source,
-                    penalty,
-                    penalty.ttl_secs()
-                );
+            warn!(
+                "Peer {} exceeded rate limit. Offense {}/{} in memory window. \
+                 Penalty: {:?} for {}s.",
+                source,
+                strikes,
+                RATE_STRIKES_TO_ESCALATE,
+                penalty,
+                penalty.ttl_secs()
+            );
+            if is_new || escalated && !was_adversarial {
                 PEERS_BLACKLISTED.inc();
             }
             return;
@@ -1625,6 +1654,7 @@ impl P2PServer {
                     penalty: PeerPenalty::Adversarial,
                     since: now,
                     last_strike: Some(now),
+                    strikes: RATE_STRIKES_TO_ESCALATE,
                 },
             );
             if is_new {
@@ -1652,6 +1682,7 @@ impl P2PServer {
                         penalty: PeerPenalty::Adversarial,
                         since: now,
                         last_strike: Some(now),
+                        strikes: RATE_STRIKES_TO_ESCALATE,
                     },
                 );
                 if is_new {
@@ -1680,6 +1711,7 @@ impl P2PServer {
                     penalty: PeerPenalty::Adversarial,
                     since: now,
                     last_strike: Some(now),
+                    strikes: RATE_STRIKES_TO_ESCALATE,
                 },
             );
             if is_new {
@@ -2825,9 +2857,12 @@ mod tests {
         assert_eq!(entry.penalty.ttl_secs(), RATE_PENALTY_SECS);
         assert_ne!(entry.penalty.ttl_secs(), BLACKLIST_TTL_SECS);
 
-        // Serve the 30s penalty (advance time by dropping the active window):
-        // simulate expiry by backdating the entry, then burst again — the
-        // strike is still in memory (< 1h), so this re-offense escalates.
+        // Serve the 30s penalty (backdate the active window), then burst
+        // again within the strike-memory hour: this is offense #2 — still
+        // RateLimit tier. A second burst within an hour is legitimate
+        // catch-up/load behavior (live-observed: a testnet node supplying
+        // most tx gossip re-offends on its second burst and was wrongly cut
+        // for 24h by the previous any-second-strike escalation).
         {
             let mut bl = blacklist.write().await;
             let e = bl.get_mut(&source).unwrap();
@@ -2849,9 +2884,37 @@ mod tests {
         let entry2 = blacklist.read().await.get(&source).copied();
         assert_eq!(
             entry2.map(|e| e.penalty),
-            Some(PeerPenalty::Adversarial),
-            "re-offense while a prior strike is in memory must escalate"
+            Some(PeerPenalty::RateLimit),
+            "offense #2 within the memory window must stay the short tier \
+             (a 24h cut here re-wedged the chain live)"
         );
+        assert_eq!(entry2.map(|e| e.strikes), Some(2));
+
+        // Offense #3 (sustained pattern) escalates to the adversarial tier.
+        {
+            let mut bl = blacklist.write().await;
+            let e = bl.get_mut(&source).unwrap();
+            e.since = Instant::now() - Duration::from_secs(RATE_PENALTY_SECS + 5);
+        }
+        let rate_limiters_third = make_rate_limiters_tx_1();
+        for i in 0..5 {
+            let m = make_message("/qanto/transactions/1", vec![i as u8; 32]);
+            P2PServer::static_process_gossip_message(
+                m,
+                source,
+                blacklist.clone(),
+                cmd_tx.clone(),
+                rate_limiters_third.clone(),
+            )
+            .await;
+        }
+        let entry3 = blacklist.read().await.get(&source).copied();
+        assert_eq!(
+            entry3.map(|e| e.penalty),
+            Some(PeerPenalty::Adversarial),
+            "offense #3 within the memory window (sustained pattern) must escalate"
+        );
+        assert_eq!(entry3.map(|e| e.strikes), Some(3));
         if let Some(s) = orig_secret {
             std::env::set_var("HMAC_SECRET", s);
         } else {
