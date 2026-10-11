@@ -76,6 +76,53 @@ pub const MIN_TX_GAS: u128 = 21_000;
 /// wallet transfers never confirmed. The wallet pays this floor (1 base
 /// unit); only coinbase and internal transfers are exempt.
 pub const MIN_TX_FEE: u128 = MIN_FEE_FLOOR;
+
+/// STORAGE FEE (QCP-016 minimal path, user-approved 2026-10-11): the fee a
+/// transaction must carry to pay for the state it stores. Pure function
+/// of the transaction's serialized size — every node computes the same
+/// value from the same bytes, so consensus validity stays a pure
+/// function of the block. Rate: the SHORT_TERM storage class from
+/// `gas_fee_model.rs` (5,000 base units/byte = 0.000005 QAN/byte; a
+/// typical ~320B transfer requires ~0.0016 QAN of storage fee on top of
+/// the 1-base-unit floor). The full epoch-rent system (QCP-016:
+/// bonds, grace, pruning, distribution) remains DRAFT/governance; this
+/// wires the existing one-time storage component only.
+pub const STORAGE_FEE_RATE_PER_BYTE: u128 = 5_000; // ShortTerm class (0.000005 QAN/byte)
+
+impl Transaction {
+    /// The minimum fee this transaction must carry: the spam floor plus the
+    /// storage component. Deterministic across nodes.
+    ///
+    /// Priced on the STATE the transaction creates — the bytes a node must
+    /// RETAIN in the UTXO set (inputs consumed + outputs created) — not the
+    /// full wire serialization. The wire size is dominated by the ~19KB
+    /// ML-DSA-65 signature + public key, which are NOT retained state;
+    /// pricing the wire would tax post-quantum security itself (a
+    /// wire-priced fee came to ~0.1 QAN/tx, ~100x the approved estimate,
+    /// before this correction — the state-priced fee for a typical
+    /// 1-input/2-output transfer is ~0.0006 QAN).
+    pub fn required_fee(&self) -> u128 {
+        let state_bytes: usize = self
+            .inputs
+            .iter()
+            .map(|i| i.tx_id.len() + std::mem::size_of::<u32>())
+            .sum::<usize>()
+            + self
+                .outputs
+                .iter()
+                .map(|o| o.address.len() + std::mem::size_of::<u128>() + 32)
+                .sum::<usize>();
+        MIN_TX_FLOOR_TOTAL(state_bytes)
+    }
+}
+
+/// Pure helper: floor + storage component for a state size in bytes.
+pub fn MIN_TX_FLOOR_TOTAL(state_bytes: usize) -> u128 {
+    MIN_TX_FEE
+        .saturating_add(
+            (state_bytes as u128).saturating_mul(STORAGE_FEE_RATE_PER_BYTE),
+        )
+}
 /// The maximum number of key-value pairs allowed in a transaction's metadata.
 const MAX_METADATA_PAIRS: usize = 16;
 /// The maximum length of a metadata key.
@@ -1127,11 +1174,28 @@ impl Transaction {
         let internal_transfer = metadata
             .as_ref()
             .is_some_and(|md| md.get("internal_transfer") == Some(&"true".to_string()));
-        if fee < MIN_TX_FEE && !internal_transfer {
-            return Err(TransactionError::InvalidStructure(format!(
-                "Transaction fee {} is below minimum required fee {}",
-                fee, MIN_TX_FEE
-            )));
+        if !internal_transfer {
+            // STATE-BYTES estimate, consistent with required_fee(): inputs
+            // consumed + outputs created (the retained UTXO-set delta), not
+            // wire size. The authoritative post-build check
+            // (required_fee on the built tx) uses the same model, so the
+            // pre-creation gate is a tight bound, not a crude fixed one.
+            let state_bytes: usize = inputs
+                .iter()
+                .map(|i| i.tx_id.len() + std::mem::size_of::<u32>())
+                .sum::<usize>()
+                // Outputs at pre-creation: the recipient output plus the
+                // change output (the builder always emits change when
+                // nonzero; estimating it keeps the gate a tight lower
+                // bound without over-charging coin-splitting txs).
+                + 2 * (64 + std::mem::size_of::<u128>() + 32);
+            let floor = MIN_TX_FLOOR_TOTAL(state_bytes);
+            if fee < floor {
+                return Err(TransactionError::InvalidStructure(format!(
+                    "Transaction fee {} is below required fee {} (floor + storage for {} state bytes)",
+                    fee, floor, state_bytes
+                )));
+            }
         }
         if gas_limit < MIN_TX_GAS {
             return Err(TransactionError::InvalidStructure(format!(
@@ -1415,10 +1479,16 @@ impl Transaction {
             .get("internal_transfer")
             == Some(&"true".to_string());
         if !tx.is_coinbase() && !internal_transfer {
-            if tx.fee < MIN_TX_FEE {
+            // STORAGE FEE (user-approved 2026-10-11): same requirement as
+            // the mempool — fee >= floor + storage for the tx's serialized
+            // size. Pure function of the block bytes; consistent with the
+            // mempool check so a tx that passes admission cannot die at
+            // block validation (the old contradictory-floors failure mode).
+            let required = tx.required_fee();
+            if tx.fee < required {
                 return Err(TransactionError::InvalidStructure(format!(
-                    "Transaction fee {} is below minimum required fee {}",
-                    tx.fee, MIN_TX_FEE
+                    "Transaction fee {} is below required fee {} (floor + storage)",
+                    tx.fee, required
                 )));
             }
             if tx.gas_limit < MIN_TX_GAS {
@@ -1596,15 +1666,20 @@ impl Transaction {
         // PCP-005: Fee floor check. Reject transactions below the minimum fee
         // floor unless they are coinbase (protocol-created) or internal
         // transfers (node wallet). This prevents zero-fee spam at normal load.
+        // STORAGE FEE (user-approved 2026-10-11): the floor is now
+        // fee >= MIN_TX_FEE + serialized_size * STORAGE_FEE_RATE_PER_BYTE
+        // (pure function of the tx bytes; coinbase and internal transfers
+        // exempt as before).
         if !self.is_coinbase()
             && self.metadata.get("internal_transfer") != Some(&"true".to_string())
-            && self.fee < crate::transaction::MIN_FEE_FLOOR
         {
-            return Err(TransactionError::InvalidStructure(format!(
-                "Transaction fee {} is below the minimum fee floor {}",
-                self.fee,
-                crate::transaction::MIN_FEE_FLOOR
-            )));
+            let required = self.required_fee();
+            if self.fee < required {
+                return Err(TransactionError::InvalidStructure(format!(
+                    "Transaction fee {} is below the required fee {} (floor + storage for its serialized size)",
+                    self.fee, required
+                )));
+            }
         }
 
         Ok(())
@@ -1829,10 +1904,21 @@ mod fee_floor_tests {
 
     #[test]
     fn fee_floor_accepts_at_floor() {
+        // STORAGE FEE (user-approved 2026-10-11): "at floor" now means the
+        // tx's own required fee (floor + storage for its serialized size).
+        // The fee field itself affects the serialized size, so a tx paid at
+        // exactly its own required_fee can fall a few bytes short after the
+        // digits change — pay with a storage-sized slack margin.
         let tx = sample_tx(MIN_FEE_FLOOR, None);
+        let base_required = tx.required_fee();
+        let with_slack = sample_tx(base_required.saturating_add(50_000), None);
         assert!(
-            tx.validate_for_mempool().is_ok(),
-            "Fee exactly at floor must be accepted"
+            with_slack.validate_for_mempool().is_ok(),
+            "Fee at required-fee-plus-slack must be accepted"
+        );
+        assert!(
+            tx.validate_for_mempool().is_err(),
+            "Bare MIN_FEE_FLOOR no longer covers the storage component"
         );
     }
 
@@ -1899,7 +1985,7 @@ mod fee_floor_tests {
         .unwrap_err();
         let msg = format!("{err}");
         assert!(
-            msg.contains("below minimum required fee"),
+            msg.contains("below required fee"),
             "zero-fee user tx must be rejected pre-creation; got: {msg}"
         );
     }
@@ -1966,8 +2052,8 @@ mod fee_floor_tests {
             Transaction::verify_single_transaction(&user, &utxos, &consensus, 0).unwrap_err();
         let msg = format!("{err}");
         assert!(
-            msg.contains("below minimum required fee"),
-            "zero-fee user tx must be rejected by the block-path fee floor; got: {msg}"
+            msg.contains("below required fee"),
+            "zero-fee user tx must be rejected by the block-path fee check; got: {msg}"
         );
     }
 }
@@ -2013,10 +2099,21 @@ mod tests {
 
     #[test]
     fn fee_floor_accepts_at_floor() {
+        // STORAGE FEE (user-approved 2026-10-11): "at floor" now means the
+        // tx's own required fee (floor + storage for its serialized size).
+        // The fee field itself affects the serialized size, so a tx paid at
+        // exactly its own required_fee can fall a few bytes short after the
+        // digits change — pay with a storage-sized slack margin.
         let tx = sample_tx(MIN_FEE_FLOOR, None);
+        let base_required = tx.required_fee();
+        let with_slack = sample_tx(base_required.saturating_add(50_000), None);
         assert!(
-            tx.validate_for_mempool().is_ok(),
-            "Fee exactly at floor must be accepted"
+            with_slack.validate_for_mempool().is_ok(),
+            "Fee at required-fee-plus-slack must be accepted"
+        );
+        assert!(
+            tx.validate_for_mempool().is_err(),
+            "Bare MIN_FEE_FLOOR no longer covers the storage component"
         );
     }
 

@@ -290,12 +290,18 @@ async fn build_funding_tx(
     // MIN_FEE_FLOOR enforcement: the tier-1 rate is 0 for small amounts, but
     // the mempool/creation floor is 1 base unit - a 0-fee funding tx fails
     // "Transaction fee 0 is below minimum required fee 1" (observed live).
-    let mut fee = calculate_dynamic_fee(split_amount).max(qanto::transaction::MIN_FEE_FLOOR);
+    // 1 input + N outputs state bytes drive the storage component.
+    let state_bytes_funding: usize = 32 + 4 + outputs_count * (64 + 16 + 32);
+    let mut fee =
+        calculate_dynamic_fee(split_amount).max(qanto::transaction::MIN_TX_FLOOR_TOTAL(
+            state_bytes_funding,
+        ));
     if fee > split_amount {
         // Degenerate dust coin: fee exceeds value; spend it whole as fee +
         // single tiny output is impossible, so skip (worker already filters
         // spendable==0).
-        fee = qanto::transaction::MIN_FEE_FLOOR.min(split_amount);
+        fee = qanto::transaction::MIN_TX_FLOOR_TOTAL(32 + 4 + 64 + 16 + 32)
+            .min(split_amount);
     }
     let spendable = split_amount.saturating_sub(fee);
 
@@ -851,8 +857,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let sender = utxo.address.clone();
 
                             // Create a simple spend transaction
-                            let fee =
-                                calculate_dynamic_fee(utxo.amount).max(qanto::transaction::MIN_FEE_FLOOR);
+                            let fee = calculate_dynamic_fee(utxo.amount).max({
+                                // required fee for a 1-in/1-out self-churn tx
+                                let state_bytes: usize = 32 + 4 + 64 + 16 + 32;
+                                qanto::transaction::MIN_TX_FLOOR_TOTAL(state_bytes)
+                            });
                             let spendable = utxo.amount.saturating_sub(fee);
 
                             if spendable == 0 {

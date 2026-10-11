@@ -819,7 +819,7 @@ mod tests {
                 1234,
                 vec![input],
                 vec![output],
-                100, // Minimum required fee is 100
+                1_000_000, // >= required fee (floor + storage for state bytes)
             )
             .await;
             let sender = tx.sender.clone();
@@ -828,7 +828,9 @@ mod tests {
                 format!("{parent_id}_0"),
                 UTXO {
                     address: sender,
-                    amount: 200,
+                    // EXACT INVARIANT: total_input == total_output + fee
+                    // (output amount 100 + the fixture fee the helper computes).
+                    amount: 100 + tx.fee,
                     tx_id: parent_id,
                     output_index: 0,
                     explorer_link: String::new(),

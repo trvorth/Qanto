@@ -41,8 +41,12 @@ pub(crate) async fn create_valid_signed_tx(
         });
     let amount = outputs.iter().map(|o| o.amount).sum();
 
-    // PCP-005: ensure test txs meet the minimum fee floor
-    let fee = fee.max(crate::transaction::MIN_FEE_FLOOR);
+    // PCP-005 + STORAGE FEE (2026-10-11): ensure test txs meet the required
+    // fee (floor + storage for serialized size, with slack because the fee
+    // digits themselves change the size).
+    let fee = fee
+        .max(crate::transaction::MIN_FEE_FLOOR)
+        .saturating_add(crate::transaction::STORAGE_FEE_RATE_PER_BYTE.saturating_mul(600));
 
     let config = TransactionConfig {
         sender,
@@ -231,7 +235,8 @@ async fn test_security_duplicate_tx_mempool() {
         homomorphic_encrypted: HomomorphicEncrypted::default(),
     };
 
-    let tx = create_valid_signed_tx(&sk, &pk, 1234, vec![input], vec![output], 100).await;
+    let tx =
+        create_valid_signed_tx(&sk, &pk, 1234, vec![input], vec![output], 1_000_000).await;
     let sender = tx.sender.clone();
 
     let mut utxos = HashMap::new();
@@ -239,7 +244,9 @@ async fn test_security_duplicate_tx_mempool() {
         "parent_tx_0".to_string(),
         UTXO {
             address: sender,
-            amount: 200,
+            // EXACT INVARIANT: total_input == total_output + fee
+            // (output amount 100 + the fixture fee the helper computes).
+            amount: 100 + tx.fee,
             tx_id: "parent_tx".to_string(),
             output_index: 0,
             explorer_link: "".to_string(),

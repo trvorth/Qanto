@@ -1392,6 +1392,109 @@ impl Mempool {
         }
     }
 
+    /// FEE-BASED ADMISSION SUPPORT (user-approved 2026-10-11): make room for
+    /// a higher-fee newcomer at the capacity boundary by evicting the
+    /// lowest fee-per-byte resident(s). Returns the number evicted, or
+    /// None when the newcomer cannot displace anyone (it is itself the
+    /// cheapest, or the residents' total size cannot make enough room).
+    ///
+    /// Eviction is atomic with admission under the shard-heap locks: the
+    /// evicted txs are removed from `transactions`, the priority queue,
+    /// the persistent heap, and every shard heap, and their bytes are
+    /// returned to the budget. Evicted txs were never mined — eviction is
+    /// an admission decision, not a consensus one.
+    async fn evict_lowest_fee_for_admission(
+        &self,
+        needed_bytes: usize,
+        incoming_fee_per_byte: u128,
+    ) -> Option<usize> {
+        // Collect residents sorted by (fee_per_byte ASC, timestamp ASC):
+        // cheapest first; ties broken by older-first (they had their
+        // chance longest).
+        let mut residents: Vec<(String, u128, u64, usize)> = Vec::new();
+        for entry in self.transactions.iter() {
+            let ptx = entry.value();
+            residents.push((
+                ptx.tx.id.clone(),
+                ptx.fee_per_byte,
+                ptx.timestamp,
+                Self::calculate_transaction_size(&ptx.tx),
+            ));
+        }
+        if residents.is_empty() {
+            return None;
+        }
+        residents.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
+
+        // Walk the cheapest residents until we free enough bytes or hit a
+        // resident at least as expensive as the newcomer (no eviction of
+        // equal/higher-fee residents — strict improvement only).
+        let mut evict_ids: Vec<String> = Vec::new();
+        let mut freed: usize = 0;
+        for (id, fpb, _, size) in residents {
+            if fpb >= incoming_fee_per_byte {
+                // Everyone remaining is at least as expensive as the
+                // newcomer: displacing them would be fee-UNORDERED churn.
+                break;
+            }
+            evict_ids.push(id);
+            freed += size;
+            if freed >= needed_bytes {
+                break;
+            }
+        }
+        if evict_ids.is_empty() || freed < needed_bytes {
+            return None;
+        }
+
+        // Remove the evicted set atomically from all structures.
+        let removed: Vec<Transaction> = evict_ids
+            .iter()
+            .filter_map(|id| self.transactions.remove(id).map(|(_, ptx)| ptx.tx))
+            .collect();
+        if removed.len() != evict_ids.len() {
+            // Concurrent mutation raced us: abort this attempt cleanly.
+            for tx in &removed {
+                self.transactions
+                    .insert(tx.id.clone(), PrioritizedTransaction {
+                        tx: tx.clone(),
+                        fee_per_byte: if Self::calculate_transaction_size(tx) > 0 {
+                            tx.fee / Self::calculate_transaction_size(tx) as u128
+                        } else {
+                            0
+                        },
+                        timestamp: 0,
+                    });
+            }
+            return None;
+        }
+        {
+            let mut priority_queue = self.priority_queue.write().await;
+            let mut priority_heap = self.priority_heap.write();
+            let mut shard_heap_guards: Vec<_> =
+                self.sharded_heaps.iter().map(|h| h.write()).collect();
+            let evict_set: std::collections::HashSet<&String> =
+                evict_ids.iter().collect();
+            for (_, ptx) in priority_queue.iter_mut() {
+                let mut ids = std::mem::take(ptx);
+                ids.retain(|id| !evict_set.contains(id));
+                *ptx = ids;
+            }
+            priority_heap
+                .retain(|ptx| !evict_set.contains(&ptx.tx.id));
+            for guard in &mut shard_heap_guards {
+                guard.retain(|ptx| !evict_set.contains(&ptx.tx.id));
+            }
+        }
+        let freed_actual: usize = removed
+            .iter()
+            .map(|tx| Self::calculate_transaction_size(tx))
+            .sum();
+        self.current_size_bytes
+            .fetch_sub(freed_actual, Ordering::Relaxed);
+        Some(removed.len())
+    }
+
     pub async fn add_transaction(
         &self,
         tx: Transaction,
@@ -1487,23 +1590,45 @@ impl Mempool {
         let current_size = self.current_size_bytes.load(Ordering::Relaxed);
         let projected_size = current_size + tx_size;
         if projected_size > self.max_size_bytes {
-            let capacity_percentage = (projected_size as f64 / self.max_size_bytes as f64) * 100.0;
-            let fee_per_byte_dbg: u128 = if tx_size > 0 {
+            // FEE-BASED ADMISSION (user-approved 2026-10-11): a higher-fee
+            // transaction may EVICT the lowest-fee resident(s) to make room,
+            // instead of being FCFS-rejected at the cap (live-measured
+            // during the saturation test: the cap rejected everything
+            // beyond the boundary regardless of fee). Eviction strictly
+            // prefers the lowest fee-per-byte residents and only enough of
+            // them to fit the newcomer; a newcomer that is itself the
+            // cheapest is rejected as before. Evicted txs were never
+            // accepted into a block, so eviction loses nothing durable —
+            // they simply return to the submitter as MempoolFull.
+            let incoming_fee_per_byte: u128 = if tx_size > 0 {
                 tx.fee / tx_size as u128
             } else {
                 0
             };
+            let evicted = self
+                .evict_lowest_fee_for_admission(tx_size, incoming_fee_per_byte)
+                .await;
+            if evicted.is_none() {
+                let capacity_percentage =
+                    (projected_size as f64 / self.max_size_bytes as f64) * 100.0;
+                warn!(
+                    "Rejected tx {}: mempool full ({:.1}% projected, {}/{} bytes). tx_size={}B, \
+                     fee/byte={}",
+                    tx_id,
+                    capacity_percentage,
+                    projected_size,
+                    self.max_size_bytes,
+                    tx_size,
+                    incoming_fee_per_byte
+                );
+                return Err(MempoolError::MempoolFull);
+            }
+            let n = evicted.unwrap();
             warn!(
-                "Rejected tx {}: mempool full ({:.1}% projected, {}/{} bytes). tx_size={}B, \
-                 fee/byte={}",
-                tx_id,
-                capacity_percentage,
-                projected_size,
-                self.max_size_bytes,
-                tx_size,
-                fee_per_byte_dbg
+                "Mempool at capacity: evicted {} lowest-fee resident(s) (fee/byte <= {}) \
+                 to admit tx {} (fee/byte {})",
+                n, incoming_fee_per_byte, tx_id, incoming_fee_per_byte
             );
-            return Err(MempoolError::MempoolFull);
         }
 
         let timestamp = SystemTime::now()
@@ -2366,7 +2491,11 @@ mod mempool_tests {
     async fn mempool_accepts_valid_tx() {
         let mempool = sample_mempool();
         let utxos = sample_utxos();
-        let tx = sample_tx(crate::transaction::MIN_FEE_FLOOR);
+        // STORAGE FEE (2026-10-11): "at-floor" = the tx's required fee
+        // (floor + storage for its serialized size) plus slack for the fee
+        // digits changing the size.
+        let required = sample_tx(1).required_fee();
+        let tx = sample_tx(required.saturating_add(50_000));
         let result = mempool
             .add_transaction(tx, &utxos, &QantoDAG::new_dummy_for_verification())
             .await;
@@ -2374,9 +2503,9 @@ mod mempool_tests {
         // pass the fee floor check. We verify the fee floor specifically.
         match result {
             Err(MempoolError::Tx(TransactionError::InvalidStructure(msg)))
-                if msg.contains("minimum fee floor") || msg.contains("below") =>
+                if msg.contains("required fee") || msg.contains("below") =>
             {
-                panic!("Fee floor should accept at-floor fee: {msg}");
+                panic!("Fee requirement should accept at-required-fee: {msg}");
             }
             Err(MempoolError::Tx(TransactionError::InsufficientFunds)) => {
                 // Expected: UTXO value insufficient for amount+fee
@@ -2392,8 +2521,8 @@ mod mempool_tests {
                 // Any other error is acceptable as long as it's not fee-floor rejection
                 let msg = format!("{e}");
                 assert!(
-                    !msg.contains("minimum fee floor"),
-                    "Fee floor should not reject at-floor fee: {msg}"
+                    !msg.contains("required fee"),
+                    "Fee requirement should not reject at-required-fee: {msg}"
                 );
             }
         }

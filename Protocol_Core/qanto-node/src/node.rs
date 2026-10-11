@@ -3164,7 +3164,18 @@ async fn transfer(
     };
     let chain_id =
         crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
-    let fee = req.fee.max(crate::transaction::MIN_FEE_FLOOR);
+    // STORAGE FEE (2026-10-11): the required fee is now floor + storage
+    // for the tx's STATE bytes (inputs consumed + outputs created). The
+    // tx is not built yet, so compute the state component from the parts
+    // we know: 1 input (64-char hex tx id + output index) + 2 outputs
+    // (recipient + change = 2 x (64-char address + amount + 32-byte
+    // commitment)) — matching validate_structure_pre_creation's model so
+    // the charged fee always clears the pre-creation gate. A slack byte
+    // margin absorbs any shape drift (e.g. the change output dropping).
+    let state_bytes_estimate: usize = (64 + 4) + 2 * (64 + 16 + 32) + 8;
+    let fee = req
+        .fee
+        .max(crate::transaction::MIN_TX_FLOOR_TOTAL(state_bytes_estimate));
 
     // Serialize local-wallet UTXO selection against concurrent /transfer
     // calls: the read of pending mempool inputs and the mempool insert must
