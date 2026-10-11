@@ -1580,7 +1580,7 @@ impl Node {
         {
             let dag_arc = self.dag.clone();
             let wallet_arc = self.wallet.clone();
-            let mut vote_tx = tx_to_p2p.clone();
+            let vote_tx = tx_to_p2p.clone();
             let mut last_voted_height: u64 = 0;
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

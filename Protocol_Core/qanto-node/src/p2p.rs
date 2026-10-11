@@ -1621,9 +1621,9 @@ impl P2PServer {
             &rate_limiters.tx
         } else if topic_str.contains("utxo") || topic_str.contains("state_sync") {
             &rate_limiters.state
-        } else if topic_str.contains("carbon_credentials") {
-            &rate_limiters.credential
-        } else if topic_str.contains("finality_votes") {
+        } else if topic_str.contains("carbon_credentials")
+            || topic_str.contains("finality_votes")
+        {
             &rate_limiters.credential
         } else {
             warn!("Received message on unknown topic: {}", topic_str);

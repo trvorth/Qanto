@@ -21,7 +21,6 @@
 //!   slashing-violation
 //! - **Fail-Closed**: Missing or invalid finality proofs REJECT the block
 
-use std::sync::Arc;
 
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 #[cfg(test)]
