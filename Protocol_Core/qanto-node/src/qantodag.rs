@@ -90,6 +90,67 @@ const MAX_BLOCKS_PER_MINUTE: u64 = 32 * 60;
 const MIN_VALIDATOR_STAKE: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN;
 const CACHE_SIZE: usize = 10_000; // Increased cache size for better performance
 const ANOMALY_DETECTION_BASELINE_BLOCKS: usize = 100;
+
+/// QCP-028 — ROUND-TIMEOUT LEADERSHIP ROTATION (leader-gate liveness).
+///
+/// PROBLEM (live-observed 4x on the 3-node fleet): with the strict
+/// `schedule[height % N]` rule, the chain HALTS whenever the designated
+/// leader for the next height is offline — every fleet restart wedged the
+/// chain at the missing validator's slot until it returned.
+///
+/// DESIGN (single leader per height+view; timestamp-proven views):
+///   leader(height, view) = schedule[(height + view) % N]
+///
+/// The producer may build at the SMALLEST view v in which it is the leader
+/// AND for which the round timeout is PROVEN ELAPSED: it waits
+/// `v * LEADER_ROUND_TIMEOUT_SECS` measured from the PARENT block's
+/// timestamp (consensus data — the chain enforces non-decreasing
+/// timestamps via the clock-drift guard) before building at view v. The
+/// block's own timestamp carries the proof.
+///
+/// Acceptance: a block at height h from validator X is a valid leader block
+/// iff X == leader(h, v) for SOME v <= (block.timestamp - parent.timestamp)
+/// / LEADER_ROUND_TIMEOUT_SECS — i.e. the wait the block claims is the wait
+/// its own timestamps prove. View 0 is the plain rotation leader, so normal
+/// operation (blocks produced within one round of their parent) is
+/// BYTE-IDENTICAL to the previous rule. A validator that jumps views early
+/// only steals leadership after the honest view-0 window has had
+/// LEADER_ROUND_TIMEOUT_SECS to produce; a late-arriving honest round-0
+/// block loses only by first-seen — the standard single-chain tie-break.
+///
+/// NOT the pure-set design (falsified live 2026-10-11): widening the
+/// accepted SET to all round-eligible validators allowed BOTH online
+/// validators to build the same height simultaneously -> divergent parallel
+/// chains (A-only 57 / B-only 61 blocks observed with one node down).
+/// Single-leader-per-view prevents simultaneous production; the timestamp
+/// proof prevents premature takeover.
+///
+/// TESTNET SCOPE NOTE: timestamp proofs are weaker than FSCP 2f+1
+/// timeout-vote certificates (a colluding clock could take over one round
+/// early). The FSCP Phase-4 governance vote replaces this with signed
+/// timeout certificates when activated; until then this rule restores
+/// chain liveness under a crashed validator.
+pub const LEADER_ROUND_TIMEOUT_SECS: u64 = 30;
+
+/// The leader for a height at a given view (round). View 0 is the plain
+/// rotation leader — identical to the pre-QCP-028 rule.
+fn leader_for_height_view(schedule: &[String], height: u64, view: u64) -> Option<String> {
+    let n = schedule.len();
+    if n == 0 || height == 0 {
+        return None;
+    }
+    schedule.get(((height + view) as usize) % n).cloned()
+}
+
+/// The highest view a block's own timestamps PROVE elapsed: how many whole
+/// round timeouts passed between the parent's timestamp and this block's.
+/// The producer must wait at least `view * LEADER_ROUND_TIMEOUT_SECS`
+/// (parent-relative) before building at `view`; its block timestamp
+/// attests the wait. Genesis (height 0) has no parent constraint.
+fn proven_view(parent_timestamp: u64, block_timestamp: u64) -> u64 {
+    block_timestamp.saturating_sub(parent_timestamp) / LEADER_ROUND_TIMEOUT_SECS
+}
+
 const ANOMALY_Z_SCORE_THRESHOLD: u128 = 3 * crate::QANTO_SCALE + 500_000_000;
 /// Bridge minting must stay disabled until source-chain finality, receipt
 /// inclusion, and the advertised ZK proof are cryptographically verified.
@@ -2777,12 +2838,35 @@ impl QantoDAG {
         {
             let schedule = self.validator_schedule.read();
             if schedule.len() >= 2 && block.height > 0 {
-                let leader = schedule[(block.height as usize) % schedule.len()].clone();
-                if block.validator != leader {
+                // QCP-028: single leader per (height, view); the view must be
+                // proven by the block's own timestamps (waited since parent).
+                // View 0 is the plain rotation leader — normal operation is
+                // byte-identical to the pre-QCP-028 rule.
+                let parent_ts = block
+                    .parents
+                    .iter()
+                    .filter_map(|p| self.blocks.get(p).map(|b| b.timestamp))
+                    .max()
+                    .unwrap_or(block.timestamp);
+                let max_proven = proven_view(parent_ts, block.timestamp);
+                let mut is_leader = false;
+                let mut v0 = String::new();
+                for v in 0..=max_proven {
+                    if let Some(l) = leader_for_height_view(&schedule, block.height, v) {
+                        if v == 0 {
+                            v0 = l.clone();
+                        }
+                        if l == block.validator {
+                            is_leader = true;
+                            break;
+                        }
+                    }
+                }
+                if !is_leader {
                     drop(schedule);
                     return Err(QantoDAGError::InvalidBlock(format!(
-                        "Validator {} is not the designated leader for height {} (leader: {})",
-                        block.validator, block.height, leader
+                        "Validator {} is not a designated leader for height {} (view-0 leader: {})",
+                        block.validator, block.height, v0
                     )));
                 }
             }
@@ -3546,11 +3630,46 @@ impl QantoDAG {
                         .max()
                         .unwrap_or(1)
                 };
-                let leader = schedule[(next_height as usize) % schedule.len()].clone();
-                if validator_address != leader {
+                // QCP-028: build at the SMALLEST view where this validator is
+                // the leader AND the round wait is proven elapsed (wall clock
+                // vs the parent's timestamp). View 0 = plain rotation leader,
+                // which in normal operation has its parent one block (~seconds)
+                // old — no wait. A stalled chain (offline leader) lets the
+                // next view's leader take over after LEADER_ROUND_TIMEOUT_SECS,
+                // proven to every acceptor by the block's own timestamps.
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let parent_ts = parent_tips
+                    .iter()
+                    .filter_map(|p_id| self.blocks.get(p_id).map(|b| b.timestamp))
+                    .max()
+                    .unwrap_or(now);
+                let elapsed = now.saturating_sub(parent_ts);
+                let max_producible_view = elapsed / LEADER_ROUND_TIMEOUT_SECS;
+                let mut may_build = false;
+                let mut v0 = String::new();
+                for v in 0..=max_producible_view {
+                    if let Some(l) = leader_for_height_view(&schedule, next_height, v) {
+                        if v == 0 {
+                            v0 = l.clone();
+                        }
+                        if l == validator_address {
+                            may_build = true;
+                            break;
+                        }
+                    }
+                }
+                if !may_build {
+                    let next_view_in = if v0.is_empty() {
+                        0
+                    } else {
+                        LEADER_ROUND_TIMEOUT_SECS - (elapsed % LEADER_ROUND_TIMEOUT_SECS)
+                    };
                     return Err(QantoDAGError::InvalidBlock(format!(
-                        "SKIP: not the designated leader for next height {} (leader: {})",
-                        next_height, leader
+                        "SKIP: not a designated leader for next height {} (view-0 leader: {}; producible views 0..={}; next view in ~{}s)",
+                        next_height, v0, max_producible_view, next_view_in
                     )));
                 }
             }
@@ -8688,6 +8807,67 @@ mod determinism_tests {
         assert_eq!(seen, validators, "cycle must visit every validator");
     }
 
+    #[test]
+    fn view_zero_leader_is_exactly_the_plain_rotation() {
+        // View 0 must be the plain rotation leader — normal operation is
+        // byte-identical to the pre-QCP-028 rule.
+        let schedule = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        for h in 1u64..30 {
+            assert_eq!(
+                leader_for_height_view(&schedule, h, 0).unwrap(),
+                schedule[(h as usize) % 3],
+                "view-0 leader at height {h}"
+            );
+        }
+        // Height 0 (genesis) and empty schedule are exempt.
+        assert!(leader_for_height_view(&schedule, 0, 0).is_none());
+        assert!(leader_for_height_view(&[], 5, 0).is_none());
+    }
+
+    #[test]
+    fn view_advances_leadership_deterministically() {
+        // Each view shifts the leader by one schedule slot: a stalled chain
+        // hands leadership to the next validator every LEADER_ROUND_TIMEOUT_SECS.
+        let schedule = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let h = 4u64; // schedule[1] = "b" at view 0
+        assert_eq!(leader_for_height_view(&schedule, h, 0).unwrap(), "b");
+        assert_eq!(leader_for_height_view(&schedule, h, 1).unwrap(), "c");
+        assert_eq!(leader_for_height_view(&schedule, h, 2).unwrap(), "a");
+        assert_eq!(leader_for_height_view(&schedule, h, 3).unwrap(), "b");
+    }
+
+    #[test]
+    fn proven_view_counts_whole_round_timeouts_from_parent() {
+        // The proof is parent-relative elapsed time in whole round units.
+        let t = LEADER_ROUND_TIMEOUT_SECS;
+        // No elapsed time -> view 0 only.
+        assert_eq!(proven_view(1000, 1000), 0);
+        // Under one full round -> view 0.
+        assert_eq!(proven_view(1000, 1000 + t - 1), 0);
+        // Exactly one round -> view 1.
+        assert_eq!(proven_view(1000, 1000 + t), 1);
+        // 2.5 rounds -> view 2 (whole rounds only).
+        assert_eq!(proven_view(1000, 1000 + 2 * t + t / 2), 2);
+        // Timestamp regression is impossible by construction (saturating),
+        // and the clock-drift guard rejects such blocks upstream.
+        assert_eq!(proven_view(2000, 1000), 0);
+    }
+
+    #[test]
+    fn offline_leader_is_replaced_within_one_round_of_views() {
+        // Liveness sketch: for N validators and any stalled height, the
+        // leader advances one slot per view, so EVERY online validator
+        // becomes producible within at most N-1 views ((N-1)*T seconds of
+        // stall) — the chain cannot halt on a crashed leader.
+        let schedule = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let h = 1u64; // view-0 leader = schedule[1] = "b"
+        // "a" is leader at view 2, "c" at view 1:
+        assert_eq!(leader_for_height_view(&schedule, h, 1).unwrap(), "c");
+        assert_eq!(leader_for_height_view(&schedule, h, 2).unwrap(), "a");
+        // So if "b" is offline, "c" produces after 1 round (30s), and if
+        // both are offline, "a" after 2 rounds (60s) — bounded stall.
+    }
+
     #[tokio::test]
     async fn add_block_rejects_non_leader_at_height_above_genesis() {
         let validators = vec![
@@ -8738,7 +8918,7 @@ mod determinism_tests {
         let utxos = Arc::new(RwLock::new(HashMap::new()));
         match dag.add_block(block, &utxos, None, None).await {
             Err(QantoDAGError::InvalidBlock(msg)) => assert!(
-                msg.contains("not the designated leader"),
+                msg.contains("not a designated leader"),
                 "expected the rotation gate, got: {msg}"
             ),
             other => panic!("expected rotation rejection, got: {other:?}"),
