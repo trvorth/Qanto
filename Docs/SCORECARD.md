@@ -274,7 +274,7 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 
 | Metric | Value |
 |---|---|
-| Total tests | 1,494 passing (all crates incl. doc-tests; relayer+desktop-wallet verified separately; relayer+desktop-wallet crates 18/0) |
+| Total tests | 1,495 passing (all crates incl. doc-tests; relayer+desktop-wallet verified separately; relayer+desktop-wallet crates 18/0) |
 | Unit tests | ~400 |
 | Integration tests | ~30 |
 | Property tests | ~73 |
