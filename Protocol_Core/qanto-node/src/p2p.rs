@@ -629,6 +629,26 @@ impl PeerPenalty {
     }
 }
 
+/// Verdict of gossip-message processing, reported back to gossipsub so the
+/// swarm's peer scoring reflects OUR drop decisions. Under
+/// ValidationMode::Strict, a message that is never reported is treated as
+/// INVALID by gossipsub: every app-level drop (rate penalty, duplicate
+/// delivery) then poisons the peer's internal score, leading to greylisting
+/// and mesh PRUNES that outlive the app penalty by orders of magnitude
+/// (live-observed: a 30s rate penalty on a validator peer cascaded into
+/// 50-72s block delivery — the chain fell from 143 blocks/min to 3-4 and
+/// only the 45s delta-sync kept it alive).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GossipVerdict {
+    /// Authenticated and accepted for processing.
+    Valid,
+    /// Authenticated but deliberately ignored (rate penalty, duplicate,
+    /// unknown topic). Ignored messages do NOT penalize the peer.
+    Ignored,
+    /// Failed authentication (bad HMAC/signature) — genuinely invalid.
+    Invalid,
+}
+
 /// Blacklist entry: current penalty + strike memory. `strikes` counts prior
 /// rate offenses within RATE_STRIKE_MEMORY_SECS; the second strike escalates
 /// to Adversarial (sustained flooding), so a one-off catch-up burst never
@@ -1026,21 +1046,48 @@ impl P2PServer {
             tokio::select! {
                 event = self.swarm.select_next_some() => {
                     if let SwarmEvent::Behaviour(NodeBehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message, .. })) = event {
-                        tokio::spawn({
-                            let blacklist = blacklist.clone();
-                            let p2p_sender = self.p2p_command_sender.clone();
-                            let rate_limiters = rate_limiters.clone();
-                            async move {
-                                Self::static_process_gossip_message(
-                                    message,
-                                    propagation_source,
-                                    blacklist,
-                                    p2p_sender,
-                                    rate_limiters,
-                                )
-                                .await;
-                            }
-                        });
+                        // Process INLINE (not spawned) so the verdict can be
+                        // reported to gossipsub before the next select poll.
+                        // ValidationMode::Strict treats unreported messages as
+                        // INVALID: without this report, every app-level drop
+                        // (rate penalty, duplicate) poisoned the peer's
+                        // gossipsub score and mesh-pruned it far beyond the
+                        // app penalty — live-observed as 50-72s block delivery
+                        // after a single 30s rate penalty (143 blocks/min ->
+                        // 3-4, healed only by the 45s delta-sync).
+                        let verdict = Self::static_process_gossip_message(
+                            message.clone(),
+                            propagation_source,
+                            blacklist.clone(),
+                            self.p2p_command_sender.clone(),
+                            rate_limiters.clone(),
+                        )
+                        .await;
+                        // Message id: same deterministic construction as the
+                        // gossipsub config's message_id_fn (qanto_hash of the
+                        // raw data) so the report matches the cached entry.
+                        let msg_id = gossipsub::MessageId::from(hex::encode(
+                            qanto_hash(&message.data).as_bytes(),
+                        ));
+                        let acceptance = match verdict {
+                            GossipVerdict::Valid => gossipsub::MessageAcceptance::Accept,
+                            GossipVerdict::Ignored => gossipsub::MessageAcceptance::Ignore,
+                            GossipVerdict::Invalid => gossipsub::MessageAcceptance::Reject,
+                        };
+                        if !self
+                            .swarm
+                            .behaviour_mut()
+                            .gossipsub
+                            .report_message_validation_result(
+                                &msg_id,
+                                &propagation_source,
+                                acceptance,
+                            )
+                        {
+                            // Not in the mcache anymore (e.g. duplicate from a
+                            // slower relay path) — not an error.
+                            tracing::debug!("Validation report: message not in gossip cache");
+                        }
                     } else {
                         self.handle_swarm_event(event).await;
                     }
@@ -1107,19 +1154,34 @@ impl P2PServer {
                 // maintenance for configured peers is already handled by
                 // dial_initial_peers/reconnect_with_backoff.
                 //
-                // Re-request state on EVERY new connection: the startup
-                // RequestState races the dial (fires before any peer is
-                // connected) and is lost — without a re-fire, a node that
+                // Re-request state on the FIRST connection to a peer: the
+                // startup RequestState races the dial (fires before any peer
+                // is connected) and is lost — without a re-fire, a node that
                 // boots before its peer never receives the peer's chain
                 // history (observed live). Deferred so gossip graft completes
                 // and the state request actually floods.
-                let state_request_tx = self.p2p_command_sender.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    if let Err(e) = state_request_tx.try_send(P2PCommand::RequestState) {
-                        info!("Deferred RequestState after connection not sent: {e}");
-                    }
-                });
+                //
+                // FIRST-CONNECTION-ONLY: redundant dials to an
+                // already-connected peer (libp2p dial competition, mesh
+                // graft retries) previously each scheduled ANOTHER state
+                // request — with the dial flapping observed on a 3-node
+                // fleet this became a request STORM (dozens of requests per
+                // minute), every one served by both peers, flooding every
+                // command queue and choking block delivery to 20-30s
+                // (live-measured mine->add latency).
+                let is_first_connection_to_peer = self
+                    .peer_sessions
+                    .keys()
+                    .all(|(pid, _)| *pid != peer_id);
+                if is_first_connection_to_peer {
+                    let state_request_tx = self.p2p_command_sender.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        if let Err(e) = state_request_tx.try_send(P2PCommand::RequestState) {
+                            info!("Deferred RequestState after connection not sent: {e}");
+                        }
+                    });
+                }
                 self.peer_sessions
                     .insert((peer_id, connection_id), std::time::Instant::now());
                 self.unique_peers_seen
@@ -1509,7 +1571,7 @@ impl P2PServer {
         blacklist: Arc<RwLock<HashMap<PeerId, PenaltyEntry>>>,
         p2p_command_sender: mpsc::Sender<P2PCommand>,
         rate_limiters: GossipRateLimiters,
-    ) {
+    ) -> GossipVerdict {
         info!(
             "Received gossipsub message from {} on topic {}",
             source,
@@ -1545,7 +1607,11 @@ impl P2PServer {
         };
         if blacklisted {
             warn!("Ignoring message from penalized peer: {}", source);
-            return;
+            // App-level penalty, not a protocol-invalid message: report
+            // Ignored so gossipsub's peer scoring does not treat this as a
+            // validation failure (Invalid would compound into mesh prunes
+            // far beyond the 30s penalty — live-observed).
+            return GossipVerdict::Ignored;
         }
 
         let topic_str = message.topic.as_str();
@@ -1561,7 +1627,7 @@ impl P2PServer {
             &rate_limiters.credential
         } else {
             warn!("Received message on unknown topic: {}", topic_str);
-            return;
+            return GossipVerdict::Ignored;
         };
 
         if rate_limiter_to_use.check_key(&source).is_err() {
@@ -1613,7 +1679,7 @@ impl P2PServer {
             if is_new || escalated && !was_adversarial {
                 PEERS_BLACKLISTED.inc();
             }
-            return;
+            return GossipVerdict::Ignored;
         }
 
         // Decode protobuf envelope
@@ -1621,7 +1687,7 @@ impl P2PServer {
             Ok(env) => env,
             Err(e) => {
                 error!("Failed to decode protobuf envelope from {}: {}", source, e);
-                return;
+                return GossipVerdict::Invalid;
             }
         };
 
@@ -1632,7 +1698,7 @@ impl P2PServer {
                 Ok(h) => h,
                 Err(e) => {
                     error!("HMAC computation error: {}", e);
-                    return;
+                    return GossipVerdict::Invalid;
                 }
             };
         // F-2 (crypto audit): use ConstantTimeEq instead of `!=` to avoid
@@ -1661,7 +1727,7 @@ impl P2PServer {
                 warn!("Peer {} failed HMAC check. Blacklisting.", source);
                 PEERS_BLACKLISTED.inc();
             }
-            return;
+            return GossipVerdict::Invalid;
         }
 
         // Verify Dilithium signature over payload_bytes
@@ -1689,7 +1755,7 @@ impl P2PServer {
                     warn!("Peer {} failed signature check. Blacklisting.", source);
                     PEERS_BLACKLISTED.inc();
                 }
-                return;
+                return GossipVerdict::Invalid;
             }
         };
         let internal_sig = QuantumResistantSignature {
@@ -1718,7 +1784,7 @@ impl P2PServer {
                 warn!("Peer {} failed signature check. Blacklisting.", source);
                 PEERS_BLACKLISTED.inc();
             }
-            return;
+            return GossipVerdict::Invalid;
         }
 
         // Metrics: count valid received messages
@@ -1732,7 +1798,7 @@ impl P2PServer {
                     "Unknown payload type {} from {}",
                     envelope.payload_type, source
                 );
-                return;
+                return GossipVerdict::Invalid;
             }
         };
 
@@ -1746,12 +1812,12 @@ impl P2PServer {
                         }
                         Err(e) => {
                             error!("Failed to convert protobuf Transaction: {}", e);
-                            return;
+                            return GossipVerdict::Ignored;
                         }
                     },
                     Err(e) => {
                         error!("Failed to decode protobuf Transaction: {}", e);
-                        return;
+                        return GossipVerdict::Ignored;
                     }
                 }
             }
@@ -1764,12 +1830,12 @@ impl P2PServer {
                         }
                         Err(e) => {
                             error!("Failed to convert protobuf Block: {}", e);
-                            return;
+                            return GossipVerdict::Ignored;
                         }
                     },
                     Err(e) => {
                         error!("Failed to decode protobuf Block: {}", e);
-                        return;
+                        return GossipVerdict::Ignored;
                     }
                 }
             }
@@ -1782,7 +1848,7 @@ impl P2PServer {
                     }
                     Err(e) => {
                         error!("Failed to decode protobuf Credential: {}", e);
-                        return;
+                        return GossipVerdict::Ignored;
                     }
                 }
             }
@@ -1800,7 +1866,7 @@ impl P2PServer {
                     }
                     Err(e) => {
                         error!("Failed to decode protobuf StateRequest: {}", e);
-                        return;
+                        return GossipVerdict::Ignored;
                     }
                 }
             }
@@ -1821,7 +1887,7 @@ impl P2PServer {
                     }
                     Err(e) => {
                         error!("Failed to decode finality vote envelope: {}", e);
-                        return;
+                        return GossipVerdict::Ignored;
                     }
                 }
             }
@@ -1834,7 +1900,7 @@ impl P2PServer {
                             Ok(b) => b,
                             Err(e) => {
                                 error!("Failed to convert StateSnapshot blocks: {}", e);
-                                return;
+                                return GossipVerdict::Ignored;
                             }
                         };
                         let mut utxos_map: HashMap<String, UTXO> = HashMap::new();
@@ -1843,7 +1909,7 @@ impl P2PServer {
                                 Ok(utxo) => utxo,
                                 Err(e) => {
                                     error!("Failed to convert StateSnapshot UTXO: {}", e);
-                                    return;
+                                    return GossipVerdict::Ignored;
                                 }
                             };
                             let key = format!("{}_{}", u.tx_id, u.output_index);
@@ -1861,7 +1927,7 @@ impl P2PServer {
                     }
                     Err(e) => {
                         error!("Failed to decode StateSnapshot: {}", e);
-                        return;
+                        return GossipVerdict::Ignored;
                     }
                 }
             }
@@ -1880,13 +1946,13 @@ impl P2PServer {
                             }
                             Err(e) => {
                                 error!("Failed to convert TransactionBatch: {}", e);
-                                return;
+                                return GossipVerdict::Ignored;
                             }
                         }
                     }
                     Err(e) => {
                         error!("Failed to decode TransactionBatch: {}", e);
-                        return;
+                        return GossipVerdict::Ignored;
                     }
                 }
             }
@@ -1896,6 +1962,7 @@ impl P2PServer {
             Ok(_) => info!("Successfully forwarded message to command processor"),
             Err(e) => error!("Failed to forward message to command processor: {}", e),
         }
+        GossipVerdict::Valid
     }
 
     async fn check_mesh_peers(&mut self) {
