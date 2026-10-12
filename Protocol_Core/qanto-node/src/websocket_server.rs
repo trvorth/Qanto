@@ -682,6 +682,7 @@ async fn handle_client_message(
             subscription_type,
             filters,
         } => {
+            let mut snapshot_addr: Option<String> = None;
             let mut clients = state.clients.write().await;
             if let Some(client) = clients.get_mut(client_id) {
                 let total_subs = client.subscriptions.len() + client.balance_subscriptions.len();
@@ -699,6 +700,39 @@ async fn handle_client_message(
                     client.filters.extend(f);
                 }
                 info!("Client {} subscribed to {:?}", client_id, subscription_type);
+                // Extract the address filter NOW, while the write guard is
+                // held — the snapshot emit below must NOT touch `clients`
+                // again: the guard is still alive to the end of this arm
+                // (tokio RwLock is write-priority, so a nested read() on
+                // the same lock would SELF-DEADLOCK — exactly the failure
+                // the first cut of this fix shipped to the live fleet).
+                if subscription_type == SubscriptionType::Balances {
+                    snapshot_addr = client.filters.get("address").cloned();
+                }
+            }
+            // SNAPSHOT-ON-SUBSCRIBE (user-journey finding 2026-10-12): a
+            // subscriber to `balances` with an address filter previously
+            // saw silence until the NEXT change of that address — a user
+            // opening a wallet on a quiet chain sees nothing at all. The
+            // write guard above is still held here, so this code touches
+            // ONLY the account-state cache and the broadcast sender. The
+            // broadcast loop delivers the event to every subscriber
+            // matching the filter (this client included — registration
+            // happened above, and balance_sender is a broadcast channel).
+            if let Some(addr) = snapshot_addr {
+                let balance = state
+                    .dag
+                    .account_state_cache
+                    .get_balance(&addr)
+                    .unwrap_or(0);
+                let _ = state.balance_sender.send(BalanceEvent {
+                    address: addr,
+                    balance,
+                    timestamp: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                });
             }
         }
         WebSocketMessage::SubscribeBalance { address } => {

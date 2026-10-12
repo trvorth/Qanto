@@ -98,6 +98,14 @@ struct Cli {
     #[arg(
         long,
         global = true,
+        help = "Node HTTP API address (host:port) used for UTXO fetches, \
+                balance lookups and WebSocket subscriptions. Defaults to the \
+                config's api_address."
+    )]
+    api_url: Option<String>,
+    #[arg(
+        long,
+        global = true,
         help = "Libp2p multiaddr of a Qanto node supporting QDS (e.g., \
                 /ip4/127.0.0.1/tcp/30303/ws/p2p/<peerid>)"
     )]
@@ -218,7 +226,15 @@ async fn generate_wallet(output: PathBuf) -> Result<()> {
         .context("Failed to save new NEURAL-VAULT™ file")?;
 
     println!("\n✅ NEURAL-VAULT™ Generated Successfully!");
-    println!("   Address (Ed25519): {}", new_wallet.address());
+    // The address is derived from the wallet's ML-DSA-65 (post-quantum)
+    // public key via account_address_v2 — label it honestly (this was
+    // mislabeled "Ed25519" since the pre-PQ era; user-journey finding
+    // 2026-10-12).
+    println!(
+        "   Address (ML-DSA-65, chain {}): {}",
+        crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed),
+        new_wallet.address()
+    );
     println!("   Saved to: {}", output.display());
     println!("\n⚠️ CRITICAL: Your wallet is created but not yet backed up.");
     println!("   To ensure you can recover your funds, run the 'show --keys' command.");
@@ -796,6 +812,7 @@ async fn send_transaction_grpc(
     to: String,
     amount: u128,
     rpc_address: &str,
+    api_address: &str,
 ) -> Result<()> {
     use qanto_rpc::server::generated::{
         qanto_rpc_client::QantoRpcClient, FeeBreakdown as ProtoFeeBreakdown,
@@ -830,15 +847,24 @@ async fn send_transaction_grpc(
 
     let chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
         as u32;
-    let fee = crate::transaction::MIN_FEE_FLOOR.max(1);
+    // STORAGE FEE (user-journey finding 2026-10-12): the wallet CLI was still
+    // charging the pre-storage-fee floor (MIN_FEE_FLOOR), so every `send`
+    // died at the node's required-fee check. The built tx spends ONE input
+    // (64-char hex tx id + output index) and creates up to TWO outputs
+    // (recipient + change = 2 x (64-char address + amount + 32-byte
+    // commitment)) — same state-bytes model as
+    // validate_structure_pre_creation, plus slack for fee-digit drift.
+    let state_bytes_estimate: usize = (64 + 4) + 2 * (64 + 16 + 32) + 8;
+    let fee = crate::transaction::MIN_TX_FLOOR_TOTAL(state_bytes_estimate);
 
     // Fetch the sender's UTXOs from the node's HTTP API (same source of truth
-    // as the desktop wallet).
-    let api_addr = rpc_address
-        .replace("50051", "8081")
-        .parse::<std::net::SocketAddr>()
-        .map(|a| a.to_string())
-        .unwrap_or_else(|_| "127.0.0.1:8081".to_string());
+    // as the desktop wallet). USER-JOURNEY FIX (2026-10-12): this used to
+    // GUESS the API port by rewriting "50051"->"8081" in the gRPC address
+    // and falling back to a hardcoded 127.0.0.1:8081 — wrong for any node
+    // whose RPC is not on the legacy 50051 (e.g. 51051 -> "81051", which
+    // does not exist). The caller now passes the real API address
+    // (--api-url or the config's api_address).
+    let api_addr = api_address.to_string();
     let utxos = fetch_wallet_utxos(&api_addr, &sender_address).await?;
 
     // Pick the smallest UTXO covering amount + fee.
@@ -1172,8 +1198,12 @@ async fn subscribe_balance_ws(api_address: &str, address: &str) -> Result<()> {
                     let bal = v.get("balance").and_then(|b| b.as_u64()).unwrap_or(0);
                     let qan_base = crate::transaction::SMALLEST_UNITS_PER_QAN as f64;
                     let bal_qan = (bal as f64) / qan_base;
+                    // Full 9-decimal precision (SMALLEST_UNITS_PER_QAN is
+                    // 1e9): a 6-decimal print rounded 99.998499974 to
+                    // 99.998500, silently overstating the balance by up to
+                    // 500 base units — exactness matters to a wallet.
                     println!(
-                        "📊 Balance update for {addr}: {:.6} QANTO ({} base units)",
+                        "📊 Balance update for {addr}: {:.9} QANTO ({} base units)",
                         bal_qan, bal
                     );
                 }
@@ -1407,6 +1437,12 @@ pub async fn run() -> anyhow::Result<()> {
         .clone()
         .unwrap_or_else(|| config.rpc.address.clone());
 
+    // Resolve the node's HTTP API address: --api-url wins, else the config.
+    let api_addr_for_calls = cli
+        .api_url
+        .clone()
+        .unwrap_or_else(|| config.api_address.clone());
+
     let result = match cli.command {
         Commands::Generate { output } => {
             let wallet_path = output.unwrap_or_else(|| PathBuf::from(&config.wallet_path));
@@ -1516,7 +1552,14 @@ pub async fn run() -> anyhow::Result<()> {
             // while moving no funds. Real signed submission goes through the
             // node's verified submit_transaction gRPC (the same path the
             // desktop wallet uses, covered by the live wallet E2E).
-            send_transaction_grpc(wallet_path, to, amount, &rpc_addr).await
+            send_transaction_grpc(
+                wallet_path,
+                to,
+                amount,
+                &rpc_addr,
+                &api_addr_for_calls,
+            )
+            .await
         }
         Commands::Receive { wallet } => {
             let wallet_path = wallet.unwrap_or_else(|| PathBuf::from(&config.wallet_path));
