@@ -885,7 +885,12 @@ impl Transaction {
             signature: QuantumResistantSignature::sign(signing_key, &signature_data)
                 .map_err(|_| TransactionError::InvalidTransactionSignature)?,
             fee_breakdown: None, // Will be calculated by gas fee model
-            transaction_kind: TransactionKind::Transfer,
+            // QCP-021: the V1 path (which the live node's tx builders take at
+            // height 0) now carries the config's kind instead of hardcoding
+            // Transfer — the kind and metadata are both in the legacy id and
+            // signing payloads, so a Delegate tx is fully signature-covered
+            // here as well.
+            transaction_kind: config.tx_kind,
             chain_id: config.chain_id,
             nonce: 0,
         };
@@ -917,11 +922,54 @@ impl Transaction {
         let kind = match config.tx_kind {
             TransactionKind::Transfer => 0u8,
             TransactionKind::Coinbase => 1u8,
+            // QCP-021 (user-approved UTXO-escrow delegation): the Delegate
+            // kind travels the V2 wire with its validator target INSIDE the
+            // signed canonical payload — metadata strings are not
+            // signature-covered in the legacy struct, but the body payload
+            // is part of the canonical bytes, so the delegation target is
+            // tamper-evident. Payload: 0x00 ‖ validator(32) for delegate,
+            // 0x01 ‖ validator(32) for undelegate (metadata
+            // "undelegate" = "true" selects the undelegate shape).
+            TransactionKind::Delegate => 2u8,
             _ => {
                 return Err(TransactionError::InvalidStructure(
                     "Unsupported transaction kind for V2".to_string(),
                 ))
             }
+        };
+        // QCP-021: build the signed payload for Delegate-kind bodies.
+        let delegate_payload: Vec<u8> = if config.tx_kind == TransactionKind::Delegate {
+            let validator = config
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("validator"))
+                .ok_or_else(|| {
+                    TransactionError::InvalidStructure(
+                        "Delegate transaction requires metadata \"validator\" (64-hex account address)".to_string(),
+                    )
+                })?;
+            let validator_bytes = hex::decode(validator).map_err(|_| {
+                TransactionError::InvalidStructure(
+                    "Delegate validator metadata must be 64-char hex".to_string(),
+                )
+            })?;
+            if validator_bytes.len() != 32 {
+                return Err(TransactionError::InvalidStructure(
+                    "Delegate validator metadata must decode to 32 bytes".to_string(),
+                ));
+            }
+            let is_undelegate = config
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("undelegate"))
+                .map(|v| v == "true")
+                .unwrap_or(false);
+            let mut payload = Vec::with_capacity(33);
+            payload.push(if is_undelegate { 0x01 } else { 0x00 });
+            payload.extend_from_slice(&validator_bytes);
+            payload
+        } else {
+            Vec::new()
         };
 
         // For V2, we need to derive AccountIdV2 from public key
@@ -962,7 +1010,7 @@ impl Transaction {
             sender_hash_v2,
             receiver_hash_v2,
             config.amount,
-            &[],
+            &delegate_payload,
             config.chain_id,
             consensus_params.schema_version,
         );
@@ -1011,13 +1059,17 @@ impl Transaction {
             inputs: config.inputs,
             outputs: config.outputs,
             timestamp: Self::get_current_timestamp()?,
-            metadata: HashMap::new(),
+            // QCP-021: the config's metadata is part of the legacy id/signing
+            // payload for V1; for V2 the authoritative validator target is the
+            // SIGNED body payload above — mirror it into metadata so the same
+            // struct serves validation, APIs and the apply path.
+            metadata: config.metadata.clone().unwrap_or_default(),
             signature: QuantumResistantSignature {
                 signer_public_key: signing_key.public_key().as_ref().to_vec(),
                 signature: signature_bytes,
             },
             fee_breakdown: None,
-            transaction_kind: TransactionKind::Transfer,
+            transaction_kind: config.tx_kind,
             chain_id: config.chain_id,
             nonce: 0,
         };
@@ -1562,11 +1614,24 @@ impl Transaction {
         }
 
         if self.transaction_kind != TransactionKind::Transfer {
-            return Err(TransactionError::InvalidStructure(
-                "Non-transfer transaction kinds are disabled until branch-scoped atomic state is \
-                 activated"
-                    .to_string(),
-            ));
+            // QCP-021 (user-approved): Delegate-kind transactions are admitted
+            // to the mempool so they can be mined at/above
+            // DELEGATION_ACTIVATION_HEIGHT — the block-path gate enforces the
+            // height (fail-closed for the whole block), and the escrow output
+            // shape is checked there too. All other non-Transfer kinds remain
+            // frozen (branch-scoped atomic state).
+            if self.transaction_kind != TransactionKind::Delegate {
+                return Err(TransactionError::InvalidStructure(
+                    "Non-transfer transaction kinds are disabled until branch-scoped atomic state is \
+                     activated"
+                        .to_string(),
+                ));
+            }
+            if self.metadata.get("validator").is_none() {
+                return Err(TransactionError::InvalidStructure(
+                    "Delegate transaction requires metadata \"validator\"".to_string(),
+                ));
+            }
         }
 
         // DoS Protection: size limits check

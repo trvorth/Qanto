@@ -96,6 +96,7 @@ pub mod qantowallet;
 pub mod qds;
 pub mod signature_verification;
 pub mod treasury;
+pub mod delegation;
 
 #[cfg(test)]
 #[cfg(test)]

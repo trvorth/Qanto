@@ -3114,6 +3114,43 @@ impl QantoDAG {
             balance_updates.push((address, next));
         }
 
+        // QCP-021 delegation weight updates: derive the (delegator,
+        // validator) delta from the block's Delegate-kind transactions and
+        // persist the new ABSOLUTE totals in the SAME durable batch as the
+        // block — the map is atomic with the applying block (the
+        // branch-scoped-atomic-state requirement, satisfied for this map).
+        // The in-memory `delegations` map is updated AFTER the WAL commit
+        // below, alongside the other post-commit state.
+        let mut delegation_updates: Vec<((String, String), i128)> = Vec::new();
+        {
+            let mut acc: ahash::AHashMap<(String, String), i128> = ahash::AHashMap::new();
+            for tx in &block.transactions {
+                if tx.transaction_kind == TransactionKind::Delegate {
+                    let validator = tx.metadata.get("validator").ok_or_else(|| {
+                        QantoDAGError::InvalidBlock(format!(
+                            "Delegate tx {} in applying block carries no validator",
+                            tx.id
+                        ))
+                    })?;
+                    let undelegate = tx
+                        .metadata
+                        .get("undelegate")
+                        .map(|v| v == "true")
+                        .unwrap_or(false);
+                    let delta: i128 = if undelegate {
+                        -(tx.amount as i128)
+                    } else {
+                        tx.amount as i128
+                    };
+                    let key = (tx.sender.clone(), validator.clone());
+                    *acc.entry(key).or_insert(0) += delta;
+                }
+            }
+            for (key, delta) in acc {
+                delegation_updates.push((key, delta));
+            }
+        }
+
         let block_for_db = block.clone();
         let block_bytes = serde_json::to_vec(&block_for_db)?;
         let emission_bytes = serde_json::to_vec(&*self.emission.read().await)?;
@@ -3139,6 +3176,35 @@ impl QantoDAG {
         }
         for (address, next) in &balance_updates {
             durable_batch.put(balance_key(address), encode_balance(*next));
+        }
+        // QCP-021: delegation totals persist atomically with the block.
+        // Absolute values (last write wins) — a restart restore replays the
+        // exact totals without needing the blocks. A zero total deletes the
+        // key so the map stays clean.
+        for ((delegator, validator), delta) in &delegation_updates {
+            let current = self
+                .delegations
+                .get(&(delegator.clone(), validator.clone()))
+                .map(|v| *v.value())
+                .unwrap_or(0);
+            let next_total = (current as i128)
+                .checked_add(*delta)
+                .ok_or_else(|| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "Delegation total overflow for {delegator} -> {validator}"
+                    ))
+                })?;
+            if next_total < 0 {
+                return Err(QantoDAGError::InvalidBlock(format!(
+                    "Delegation total underflow for {delegator} -> {validator}: {next_total}"
+                )));
+            }
+            let db_key = crate::delegation::delegation_db_key(delegator, validator);
+            if next_total == 0 {
+                durable_batch.delete(db_key);
+            } else {
+                durable_batch.put(db_key, (next_total as u128).to_be_bytes().to_vec());
+            }
         }
         for parent_id in &block_for_db.parents {
             durable_batch.delete(tip_key(block_for_db.chain_id, parent_id));
@@ -3186,6 +3252,29 @@ impl QantoDAG {
                 "STATE_UPDATED block_id={} height={} address={} balance={}",
                 block_for_db.id, block_for_db.height, address, next
             );
+        }
+
+        // QCP-021: apply the delegation weight updates in memory (the WAL
+        // batch above already persisted them atomically with the block) and
+        // rebuild the leader schedule when any weight moved — delegated
+        // stake changes leader-slot allocation (the delegation-weighted
+        // schedule live since 2026-10-09 now reacts to on-chain delegation).
+        if !delegation_updates.is_empty() {
+            for ((delegator, validator), delta) in &delegation_updates {
+                let key = (delegator.clone(), validator.clone());
+                let current = self.delegations.get(&key).map(|v| *v.value()).unwrap_or(0);
+                let next_total = ((current as i128) + delta).max(0) as u128;
+                if next_total == 0 {
+                    self.delegations.remove(&key);
+                } else {
+                    self.delegations.insert(key, next_total);
+                }
+                info!(
+                    "DELEGATION_UPDATED block_id={} height={} delegator={} validator={} total={}",
+                    block_for_db.id, block_for_db.height, delegator, validator, next_total
+                );
+            }
+            self.rebuild_validator_schedule();
         }
 
         self.blocks
@@ -4773,11 +4862,25 @@ impl QantoDAG {
             ));
         }
 
-        // Validate non-coinbase transactions are only Transfer type
+        // Validate non-coinbase transactions are only Transfer type — with
+        // the QCP-021 carve-out: Delegate-kind transactions become valid at
+        // DELEGATION_ACTIVATION_HEIGHT (user-approved UTXO-escrow delegation).
+        // Below that height the V2 freeze holds unchanged, so every
+        // historical chain replays byte-identically. A Delegate tx must also
+        // carry its validator target in metadata AND pay the exact escrow
+        // output (shape checked here, fail-closed for the whole block).
         for (i, tx) in block.transactions.iter().enumerate().skip(1) {
             if tx.transaction_kind != TransactionKind::Transfer {
+                if tx.transaction_kind == TransactionKind::Delegate {
+                    // QCP-021 fail-closed shape + activation-height gate,
+                    // extracted as a pure function (same rule tested in
+                    // delegation.rs and enforced at the block boundary).
+                    crate::delegation::validate_delegate_tx_shape(tx, block.height, block.chain_id)
+                        .map_err(QantoDAGError::InvalidBlock)?;
+                    continue;
+                }
                 return Err(QantoDAGError::InvalidBlock(format!(
-                    "Transaction {} is not a Transfer type (V2 only allows Transfer and Coinbase)",
+                    "Transaction {} is not a Transfer type (V2 only allows Transfer, Coinbase, and Delegate above the delegation activation height)",
                     i
                 )));
             }

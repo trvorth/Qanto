@@ -573,6 +573,34 @@ impl Node {
             utxos.read().await.len()
         );
 
+        // QCP-021: restore persisted delegation totals (written atomically
+        // with each applying block) into the in-memory map, then rebuild the
+        // delegation-weighted leader schedule so delegated stake affects
+        // leader slots immediately after a restart — the delegations map
+        // otherwise starts empty (in-memory DashMap) and the schedule would
+        // silently lose all delegated weight until the next block with a
+        // Delegate tx.
+        {
+            let restored = crate::delegation::load_persisted_delegations(
+                dag_arc.db.as_ref(),
+            )
+            .map_err(|e| {
+                NodeError::GenesisLoader(GenesisLoaderError::InconsistentStorage(format!(
+                    "delegation restore failed: {e}"
+                )))
+            })?;
+            if !restored.is_empty() {
+                let count = restored.len();
+                for ((delegator, validator), total) in restored {
+                    dag_arc
+                        .delegations
+                        .insert((delegator, validator), total);
+                }
+                dag_arc.rebuild_validator_schedule();
+                info!("Restored {count} persisted delegation(s) and rebuilt the validator schedule");
+            }
+        }
+
         // BUILD FIX (E0560): Remove `difficulty_hex` and `num_chains` from MinerConfig.
         // These are no longer needed as the difficulty is determined dynamically from
         // the block template.
@@ -2245,6 +2273,7 @@ impl Node {
                     .route("/utxos/{address}", get(get_utxos))
                     .route("/transaction", post(submit_transaction))
                     .route("/transfer", post(transfer))
+                    .route("/delegate", post(delegate))
                     .route("/submit-transactions", post(submit_transactions))
                     .route("/block/{id}", get(get_block))
                     .route("/dag", get(get_dag))
@@ -3131,6 +3160,20 @@ struct TransferRequest {
     fee: u128,
 }
 
+/// QCP-021 (user-approved UTXO-escrow delegation): request shape for
+/// `/delegate`. `validator` is the 64-hex account address of a REGISTERED
+/// validator; `undelegate: true` (optional) spends the escrow UTXO back to
+/// the node wallet instead of delegating fresh coins.
+#[derive(Deserialize, Debug)]
+struct DelegateRequest {
+    validator: String,
+    amount: u128,
+    #[serde(default)]
+    fee: u128,
+    #[serde(default)]
+    undelegate: bool,
+}
+
 #[axum::debug_handler]
 async fn transfer(
     State(state): State<AppState>,
@@ -3311,6 +3354,206 @@ async fn transfer(
         "receiver": req.to,
         "amount": req.amount.to_string(),
         "fee": fee.to_string(),
+    })))
+}
+
+/// QCP-021: build + submit a Delegate (or Undelegate) transaction from the
+/// node wallet. Mirrors `/transfer`'s selection + fee logic; the receiver is
+/// the canonical per-pair escrow address, the kind is Delegate, and the
+/// validator target travels in metadata (V1 path) — signature-covered by the
+/// legacy signing payload. The block gate enforces the activation height and
+/// the escrow output shape; the mempool requires the validator metadata.
+#[tracing::instrument(skip(state), fields(validator = %req.validator), name = "api.delegate")]
+#[axum::debug_handler]
+async fn delegate(
+    State(state): State<AppState>,
+    Json(req): Json<DelegateRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !ADDRESS_REGEX_COMPILED.is_match(&req.validator) {
+        return Err(ApiError {
+            code: 400,
+            message: "Invalid validator address format".to_string(),
+            details: None,
+        });
+    }
+    if req.amount == 0 {
+        return Err(ApiError {
+            code: 400,
+            message: "Delegation amount must be greater than zero".to_string(),
+            details: None,
+        });
+    }
+    // The target must be a REGISTERED validator (fail-closed; mirrors
+    // process_delegate's registered-check without the cache accounting).
+    if !state.dag.validators.contains_key(&req.validator) {
+        return Err(ApiError {
+            code: 400,
+            message: "Target validator is not registered".to_string(),
+            details: None,
+        });
+    }
+    let chain_id =
+        crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let sender_address = state.wallet.address();
+    let escrow = crate::delegation::delegation_escrow_address_v2(
+        chain_id,
+        &sender_address,
+        &req.validator,
+    )
+    .map_err(|e| ApiError {
+        code: 400,
+        message: "Escrow derivation failed".to_string(),
+        details: Some(e),
+    })?;
+
+    let (sk, _pk) = match state.wallet.get_keypair() {
+        Ok(kp) => kp,
+        Err(e) => {
+            return Err(ApiError {
+                code: 500,
+                message: "Failed to load node wallet keypair".to_string(),
+                details: Some(e.to_string()),
+            })
+        }
+    };
+    let state_bytes_estimate: usize = (64 + 4) + 2 * (64 + 16 + 32) + 8;
+    let fee = req
+        .fee
+        .max(crate::transaction::MIN_TX_FLOOR_TOTAL(state_bytes_estimate));
+
+    let _selection_guard = state.local_wallet_selection.lock().await;
+    let utxos_guard = state.utxos.read().await;
+    let pending_inputs: std::collections::HashSet<String> = {
+        let mempool_guard = state.mempool.read().await;
+        let mut inputs = std::collections::HashSet::new();
+        for tx in mempool_guard.get_pending_transactions().await {
+            for input in &tx.inputs {
+                inputs.insert(format!("{}_{}", input.tx_id, input.output_index));
+            }
+        }
+        inputs
+    };
+    let mut chosen: Option<(String, u128)> = None;
+    for (utxo_id, utxo) in utxos_guard.iter() {
+        if utxo.address == sender_address
+            && utxo.amount >= req.amount + fee
+            && !pending_inputs.contains(utxo_id)
+        {
+            match &chosen {
+                Some((_, best)) if *best <= utxo.amount => {}
+                _ => chosen = Some((utxo_id.clone(), utxo.amount)),
+            }
+        }
+    }
+    let (utxo_id, utxo_amount) = match chosen {
+        Some(c) => c,
+        None => {
+            return Err(ApiError {
+                code: 400,
+                message: "No UTXO covers delegation amount + fee".to_string(),
+                details: Some(format!(
+                    "requested {} + fee {} from {}",
+                    req.amount, fee, sender_address
+                )),
+            })
+        }
+    };
+    let (tx_input_id, output_index) = match utxo_id.rsplit_once('_') {
+        Some((tx_id, idx)) => (tx_id.to_string(), idx.parse().unwrap_or(0)),
+        None => (utxo_id.clone(), 0u32),
+    };
+    let inputs = vec![crate::transaction::Input {
+        tx_id: tx_input_id,
+        output_index,
+    }];
+    drop(utxos_guard);
+
+    // Output shape:
+    // - delegate: amount -> escrow, change -> sender
+    // - undelegate: amount -> sender (coins return), change -> sender
+    let first_output_address = if req.undelegate {
+        sender_address.clone()
+    } else {
+        escrow.clone()
+    };
+    let change = utxo_amount.saturating_sub(req.amount + fee);
+    let mut outputs = vec![crate::transaction::Output {
+        address: first_output_address,
+        amount: req.amount,
+        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(req.amount, &[0u8; 32]),
+    }];
+    if change > 0 {
+        outputs.push(crate::transaction::Output {
+            address: sender_address.clone(),
+            amount: change,
+            homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(change, &[0u8; 32]),
+        });
+    }
+
+    let mut metadata = HashMap::new();
+    metadata.insert("validator".to_string(), req.validator.clone());
+    if req.undelegate {
+        metadata.insert("undelegate".to_string(), "true".to_string());
+    }
+    let config = crate::transaction::TransactionConfig {
+        sender: sender_address.clone(),
+        receiver: escrow.clone(),
+        amount: req.amount,
+        fee,
+        gas_limit: 50000,
+        gas_price: 1,
+        priority_fee: 0,
+        inputs,
+        outputs,
+        metadata: Some(metadata),
+        tx_timestamps: Arc::new(RwLock::new(HashMap::new())),
+        chain_id,
+        tx_kind: crate::transaction::TransactionKind::Delegate,
+    };
+    let tx = match Transaction::new(
+        config,
+        &sk,
+        &qanto_consensus_primitives::consensus_parameters::ConsensusParametersV2::for_testnet_candidate(),
+        0,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return Err(ApiError {
+                code: 500,
+                message: "Failed to construct signed delegation transaction".to_string(),
+                details: Some(e.to_string()),
+            })
+        }
+    };
+    if let Err(e) = crate::rpc_backend::ingest_transaction_locally_and_broadcast(
+        tx.clone(),
+        &state.mempool,
+        &state.utxos,
+        &state.dag,
+        &state.p2p_command_sender,
+    )
+    .await
+    {
+        return Err(ApiError {
+            code: 500,
+            message: "Failed to broadcast delegation transaction".to_string(),
+            details: Some(e),
+        });
+    }
+    info!(
+        "Delegation {} submitted from {} to validator {} (undelegate={})",
+        tx.id, sender_address, req.validator, req.undelegate
+    );
+    Ok(Json(serde_json::json!({
+        "tx_id": tx.id,
+        "sender": sender_address,
+        "validator": req.validator,
+        "escrow": escrow,
+        "amount": req.amount.to_string(),
+        "fee": fee.to_string(),
+        "undelegate": req.undelegate,
     })))
 }
 
