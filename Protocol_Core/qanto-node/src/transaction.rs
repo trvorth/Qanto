@@ -1396,10 +1396,41 @@ impl Transaction {
                     TransactionError::InvalidStructure(format!("UTXO not found: {utxo_id}"))
                 })?;
 
-                if utxo.address != self.sender {
-                    return Err(TransactionError::InvalidStructure(
-                        "UTXO address does not match sender".to_string(),
-                    ));
+                // QCP-021: undelegate exception (same rule as verify()
+                // and verify_single_transaction) — an undelegate spends the
+                // keyless hash-derived ESCROW's UTXOs; the signature-bound
+                // delegator is granted exactly that.
+                let required_owner: &str = if self.transaction_kind
+                    == crate::transaction::TransactionKind::Delegate
+                    && self
+                        .metadata
+                        .get("undelegate")
+                        .map(|v| v == "true")
+                        .unwrap_or(false)
+                {
+                    let validator = self.metadata.get("validator").ok_or_else(|| {
+                        TransactionError::InvalidStructure(
+                            "Undelegate transaction requires metadata \"validator\""
+                                .to_string(),
+                        )
+                    })?;
+                    &crate::delegation::delegation_escrow_address_v2(
+                        self.chain_id,
+                        &self.sender,
+                        validator,
+                    )
+                    .map_err(|e| {
+                        TransactionError::InvalidStructure(format!(
+                            "Undelegate escrow derivation failed: {e}"
+                        ))
+                    })?
+                } else {
+                    &self.sender
+                };
+                if utxo.address != required_owner {
+                    return Err(TransactionError::InvalidStructure(format!(
+                        "UTXO address does not match {required_owner}"
+                    )));
                 }
 
                 total_input_value =
@@ -1463,11 +1494,43 @@ impl Transaction {
                     error_msg.push_str(" not found");
                     TransactionError::InvalidStructure(error_msg)
                 })?;
-                if utxo.address != self.sender {
+                // QCP-021: same undelegate exception as
+                // verify_single_transaction — an undelegate spends the
+                // ESCROW's UTXOs (hash-derived, keyless); the delegator
+                // (signature-bound sender) is granted exactly that.
+                let required_owner: &str = if self.transaction_kind
+                    == crate::transaction::TransactionKind::Delegate
+                    && self
+                        .metadata
+                        .get("undelegate")
+                        .map(|v| v == "true")
+                        .unwrap_or(false)
+                {
+                    let validator = self.metadata.get("validator").ok_or_else(|| {
+                        TransactionError::InvalidStructure(
+                            "Undelegate transaction requires metadata \"validator\""
+                                .to_string(),
+                        )
+                    })?;
+                    &crate::delegation::delegation_escrow_address_v2(
+                        self.chain_id,
+                        &self.sender,
+                        validator,
+                    )
+                    .map_err(|e| {
+                        TransactionError::InvalidStructure(format!(
+                            "Undelegate escrow derivation failed: {e}"
+                        ))
+                    })?
+                } else {
+                    &self.sender
+                };
+                if utxo.address != required_owner {
                     let mut error_msg = String::with_capacity(45 + utxo_id.len());
                     error_msg.push_str("Input UTXO ");
                     error_msg.push_str(&utxo_id);
-                    error_msg.push_str(" does not belong to sender");
+                    error_msg.push_str(" does not belong to ");
+                    error_msg.push_str(required_owner);
                     return Err(TransactionError::InvalidStructure(error_msg));
                 }
                 total_input_value =
