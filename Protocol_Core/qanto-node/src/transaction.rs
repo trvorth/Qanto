@@ -845,7 +845,11 @@ impl Transaction {
             config.outputs.clone(),
             metadata.clone(),
             timestamp,
-            TransactionKind::Transfer,
+            // QCP-021: the id/signing payload must commit to the REAL kind —
+            // it was hardcoded Transfer, so any Delegate-kind tx failed the
+            // id-vs-canonical-payload check on verify (live-caught via
+            // /delegate below the activation gate).
+            config.tx_kind,
             config.chain_id,
         );
         let tx_id = Self::derive_transaction_id(&id_payload)?;
@@ -1578,11 +1582,51 @@ impl Transaction {
                     error_msg.push_str(" not found");
                     TransactionError::InvalidStructure(error_msg)
                 })?;
-                if utxo.address != tx.sender {
+                // QCP-021 (user-approved UTXO-escrow delegation): an
+                // UNDELEGATE spends the escrow's UTXOs, and the escrow
+                // address is hash-derived (no key can sign for it). The
+                // protocol grants the DELEGATOR — proven by the tx signature
+                // binding the sender — the right to spend the escrow derived
+                // from (their address, the validator target) through an
+                // undelegate tx and ONLY that shape (every input must be
+                // escrow-owned; the shape fn separately pins the outputs).
+                // Live-caught 2026-10-13: before this rule the undelegate
+                // path spent the WALLET's coins instead, decrementing the
+                // delegation weight while the escrowed coins never moved —
+                // weight and coins diverged.
+                let required_owner: &str = if tx.transaction_kind
+                    == crate::transaction::TransactionKind::Delegate
+                    && tx
+                        .metadata
+                        .get("undelegate")
+                        .map(|v| v == "true")
+                        .unwrap_or(false)
+                {
+                    let validator = tx.metadata.get("validator").ok_or_else(|| {
+                        TransactionError::InvalidStructure(
+                            "Undelegate transaction requires metadata \"validator\""
+                                .to_string(),
+                        )
+                    })?;
+                    &crate::delegation::delegation_escrow_address_v2(
+                        tx.chain_id,
+                        &tx.sender,
+                        validator,
+                    )
+                    .map_err(|e| {
+                        TransactionError::InvalidStructure(format!(
+                            "Undelegate escrow derivation failed: {e}"
+                        ))
+                    })?
+                } else {
+                    &tx.sender
+                };
+                if utxo.address != required_owner {
                     let mut error_msg = String::with_capacity(45 + utxo_id.len());
                     error_msg.push_str("Input UTXO ");
                     error_msg.push_str(&utxo_id);
-                    error_msg.push_str(" does not belong to sender");
+                    error_msg.push_str(" does not belong to ");
+                    error_msg.push_str(required_owner);
                     return Err(TransactionError::InvalidStructure(error_msg));
                 }
                 total_input_value =

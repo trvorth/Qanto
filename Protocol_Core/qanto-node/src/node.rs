@@ -3433,9 +3433,14 @@ async fn delegate(
         }
         inputs
     };
+    // QCP-021 input selection (live-caught accounting fix 2026-10-13): a
+    // DELEGATE spends the delegator's own wallet coins; an UNDELEGATE
+    // spends the ESCROW's coins — previously it picked the wallet's UTXO,
+    // so the weight map decremented while the escrowed coins never moved.
+    let input_owner: &str = if req.undelegate { &escrow } else { &sender_address };
     let mut chosen: Option<(String, u128)> = None;
     for (utxo_id, utxo) in utxos_guard.iter() {
-        if utxo.address == sender_address
+        if utxo.address == input_owner
             && utxo.amount >= req.amount + fee
             && !pending_inputs.contains(utxo_id)
         {
@@ -3450,10 +3455,16 @@ async fn delegate(
         None => {
             return Err(ApiError {
                 code: 400,
-                message: "No UTXO covers delegation amount + fee".to_string(),
+                message: if req.undelegate {
+                    "Escrow has no single UTXO covering amount + fee (fragmented escrow? \
+                     undelegate the full escrow balance)"
+                        .to_string()
+                } else {
+                    "No UTXO covers delegation amount + fee".to_string()
+                },
                 details: Some(format!(
                     "requested {} + fee {} from {}",
-                    req.amount, fee, sender_address
+                    req.amount, fee, input_owner
                 )),
             })
         }
@@ -3469,12 +3480,19 @@ async fn delegate(
     drop(utxos_guard);
 
     // Output shape:
-    // - delegate: amount -> escrow, change -> sender
-    // - undelegate: amount -> sender (coins return), change -> sender
+    // - delegate: amount -> escrow, change -> sender (fee from wallet change)
+    // - undelegate: amount -> sender (coins return), change -> ESCROW
+    //   (the shape fn requires escrow change; the fee is consumed from the
+    //   escrow's coins so the weight delta amount+fee matches the coin delta)
     let first_output_address = if req.undelegate {
         sender_address.clone()
     } else {
         escrow.clone()
+    };
+    let change_address = if req.undelegate {
+        escrow.clone()
+    } else {
+        sender_address.clone()
     };
     let change = utxo_amount.saturating_sub(req.amount + fee);
     let mut outputs = vec![crate::transaction::Output {
@@ -3484,7 +3502,7 @@ async fn delegate(
     }];
     if change > 0 {
         outputs.push(crate::transaction::Output {
-            address: sender_address.clone(),
+            address: change_address,
             amount: change,
             homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(change, &[0u8; 32]),
         });

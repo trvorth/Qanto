@@ -92,7 +92,6 @@ fn decode_account_32(address: &str) -> Result<[u8; 32], String> {
 pub fn validate_delegate_tx_shape(
     tx: &crate::transaction::Transaction,
     height: u64,
-    chain_id: u32,
 ) -> Result<(), String> {
     // Activation height gate: below it the V2 freeze holds unchanged.
     if !delegation_active_at(height) {
@@ -110,11 +109,24 @@ pub fn validate_delegate_tx_shape(
         .get("undelegate")
         .map(|v| v == "true")
         .unwrap_or(false);
-    let escrow = delegation_escrow_address_v2(chain_id, &tx.sender, validator)?;
+    // CHAIN-ID SOURCE (live-caught 2026-10-13): the escrow MUST be derived
+    // from the tx's OWN network chain id — the same field the builder used
+    // and part of the signed payload — NOT the block's chain_id, which is
+    // the chain INDEX (0 on a single-chain node) rather than the network id
+    // (1234). Deriving from the block field made every node reject the
+    // first live delegate tx: the tx paid escrow-for-1234, the gate
+    // demanded escrow-for-0.
+    let escrow = delegation_escrow_address_v2(tx.chain_id, &tx.sender, validator)?;
     if undelegate {
         // Coins return to the delegator: first output pays tx.amount to the
-        // sender (the escrow UTXO is the input; ownership is proven by the
-        // normal UTXO signature rules).
+        // sender. The UTXO-level ownership rule (verify_single_transaction)
+        // requires every INPUT to be escrow-owned, and the fee is consumed
+        // from the escrow's coins, so the escrow balance delta is exactly
+        // -(amount + fee) — the delegation weight decrements by the SAME
+        // value (see the apply path), keeping weight == escrow balance.
+        // Every LATER output must return the change to the ESCROW: paying
+        // it anywhere else would leak escrowed coins without decrementing
+        // the weight.
         let first = tx
             .outputs
             .first()
@@ -124,6 +136,15 @@ pub fn validate_delegate_tx_shape(
                 "Undelegate tx {} must pay {} back to the delegator, got {} -> {}",
                 tx.id, tx.amount, first.amount, first.address
             ));
+        }
+        for (i, o) in tx.outputs.iter().enumerate().skip(1) {
+            if o.address != escrow {
+                return Err(format!(
+                    "Undelegate tx {} output {i} must return change to the escrow {escrow}, \
+                     got {} -> {}",
+                    tx.id, o.amount, o.address
+                ));
+            }
         }
     } else {
         // Delegate: the escrow must receive exactly tx.amount.
@@ -281,15 +302,15 @@ mod tests {
     #[test]
     fn delegate_shape_accepted_above_activation_height() {
         let tx = sample_delegate_tx(false, 500);
-        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT, 1234).is_ok());
-        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT + 5_000, 1234).is_ok());
+        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).is_ok());
+        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT + 5_000).is_ok());
     }
 
     #[test]
     fn delegate_shape_rejected_below_activation_height() {
         let tx = sample_delegate_tx(false, 500);
         // below the gate: the V2 freeze holds — same tx, height 19,999
-        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT - 1, 1234).unwrap_err();
+        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT - 1).unwrap_err();
         assert!(err.contains("activation height"), "{err}");
     }
 
@@ -298,7 +319,7 @@ mod tests {
         let mut tx = sample_delegate_tx(false, 500);
         // escrow output underpays vs tx.amount
         tx.outputs[0].amount = 499;
-        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT, 1234).unwrap_err();
+        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).unwrap_err();
         assert!(err.contains("escrow output is"), "{err}");
     }
 
@@ -306,34 +327,66 @@ mod tests {
     fn delegate_escrow_wrong_address_rejected() {
         let mut tx = sample_delegate_tx(false, 500);
         tx.outputs[0].address = "99".repeat(32);
-        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT, 1234).unwrap_err();
+        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).unwrap_err();
         assert!(err.contains("canonical escrow"), "{err}");
     }
 
     #[test]
     fn undelegate_pays_delegator_or_rejected() {
         let tx = sample_delegate_tx(true, 500);
-        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT, 1234).is_ok());
+        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).is_ok());
         // misdirected undelegate (coins to a third party) is rejected
         let mut bad = sample_delegate_tx(true, 500);
         bad.outputs[0].address = "77".repeat(32);
-        assert!(validate_delegate_tx_shape(&bad, DELEGATION_ACTIVATION_HEIGHT, 1234).is_err());
+        assert!(validate_delegate_tx_shape(&bad, DELEGATION_ACTIVATION_HEIGHT).is_err());
+    }
+
+    #[test]
+    fn undelegate_change_must_return_to_escrow() {
+        // Live-caught accounting rule (2026-10-13): an undelegate's change
+        // output must go BACK to the escrow. A change output to any other
+        // address would leak escrowed coins without decrementing the weight
+        // by the same amount — weight and coins would diverge.
+        let mut tx = sample_delegate_tx(true, 500);
+        // add a change output to a third party
+        tx.outputs.push(crate::transaction::Output {
+            address: "77".repeat(32),
+            amount: 250,
+            homomorphic_encrypted: crate::types::HomomorphicEncrypted::default(),
+        });
+        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).unwrap_err();
+        assert!(err.contains("return change to the escrow"), "{err}");
+        // the same output to the escrow is accepted
+        let escrow = delegation_escrow_address_v2(1234, &tx.sender, &"cd".repeat(32)).unwrap();
+        tx.outputs[1].address = escrow;
+        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).is_ok());
     }
 
     #[test]
     fn delegate_without_validator_metadata_rejected() {
         let mut tx = sample_delegate_tx(false, 500);
         tx.metadata.remove("validator");
-        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT, 1234).unwrap_err();
+        let err = validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).unwrap_err();
         assert!(err.contains("no validator target"), "{err}");
     }
 
     #[test]
-    fn shape_gate_is_chain_bound() {
-        // An escrow derived for chain 1234 is not valid on another chain's
-        // rule at the same height (chain-bound replay protection).
+    fn escrow_is_derived_from_the_tx_chain_id() {
+        // The escrow the gate derives MUST come from the tx's own (signed)
+        // chain id — the live bug: /delegate derived escrow-for-1234 while
+        // the block gate used the block's chain INDEX (0), so the same tx
+        // paid one escrow and was checked against another. The tx's chain
+        // id is the single source of truth on BOTH sides now.
         let tx = sample_delegate_tx(false, 500);
-        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT, 9999).is_err());
+        assert_eq!(tx.chain_id, 1234);
+        assert!(validate_delegate_tx_shape(&tx, DELEGATION_ACTIVATION_HEIGHT).is_ok());
+        // A tx that (somehow) paid the escrow for a different chain id
+        // than its own must fail: rebuild the fixture's escrow for 9999.
+        let mut wrong_chain = sample_delegate_tx(false, 500);
+        wrong_chain.chain_id = 9999; // escrow output still 1234-derived
+        let err = validate_delegate_tx_shape(&wrong_chain, DELEGATION_ACTIVATION_HEIGHT)
+            .unwrap_err();
+        assert!(err.contains("pays no output to the canonical escrow"), "{err}");
     }
 
     #[test]

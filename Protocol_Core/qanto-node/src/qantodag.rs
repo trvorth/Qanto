@@ -3137,8 +3137,17 @@ impl QantoDAG {
                         .get("undelegate")
                         .map(|v| v == "true")
                         .unwrap_or(false);
+                    // Undelegate weight delta: the escrow's coins drop by
+                    // (amount + fee) — the released amount goes to the
+                    // delegator and the fee is consumed from the escrow
+                    // (the shape fn pins all change outputs back to the
+                    // escrow). The V1 signing payload commits to the fee, so
+                    // this stays signature-covered. Delegate adds exactly
+                    // tx.amount (its fee comes from the delegator's own
+                    // input change, not the escrow). Net invariant:
+                    // delegations[(d,v)] == escrow balance of (d,v).
                     let delta: i128 = if undelegate {
-                        -(tx.amount as i128)
+                        -(tx.amount as i128 + tx.fee as i128)
                     } else {
                         tx.amount as i128
                     };
@@ -3821,18 +3830,51 @@ impl QantoDAG {
         // and block assembly Use lightweight mempool-level validation to avoid
         // excluding test-seeded dummy transactions that intentionally have
         // empty signatures/inputs.
+        //
+        // QCP-021 LIVENESS RULE (live-caught 2026-10-12): Delegate-kind txs are
+        // admitted to the mempool unconditionally but only VALID in blocks at/
+        // above DELEGATION_ACTIVATION_HEIGHT. Without this producer-side
+        // filter, ONE premature Delegate tx poisoned every candidate below the
+        // gate — the block gate rejected the whole candidate and the chain
+        // HALTED (observed live: height frozen 1,421 for 6,579 blocks below
+        // the gate). Exclude them below the gate (they stay parked in the
+        // mempool and flow into candidates once the chain crosses it), include
+        // them at/above.
         let all_filtered_transactions = {
             let mut invalid_count = 0usize;
+            let mut delegated_excluded = 0usize;
+            // Next block height = parent tip height + 1 (matches the
+            // leader-gate's next_height; recomputed here because that value
+            // is scoped inside the leader-gate block above).
+            let candidate_next_height = self
+                .blocks
+                .get(&selected_parent)
+                .map(|p| p.height + 1)
+                .unwrap_or(1);
             let filtered: Vec<_> = selected_transactions
                 .into_iter()
-                .filter(|tx| match tx.validate_for_mempool() {
-                    Ok(_) => true,
-                    Err(_) => {
-                        invalid_count += 1;
-                        false
+                .filter(|tx| {
+                    if tx.transaction_kind == TransactionKind::Delegate
+                        && !crate::delegation::delegation_active_at(candidate_next_height)
+                    {
+                        delegated_excluded += 1;
+                        return false;
+                    }
+                    match tx.validate_for_mempool() {
+                        Ok(_) => true,
+                        Err(_) => {
+                            invalid_count += 1;
+                            false
+                        }
                     }
                 })
                 .collect();
+            if delegated_excluded > 0 {
+                info!(
+                    "CREATE_CANDIDATE: held {delegated_excluded} Delegate-kind tx(s) below the delegation activation height (next block height {candidate_next_height}, gate {})",
+                    crate::delegation::DELEGATION_ACTIVATION_HEIGHT
+                );
+            }
             if invalid_count > 0 {
                 debug!(
                     "Filtered {} invalid transactions out of {} for miner {} (mempool-level)",
@@ -4246,17 +4288,29 @@ impl QantoDAG {
                     .to_string(),
             ));
         }
-        if block
-            .transactions
-            .iter()
-            .skip(1)
-            .any(|tx| tx.transaction_kind != TransactionKind::Transfer)
-        {
-            return Err(QantoDAGError::InvalidBlock(
-                "Non-transfer state transitions are disabled until branch-scoped atomic state is \
-                 activated"
-                    .to_string(),
-            ));
+        // QCP-021 (user-approved): Delegate-kind transactions are the ONE
+        // non-Transfer kind admitted — only at/above
+        // DELEGATION_ACTIVATION_HEIGHT and only with the fail-closed escrow
+        // shape (validate_delegate_tx_shape enforces both the height gate
+        // and the output shape). Every other non-Transfer kind stays frozen
+        // (branch-scoped atomic state). Live-caught 2026-10-13: without this
+        // carve-out here, the first Delegate tx above the gate mined fine
+        // but the block was rejected on this path and the producer retried
+        // every second — chain halted AT the activation height.
+        for tx in block.transactions.iter().skip(1) {
+            if tx.transaction_kind != TransactionKind::Transfer {
+                if tx.transaction_kind != TransactionKind::Delegate
+                    || !crate::delegation::delegation_active_at(block.height)
+                {
+                    return Err(QantoDAGError::InvalidBlock(
+                        "Non-transfer state transitions are disabled until branch-scoped atomic state is \
+                         activated"
+                            .to_string(),
+                    ));
+                }
+                crate::delegation::validate_delegate_tx_shape(tx, block.height)
+                    .map_err(QantoDAGError::InvalidBlock)?;
+            }
         }
 
         let serialized_size_u64 = bincode::serialized_size(block).map_err(|error| {
@@ -4875,7 +4929,7 @@ impl QantoDAG {
                     // QCP-021 fail-closed shape + activation-height gate,
                     // extracted as a pure function (same rule tested in
                     // delegation.rs and enforced at the block boundary).
-                    crate::delegation::validate_delegate_tx_shape(tx, block.height, block.chain_id)
+                    crate::delegation::validate_delegate_tx_shape(tx, block.height)
                         .map_err(QantoDAGError::InvalidBlock)?;
                     continue;
                 }
