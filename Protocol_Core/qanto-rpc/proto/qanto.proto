@@ -296,6 +296,12 @@ message TransactionBatch {
 message StateSnapshot {
   repeated QantoBlock blocks = 1;
   repeated UTXO utxos = 2;
+  // QCP-022 sync-redelivery nonce: gossip dedups by message content hash, so
+  // a RE-SERVE of the same blocks after chunk loss was silently dropped
+  // (live-observed: a mid-chain joiner permanently missing its early chunks).
+  // Each serve round stamps a fresh counter; receivers ignore it beyond
+  // decoding. Wire-compatible: old peers skip the unknown tag.
+  uint64 serve_round = 3;
 }
 
 message P2PNetworkMessage {

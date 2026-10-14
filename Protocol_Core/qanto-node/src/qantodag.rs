@@ -1442,6 +1442,15 @@ pub struct QantoDAG {
     /// finalized height" (the safety rule).
     pub fscp_finalized_blocks: Arc<DashMap<u64, String>>,
     pub delegations: Arc<DashMap<(String, String), u128>>,
+    /// QCP-022 CATCH-UP LAG GATE: the highest peer tip height advertised in a
+    /// delta state request, with the instant it was seen. The block creator
+    /// refuses to produce while its own next height is far behind a RECENTLY
+    /// observed peer tip — live-caught 2026-10-14: a mid-catch-up joiner
+    /// legitimately applied 240 peer blocks (releasing its mine gate), then,
+    /// being the designated leader for height 241 per ITS tip view, mined
+    /// into a height the network had passed 2,600 blocks earlier — an
+    /// instant self-fork under containment. (u64 height, Instant seen.)
+    pub max_seen_peer_tip: Arc<std::sync::RwLock<(u64, Option<std::time::Instant>)>>,
     pub target_block_time: u64,
     pub emission: Arc<RwLock<Emission>>,
     pub num_chains: Arc<RwLock<u32>>,
@@ -1622,6 +1631,7 @@ impl QantoDAG {
             fscp_finalized_height: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             fscp_finalized_blocks: Arc::new(DashMap::new()),
             delegations: Arc::new(DashMap::new()),
+            max_seen_peer_tip: Arc::new(std::sync::RwLock::new((0, None))),
             target_block_time: config.target_block_time,
             emission: Arc::new(RwLock::new(persisted_emission)),
             num_chains: Arc::new(RwLock::new(config.num_chains.max(1))),
@@ -3748,6 +3758,32 @@ impl QantoDAG {
                         .max()
                         .unwrap_or(1)
                 };
+                // QCP-022 CATCH-UP LAG GATE (live-caught 2026-10-14): a
+                // mid-catch-up node must not produce at all — its tip view
+                // is stale, so the leader schedule makes it the legitimate
+                // leader of a height the network passed long ago, and it
+                // mines into the chain's past (an instant self-fork under
+                // containment). Skip while our next height is
+                // LAG_GATE_MAX_BLOCKS or more behind a peer tip RECENTLY
+                // advertised in a state request; once the tip observation
+                // goes stale (peers gone/partitioned) the node may mine on
+                // its own view — QCP-028's offline-leader liveness is
+                // preserved.
+                {
+                    const LAG_GATE_MAX_BLOCKS: u64 = 2;
+                    const LAG_GATE_PEER_TIP_TTL: std::time::Duration =
+                        std::time::Duration::from_secs(90);
+                    let (peer_tip, seen) = *self.max_seen_peer_tip.read().expect("lag gate lock");
+                    let fresh = seen
+                        .map(|t| t.elapsed() < LAG_GATE_PEER_TIP_TTL)
+                        .unwrap_or(false);
+                    if fresh && next_height.saturating_add(LAG_GATE_MAX_BLOCKS) < peer_tip {
+                        return Err(QantoDAGError::InvalidBlock(format!(
+                            "SKIP: catch-up lag gate — next height {next_height} is behind the \
+                             recently observed peer tip {peer_tip} (lag > {LAG_GATE_MAX_BLOCKS})"
+                        )));
+                    }
+                }
                 // QCP-028: build at the SMALLEST view where this validator is
                 // the leader AND the round wait is proven elapsed (wall clock
                 // vs the parent's timestamp). View 0 = plain rotation leader,
@@ -8037,6 +8073,7 @@ impl QantoDAG {
 impl Clone for QantoDAG {
     fn clone(&self) -> Self {
         Self {
+            max_seen_peer_tip: self.max_seen_peer_tip.clone(),
             consensus_lock: tokio::sync::Mutex::new(()),
             consensus_params: self.consensus_params.clone(),
             blocks: self.blocks.clone(),
@@ -8188,6 +8225,7 @@ impl QantoDAGOptimizations for QantoDAG {
             fscp_finalized_height: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             fscp_finalized_blocks: Arc::new(DashMap::new()),
             delegations: Arc::new(DashMap::new()),
+            max_seen_peer_tip: Arc::new(std::sync::RwLock::new((0, None))),
             target_block_time: 1000,
             emission: Arc::new(RwLock::new(Emission::default_with_timestamp(0, 1))),
             num_chains: Arc::new(RwLock::new(1)),

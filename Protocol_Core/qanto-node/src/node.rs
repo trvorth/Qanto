@@ -874,6 +874,38 @@ impl Node {
                 .clone();
             let mut pending_p2p_blocks: HashMap<String, PendingP2PBlock> = HashMap::new();
             let mut pending_children_by_parent: HashMap<String, HashSet<String>> = HashMap::new();
+            // QCP-022 FULL-CHAIN-FLOOD ONE-SHOT: (requester, tip) -> last
+            // full-chain fallback serve. A divergent peer re-requesting the
+            // same frozen tip every 45s previously re-flooded the whole chain
+            // (374 chunks) every round — a self-DoS that drew rate penalties
+            // onto the SERVER and halted the network (live-caught: B
+            // penalized A for serving C's stuck fork, then ignored A's block
+            // gossip). One serve per (peer, tip) per window; re-serve after
+            // the window so a joiner whose first serve was lossy can retry
+            // (the serve_round nonce makes re-served chunks redeliverable).
+            let mut last_full_chain_serve: HashMap<(String, String, u64), std::time::Instant> =
+                HashMap::new();
+            const FULL_CHAIN_SERVE_WINDOW_SECS: u64 = 90;
+            // FORK-RACE PREVENTION (QCP-022 prep, live-caught 2026-10-14): the
+            // mine-after-sync gate must NOT release on an EMPTY sync round
+            // (a caught-up ack from a peer at the same height proves
+            // connectivity, not chain knowledge — releasing on it let every
+            // fresh node mine its own height-1 block simultaneously, the
+            // genesis race behind 4 live containment wedges). The gate now
+            // releases only after a round that APPLIED >= 1 peer block, or
+            // after this many consecutive all-empty rounds (anchor-node
+            // self-release so a lone first node still mines).
+            let mut consecutive_empty_sync_rounds: u32 = 0;
+            // Anchor self-release wall-clock floor: sync "rounds" are not
+            // uniformly spaced — a fresh joiner consumes a burst of stray
+            // topic-broadcast caught-up acks within its first seconds
+            // (live-caught 2026-10-14: node C counted 3 empty rounds 6s
+            // after launch, self-released mid-catch-up, mined its own
+            // 241/242, and containment-wedged itself). A TRUE anchor (no
+            // chain anywhere) waits out this floor; a joiner that is being
+            // served always releases earlier via the applied path.
+            let node_sync_started_at = std::time::Instant::now();
+            const ANCHOR_SELF_RELEASE_FLOOR_SECS: u64 = 135;
 
             async move {
                 while let Some(command) = rx_p2p_commands.recv().await {
@@ -1304,21 +1336,64 @@ impl Node {
                                     // — mining may resume. Without this, the +1
                                     // startup seed never drains and a peer-configured
                                     // node never mines (observed live).
+                                    if parked_total > 0
+                                        || !pending_p2p_blocks.is_empty()
+                                        || failed_count > 0
+                                    {
+                                        // Chain activity this round (parking or
+                                        // failures): an in-progress catch-up is
+                                        // NOT an empty-round sequence.
+                                        consecutive_empty_sync_rounds = 0;
+                                    }
                                     if parked_total == 0
                                         && pending_p2p_blocks.is_empty()
                                         && failed_count == 0
                                     {
-                                        if let Some(backlog) = sync_backlog_cell.get() {
-                                            backlog
-                                                .fetch_update(
-                                                    std::sync::atomic::Ordering::Relaxed,
-                                                    std::sync::atomic::Ordering::Relaxed,
-                                                    |n| if n > 0 { Some(n - 1) } else { None },
-                                                )
-                                                .ok();
-                                            info!(
-                                                "Sync round clean — mining gate released"
-                                            );
+                                        if added_count > 0 {
+                                            // A block from a peer actually APPLIED:
+                                            // this node has real peer chain state.
+                                            consecutive_empty_sync_rounds = 0;
+                                            if let Some(backlog) = sync_backlog_cell.get() {
+                                                backlog
+                                                    .fetch_update(
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                        |n| if n > 0 { Some(n - 1) } else { None },
+                                                    )
+                                                    .ok();
+                                                info!(
+                                                    "Sync round applied {added_count} peer block(s) — mining gate released"
+                                                );
+                                            }
+                                        } else {
+                                            // Empty round (caught-up ack or all
+                                            // duplicates): NOT evidence of chain
+                                            // knowledge. Only a sustained SEQUENCE
+                                            // of empty rounds AND the wall-clock
+                                            // floor self-release the gate (the
+                                            // anchor node of a fresh network —
+                                            // deadlock-free, but never a
+                                            // seconds-old joiner that merely
+                                            // consumed stray acks).
+                                            consecutive_empty_sync_rounds =
+                                                consecutive_empty_sync_rounds.saturating_add(1);
+                                            if consecutive_empty_sync_rounds >= 3
+                                                && node_sync_started_at.elapsed().as_secs()
+                                                    >= ANCHOR_SELF_RELEASE_FLOOR_SECS
+                                            {
+                                                if let Some(backlog) = sync_backlog_cell.get() {
+                                                    backlog
+                                                        .fetch_update(
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            |n| if n > 0 { Some(n - 1) } else { None },
+                                                        )
+                                                        .ok();
+                                                    info!(
+                                                        "{consecutive_empty_sync_rounds} consecutive empty sync rounds — anchor self-release, mining gate released"
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                     // Run maintenance to update DAG state after sync.
@@ -1536,10 +1611,35 @@ impl Node {
                         P2PCommand::StateRequestFromPeer {
                             tip_block_id,
                             tip_height,
+                            source,
                         } => {
+                            // QCP-022 CATCH-UP LAG GATE input: record the
+                            // peer's advertised tip height. The block creator
+                            // refuses to produce while its own next height is
+                            // far behind this — a mid-catch-up joiner mined
+                            // into a height the network had passed 2,600
+                            // blocks earlier (live-caught 2026-10-14).
+                            {
+                                let mut lag = dag_clone
+                                    .max_seen_peer_tip
+                                    .write()
+                                    .expect("lag gate lock");
+                                if tip_height > lag.0 || lag.1.is_none() {
+                                    *lag = (tip_height.max(lag.0), Some(std::time::Instant::now()));
+                                }
+                            }
                             // A peer advertised its tip. Serve the blocks above it
                             // (or the full chain when its tip is unknown / on
                             // another branch — see QantoDAG::state_sync_delta).
+                            //
+                            // QCP-022 one-shot flood guard: when this request
+                            // would trigger the FULL-CHAIN fallback (the
+                            // response is far larger than a delta above the
+                            // advertised tip can be), serve it at most once
+                            // per (peer, tip) per window. A delta never
+                            // exceeds (our_height - tip_height) blocks; the
+                            // fallback serves ~our whole chain.
+                            let one_shot_key = (source, tip_block_id.clone(), tip_height);
                             match dag_clone.state_sync_delta(&tip_block_id, tip_height) {
                                 None => {
                                     debug!(
@@ -1567,8 +1667,84 @@ impl Node {
                                         );
                                     }
                                 }
-                                Some(delta_blocks) => {
+                                Some(mut delta_blocks) => {
+                                    // QCP-022 SERVE CAP (live-caught 2026-10-14:
+                                    // a mid-chain joiner's tip advances every
+                                    // round, so the per-(peer,tip) one-shot never
+                                    // suppressed its re-serves — each round
+                                    // re-flooded ~the whole chain, starved block
+                                    // gossip, and the view race forked all three
+                                    // nodes at h~3,779). Serve at most this many
+                                    // blocks per round, LOWEST HEIGHTS FIRST
+                                    // (state_sync_delta already height-sorts):
+                                    // the joiner's next request carries its
+                                    // advanced tip and the next tranche follows —
+                                    // incremental, bounded catch-up (40 chunks at
+                                    // the 250ms pacing = 10s of gentle per-round
+                                    // traffic instead of a 374-chunk flood).
+                                    // 800 blocks = 20 chunks; TWO ahead-peers
+                                    // answer one request on the topic, so a
+                                    // full doubled tranche is 40 messages —
+                                    // matched to the 50/s state limiter
+                                    // (QCP-022: at 1,600 the doubled serve
+                                    // tripped the receiver's limiter and
+                                    // struck the servers into Adversarial).
+                                    const MAX_SERVE_BLOCKS_PER_ROUND: usize = 800;
+                                    if delta_blocks.len() > MAX_SERVE_BLOCKS_PER_ROUND {
+                                        delta_blocks.truncate(MAX_SERVE_BLOCKS_PER_ROUND);
+                                    }
                                     let served = delta_blocks.len();
+                                    // QCP-022: is this the full-chain fallback?
+                                    // A legitimate delta above the advertised
+                                    // tip cannot exceed our chain's height
+                                    // minus the tip height (plus slack for the
+                                    // graft boundary); anything much larger is
+                                    // the divergent-tip fallback.
+                                    let our_height = dag_clone
+                                        .get_latest_block()
+                                        .await
+                                        .map(|b| b.height)
+                                        .unwrap_or(0);
+                                    let is_full_chain_fallback =
+                                        (served as u64) > tip_height.saturating_add(2)
+                                            && (served as u64)
+                                                > our_height
+                                                    .saturating_sub(tip_height)
+                                                    .saturating_add(2);
+                                    if is_full_chain_fallback {
+                                        let last = last_full_chain_serve
+                                            .get(&one_shot_key)
+                                            .map(|t| t.elapsed().as_secs())
+                                            .unwrap_or(u64::MAX);
+                                        if last < FULL_CHAIN_SERVE_WINDOW_SECS {
+                                            info!(
+                                                "Full-chain fallback for peer tip {tip_height} \
+                                                 served {last}s ago (window {FULL_CHAIN_SERVE_WINDOW_SECS}s) — \
+                                                 replying with a caught-up ack instead of re-flooding \
+                                                 {served} blocks"
+                                            );
+                                            let empty: HashMap<String, QantoBlock> = HashMap::new();
+                                            let ack_cmd =
+                                                P2PCommand::BroadcastState(empty, HashMap::new());
+                                            if let Err(e) = p2p_tx_clone.send(ack_cmd).await {
+                                                error!("Failed to send one-shot ack: {e}");
+                                            }
+                                            continue;
+                                        }
+                                        // Prune stale entries: a progressing
+                                        // joiner creates a key per tip advance
+                                        // (bounded, but keep the map tidy).
+                                        last_full_chain_serve
+                                            .retain(|_, t| t.elapsed().as_secs() < 3600);
+                                        last_full_chain_serve.insert(
+                                            one_shot_key,
+                                            std::time::Instant::now(),
+                                        );
+                                        info!(
+                                            "Full-chain fallback serve to peer at tip {tip_height}: \
+                                             {served} blocks (one-shot per {FULL_CHAIN_SERVE_WINDOW_SECS}s)"
+                                        );
+                                    }
                                     let blocks: HashMap<String, QantoBlock> = delta_blocks
                                         .into_iter()
                                         .map(|b| (b.id.clone(), b))
@@ -1580,7 +1756,7 @@ impl Node {
                                     let broadcast_cmd = P2PCommand::BroadcastState(blocks, utxos);
                                     if let Err(e) = p2p_tx_clone.send(broadcast_cmd).await {
                                         error!("Failed to send delta state broadcast: {e}");
-                                    } else {
+                                    } else if !is_full_chain_fallback {
                                         info!(
                                             "Serving delta state to a peer at height {tip_height}: \
                                              {served} blocks"

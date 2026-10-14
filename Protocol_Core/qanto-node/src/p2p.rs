@@ -491,6 +491,10 @@ pub enum P2PCommand {
     StateRequestFromPeer {
         tip_block_id: String,
         tip_height: u64,
+        /// Requester's libp2p PeerId (QCP-022: per-peer one-shot
+        /// full-chain-fallback tracking — a divergent peer must not
+        /// trigger the full-chain flood every 45s).
+        source: String,
     },
     BroadcastState(HashMap<String, QantoBlock>, HashMap<String, UTXO>),
     /// A peer's finality vote decoded from the wire (QCP-019). The node
@@ -603,6 +607,12 @@ pub struct P2PServer {
     /// loop's reconnect path non-blocking (see reconnect_with_backoff).
     next_reconnect_at: tokio::time::Instant,
     pending_block_broadcasts: VecDeque<QantoBlock>,
+    /// QCP-022 sync-redelivery nonce: bumped once per state-serve round so a
+    /// re-serve of identical blocks produces fresh gossip message ids
+    /// (gossip dedups by content hash — without this, chunks lost in a first
+    /// serve were permanently undeliverable; live-caught on the mid-chain
+    /// joiner that parked 12k blocks forever).
+    state_serve_counter: std::sync::atomic::AtomicU64,
 }
 
 /// Maximum number of blocks queued for deferred broadcast.
@@ -858,6 +868,7 @@ impl P2PServer {
             reconnect_backoff: ReconnectBackoff::new(),
             next_reconnect_at: tokio::time::Instant::now(),
             pending_block_broadcasts: VecDeque::new(),
+            state_serve_counter: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -1037,8 +1048,16 @@ impl P2PServer {
             // chunk publishes from multiple ahead-peers answering the same
             // request). 5/s blacklisted healthy peers mid-sync (observed live:
             // B permanently blacklisted A during a 3-node delta sync, then
-            // starved). 25/s bounds abuse while absorbing real bursts.
-            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(25u32)))),
+            // starved). QCP-022 (live-caught 2026-10-14): 25/s was STILL too
+            // tight at catch-up scale — TWO ahead-peers answer one request on
+            // the topic and ~160KB chunk deliveries arrive in sub-second
+            // bursts, so the RECEIVER's own limiter struck the SERVERS
+            // (3 strikes/h -> 24h Adversarial; live: joiner C cut itself off
+            // from both validators mid-catch-up, stalled at h=1,602, ~2,258
+            // dropped messages). 50/s (burst 50) absorbs a full doubled
+            // tranche (2 x 20 chunks); the tranche cap in node.rs (800
+            // blocks) is matched to it.
+            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32)))),
             credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(20u32)))),
         };
 
@@ -1862,6 +1881,7 @@ impl P2PServer {
                         P2PCommand::StateRequestFromPeer {
                             tip_block_id: req.tip_block_id,
                             tip_height: req.tip_height,
+                            source: source.to_string(),
                         }
                     }
                     Err(e) => {
@@ -2274,7 +2294,16 @@ impl P2PServer {
                     .values()
                     .map(convert_internal_utxo_to_proto)
                     .collect::<Vec<_>>();
-                let snap = proto::StateSnapshot { blocks, utxos };
+                // QCP-022 redelivery nonce: fresh per serve round so gossip
+                // message-ids differ across re-serves of identical content.
+                let serve_round = self
+                    .state_serve_counter
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let snap = proto::StateSnapshot {
+                    blocks,
+                    utxos,
+                    serve_round,
+                };
                 (proto::P2pPayloadType::State as i32, snap.encode_to_vec())
             }
             NetworkMessageData::StateRequest {
@@ -2604,8 +2633,16 @@ mod tests {
             // chunk publishes from multiple ahead-peers answering the same
             // request). 5/s blacklisted healthy peers mid-sync (observed live:
             // B permanently blacklisted A during a 3-node delta sync, then
-            // starved). 25/s bounds abuse while absorbing real bursts.
-            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(25u32)))),
+            // starved). QCP-022 (live-caught 2026-10-14): 25/s was STILL too
+            // tight at catch-up scale — TWO ahead-peers answer one request on
+            // the topic and ~160KB chunk deliveries arrive in sub-second
+            // bursts, so the RECEIVER's own limiter struck the SERVERS
+            // (3 strikes/h -> 24h Adversarial; live: joiner C cut itself off
+            // from both validators mid-catch-up, stalled at h=1,602, ~2,258
+            // dropped messages). 50/s (burst 50) absorbs a full doubled
+            // tranche (2 x 20 chunks); the tranche cap in node.rs (800
+            // blocks) is matched to it.
+            state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32)))),
             credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(20u32)))),
         }
     }

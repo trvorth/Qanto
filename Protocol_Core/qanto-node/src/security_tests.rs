@@ -146,6 +146,7 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         fscp_finalized_height: StdArc::new(std::sync::atomic::AtomicU64::new(0)),
         fscp_finalized_blocks: StdArc::new(dashmap::DashMap::new()),
         delegations: StdArc::new(DashMap::new()),
+            max_seen_peer_tip: Arc::new(std::sync::RwLock::new((0, None))),
         target_block_time: 1000,
         emission: StdArc::new(tokio::sync::RwLock::new(
             crate::emission::Emission::default_with_timestamp(0, 1),
