@@ -84,3 +84,54 @@ slot WEIGHT and is persisted atomically with the applying block.
 - Live: fresh 3-node fleet crosses height 8,000; A delegates to B; the schedule
   rebuild moves B's slots; /address shows escrow balances; restart restores the
   delegations map; undelegate returns coins; fleet stays in lockstep.
+
+## 5. LIVE VERIFICATION (2026-10-13/14, release fleet, chain 1234)
+
+Status: **VERIFIED LIVE** — commits e7b02e531, 48558ddf4, 0127d8a3f.
+
+- Delegate 1 QNTO (1e9 base) from A's wallet to validator B: submitted BELOW the
+  gate; the producer HELD it (liveness rule: premature Delegate txs are excluded
+  from candidates, not mined-and-rejected — the first cut halted the chain at the
+  gate and was fixed); at the crossing the tx flowed into the FIRST gate block
+  (h=8,000). Escrow `650ed448…` = exactly 1,000,000,000; DELEGATION_UPDATED
+  total=1,000,000,000.
+- Undelegate 400M: mined h=14,939. Escrow = 598,499,999 = 1e9 − 400M − 1,500,001
+  fee (EXACT); DELEGATION_UPDATED total=598,499,999 — the weight==escrow-coins
+  invariant holds live.
+- Restart restore: all nodes logged "Restored 1 persisted delegation(s) and
+  rebuilt the validator schedule" on data-preserving restarts.
+- Live-caught and fixed during verification (each with tests):
+  (a) V1 id payload hardcoded kind=Transfer → Delegate ids failed canonical
+  verification; (b) escrow derivation used the block's chain INDEX (0) instead of
+  the tx's signed network chain id (1234) → every node rejected the first live
+  delegate; (c) the producer needed the hold-below-gate filter (one premature tx
+  otherwise halted block production); (d) the block path has TWO kind-freeze sites
+  (is_valid_block AND is_valid_block_v2) — both carved out; (e) the undelegate
+  accounting divergence (weight decremented, coins unmoved) fixed with the
+  escrow-owned-inputs rule across ALL THREE verify variants; (f) weight delta =
+  amount + fee so delegations[(d,v)] == escrow balance(d,v).
+
+## 6. PRE-EXISTING OPS DEFECTS RECORDED (not part of this QCP — separate workstream)
+
+Live fleet operations during verification reproduced and characterized the
+containment-mode fork-resolution gap four times (restart races, joiner sync):
+
+1. **Fork resolution on containment mismatch**: containment mode requires
+   block.parent == THE single authoritative tip. A node that solo-mines a
+   different block at a shared height (restart race) can never adopt the peer
+   chain — arriving blocks fail "State parent is not current tip" forever. Needs
+   real fork resolution (weight/height comparison at the common ancestor, tip
+   switch, re-apply).
+2. **Full-chain fallback re-request loop**: a divergent node's 45s delta request
+   triggers the FULL chain (374 chunks x 40 blocks) EVERY round — a self-DoS that
+   saturates peer rate limits (observed: B penalized A for the chunk flood and
+   ignored A's BLOCK gossip -> chain halt). The fallback must be one-shot per
+   (peer, tip) or aggressively rate-limited.
+3. **Mid-chain joiner parking**: a fresh node joining a 15k-block chain parks
+   ~12k blocks and the parent-unlock cascade did not converge within 15 min
+   (chunk order is scrambled by the HashMap on the serve side; the unlock path
+   needs investigation at this scale).
+
+Interim ops procedure: staggered fresh launches (anchor node first, joiners
+sync-gated) converge perfectly; a forked node is wiped and re-synced from a
+healthy anchor.
