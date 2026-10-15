@@ -62,7 +62,19 @@ requires wipe+resync until Phase 2):
 |---|---|
 | Simultaneous fresh launch (wedged 4× pre-fix) | ✅ FOUR consecutive convergences: 1,262 / 744 / 687 / 686 common ×3, transient 0 each; gates held, anchor self-release at the floor, designated leader followed |
 | Mid-chain joiner, wiped data (parked 12k forever; then stalled h=1,602 on the limiter; then self-forked at h=241) | ✅ **CLEAN CATCH-UP**: C wiped at chain h=2,669 → caught up to 2,789 ×3 in ~3 min (tranches of 800), ZERO blocks mined below the tip (lag gate engaged 107×), mining resumed only at parity (~h=2,684+), perfect 3-way lockstep after |
-| Committed fork (3-way at h≈3,779) | ❌ NOT curable by prevention — requires Phase 2 (reorg, §4 design settled); recovered via fresh relaunch |
+| Committed fork (3-way at h≈3,779) | ✅ **CURED LIVE (Phase 2, commit 907cd0b35)**: C forked 1 block (stale-tip mine during a 150s freeze — the designed lag-gate bypass); the network's fork-height block arrived through the new serve window and fork choice fired autonomously — `FORK_CHOICE adopting the arriving branch: local_depth=1 remote_depth=1` → `REORG_UNDONE` (balances restored) → `REORG_EXECUTED` → 3-way lockstep with no operator action. Competing blocks after adoption are correctly kept out (`FORK_CHOICE kept local branch`). |
+
+**Phase 2 status: IMPLEMENTED + LIVE-PROVEN (2026-10-15).** Three additional live-caught bugs
+fixed during bring-up: (1) the ancestry walk ran to genesis and its length guard silently
+refused every fork on a deep chain (the walk now stops at the common ancestor within the
+reorg window); (2) the whole-chain serve × 800-tranche cap served only the lowest 800 blocks,
+so the deciding fork-height block never arrived (serve now anchors on the requester's tip
+HEIGHT minus `FORK_ANCESTRY_MARGIN=8`); (3) undo used the in-memory block's tx list instead
+of the record's persisted `tx_ids`. Workspace 1,522/0; lib 337/0 with 9 reorg tests.
+
+Hardening item for FSCP activation: `undo_block` must refuse finalized blocks (FSCP
+finalized height) — dormant today (finality at sentinel), recorded for the activation
+checklist.
 
 ## 4. Phase 2 — full fork choice with block-undo (design settled 2026-10-15; "option A")
 
