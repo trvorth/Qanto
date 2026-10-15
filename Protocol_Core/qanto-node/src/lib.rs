@@ -97,6 +97,7 @@ pub mod qds;
 pub mod signature_verification;
 pub mod treasury;
 pub mod delegation;
+pub mod reorg;
 
 #[cfg(test)]
 #[cfg(test)]

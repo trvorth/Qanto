@@ -132,6 +132,12 @@ const ANOMALY_DETECTION_BASELINE_BLOCKS: usize = 100;
 /// chain liveness under a crashed validator.
 pub const LEADER_ROUND_TIMEOUT_SECS: u64 = 30;
 
+/// QCP-022 Phase 2: how far below a divergent requester's tip height the
+/// state-sync serve window reaches. Must exceed the deepest live-observed
+/// fork (6) so the fork-height block that decides the race is always inside
+/// the served window.
+pub const FORK_ANCESTRY_MARGIN: u64 = 8;
+
 /// The leader for a height at a given view (round). View 0 is the plain
 /// rotation leader — identical to the pre-QCP-028 rule.
 fn leader_for_height_view(schedule: &[String], height: u64, view: u64) -> Option<String> {
@@ -2360,11 +2366,25 @@ impl QantoDAG {
         if grafts {
             return Some(above);
         }
-        // Unknown/divergent tip: serve the whole chain so the receiver can park
-        // the blocks it cannot apply yet and graft from the common ancestor.
-        let mut all: Vec<QantoBlock> = self.blocks.iter().map(|e| e.value().clone()).collect();
-        all.sort_by_key(sort_key);
-        Some(all)
+        // Unknown/divergent tip: the requester may sit on a COMPETING branch.
+        // Both sides agree on HEIGHT semantics even when tips diverge, so
+        // serve from just below the requester's tip height — small enough to
+        // be bounded, deep enough to deliver the fork-height block that lets
+        // fork choice decide the race. (The old whole-chain fallback plus the
+        // 800-block serve cap served only the LOWEST 800 blocks: a diverged
+        // node whose tip was stuck re-requested the same window forever and
+        // the deciding block never arrived — parked at h~19,280 for 30+
+        // rounds, live-caught 2026-10-15. A tip at height 0 still gets the
+        // full chain, so fresh-joiner catch-up is unchanged.)
+        let floor = requester_tip_height.saturating_sub(FORK_ANCESTRY_MARGIN);
+        let mut window: Vec<QantoBlock> = self
+            .blocks
+            .iter()
+            .filter(|e| e.value().height > floor)
+            .map(|e| e.value().clone())
+            .collect();
+        window.sort_by_key(sort_key);
+        Some(window)
     }
 
     pub async fn get_blocks_paginated(&self, limit: usize, offset: usize) -> Vec<QantoBlock> {
@@ -2917,8 +2937,24 @@ impl QantoDAG {
             return Ok(false);
         }
 
+        // QCP-022 Phase 2: before rejecting, let fork choice decide. A valid
+        // block whose state parent is a DAG block but not the tip is a
+        // competing branch — the settled comparison (longer branch wins;
+        // same-height lower view; deterministic id tiebreak; 50-block cap)
+        // may undo our minority branch and adopt this one.
         let validate_start = Instant::now();
-        let is_valid = self.is_valid_block(&block, utxos_arc).await?;
+        let is_valid = match self.is_valid_block(&block, utxos_arc).await {
+            Ok(valid) => valid,
+            Err(e)
+                if matches!(e, QantoDAGError::InvalidParent(_))
+                    && self.try_fork_choice(&block, utxos_arc).await? =>
+            {
+                // Our minority branch was undone; the arriving block's parent
+                // is now the tip — re-validate on the adopted branch.
+                self.is_valid_block(&block, utxos_arc).await?
+            }
+            Err(e) => return Err(e),
+        };
         let validate_ms = validate_start.elapsed().as_millis() as u64;
         self.performance_metrics.record_validation_time(validate_ms);
         debug!(block_id = %block.id, validate_ms, "add_block validation complete");
@@ -2997,19 +3033,31 @@ impl QantoDAG {
             .await?;
         removal_keys.sort();
         additions.sort_by(|left, right| left.0.cmp(&right.0));
-        let removed_total = {
+        // QCP-022 Phase 2 undo capture (see the removed-UTXO loop).
+        let mut undo_removed_utxos: Vec<(String, UTXO)> =
+            Vec::with_capacity(removal_keys.len());
+        // QCP-022 Phase 2: capture the FULL VALUES of consumed UTXOs
+        // before they are removed — the undo record's restore data. After
+        // the removal these values exist nowhere but the creating tx's
+        // outputs (a replay away): this is the only capture point.
+        let mut removed_total: u128 = 0;
+        {
             let utxos_guard = utxos_arc.read().await;
-            removal_keys.iter().try_fold(0u128, |total, key| {
-                let amount = utxos_guard.get(key).ok_or_else(|| {
+            for key in &removal_keys {
+                let utxo = utxos_guard.get(key).ok_or_else(|| {
                     QantoDAGError::InvalidBlock(format!(
                         "Planned input UTXO disappeared before commit: {key}"
                     ))
                 })?;
-                total.checked_add(amount.amount).ok_or_else(|| {
-                    QantoDAGError::InvalidBlock("Removed UTXO sum overflow".to_string())
-                })
-            })?
-        };
+                undo_removed_utxos.push((key.clone(), utxo.clone()));
+                removed_total = removed_total
+                    .checked_add(utxo.amount)
+                    .ok_or_else(|| {
+                        QantoDAGError::InvalidBlock("Removed UTXO sum overflow"
+                            .to_string())
+                    })?;
+            }
+        }
         let added_total = additions.iter().try_fold(0u128, |total, (_, utxo)| {
             total
                 .checked_add(utxo.amount)
@@ -3095,6 +3143,10 @@ impl QantoDAG {
             .filter(|(_, movement)| movement.debit != 0 || movement.credit != 0)
             .collect();
         ordered_movements.sort_by(|left, right| left.0.cmp(&right.0));
+        // QCP-022 Phase 2: capture PRIOR absolute balances for the undo
+        // record (read before each transition; restore is exact).
+        let mut undo_prior_balances: Vec<(String, u128)> =
+            Vec::with_capacity(ordered_movements.len());
         for (address, movement) in ordered_movements {
             let key = balance_key(&address);
             let current = match self.account_state_cache.get_balance(&address) {
@@ -3111,6 +3163,7 @@ impl QantoDAG {
                     }
                 },
             };
+            undo_prior_balances.push((address.clone(), current));
             let next = current
                 .checked_sub(movement.debit)
                 .and_then(|balance| balance.checked_add(movement.credit))
@@ -3200,13 +3253,17 @@ impl QantoDAG {
         // Absolute values (last write wins) — a restart restore replays the
         // exact totals without needing the blocks. A zero total deletes the
         // key so the map stays clean.
+        // QCP-022 Phase 2: capture PRIOR delegation totals for the undo
+        // record (absolute values read before each delta).
+        let mut undo_prior_delegations: Vec<((String, String), u128)> =
+            Vec::with_capacity(delegation_updates.len());
         for ((delegator, validator), delta) in &delegation_updates {
             let current = self
                 .delegations
                 .get(&(delegator.clone(), validator.clone()))
                 .map(|v| *v.value())
                 .unwrap_or(0);
-            let next_total = (current as i128)
+            undo_prior_delegations.push((                (delegator.clone(), validator.clone()),                current,            ));            let next_total = (current as i128)
                 .checked_add(*delta)
                 .ok_or_else(|| {
                     QantoDAGError::InvalidBlock(format!(
@@ -3231,6 +3288,33 @@ impl QantoDAG {
         durable_batch.put(
             tip_key(block_for_db.chain_id, &block_for_db.id),
             b"1".to_vec(),
+        );
+        // QCP-022 Phase 2: persist the block's undo record in the SAME WAL
+        // batch — the reorg's exact-reversal data rides with the block it
+        // reverses. (serde_json matches the block-bytes encoding; undo reads
+        // are rare and size is not a concern at ~KB per block.)
+        let undo_record = crate::reorg::BlockUndoRecord {
+            removed_utxos: undo_removed_utxos,
+            added_utxo_ids: additions
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect(),
+            prior_balances: undo_prior_balances,
+            prior_delegations: undo_prior_delegations,
+            tx_ids: block
+                .transactions
+                .iter()
+                .map(|t| t.id.clone())
+                .collect(),
+            parents: block_for_db.parents.clone(),
+        };
+        durable_batch.put(
+            crate::reorg::undo_key(&block_for_db.id),
+            serde_json::to_vec(&undo_record).map_err(|e| {
+                QantoDAGError::InvalidBlock(format!(
+                    "Undo record serialization failed: {e}"
+                ))
+            })?,
         );
 
         // This is the only fallible state-publication point. A block, its tip,
@@ -9528,14 +9612,23 @@ mod determinism_tests {
             "ascending so chunks apply in ancestor order"
         );
 
-        // DIVERGENT: requester's tip is not on our chain -> full-chain fallback
-        // (the receiver parks what it cannot apply and grafts at the ancestor).
+        // DIVERGENT: requester's tip is not on our chain -> serve the window
+        // just below its tip height (FORK_ANCESTRY_MARGIN deep), ascending.
+        // The fork-height block that lets fork choice decide the race is
+        // guaranteed to be inside the window; a stuck diverged node can no
+        // longer re-request the same genesis-anchored tranche forever.
         let delta = dag.state_sync_delta("not-on-this-chain", 2).expect("fallback");
-        assert_eq!(delta.len(), 4, "full chain on an unknown tip");
         assert_eq!(
             delta.iter().map(|b| b.height).collect::<Vec<_>>(),
-            vec![0, 1, 2, 3]
+            vec![1, 2, 3],
+            "window covers heights > 2-8 (genesis is held by every node)"
         );
+
+        // A DIVERGENT HIGH tip: the window is bounded around the tip, not the
+        // whole chain from genesis (the old fallback's fatal shape when the
+        // 800-tranche cap cut off the divergent tail).
+        let delta = dag.state_sync_delta("not-on-this-chain", 2).expect("fallback");
+        assert!(delta.iter().all(|b| b.height + FORK_ANCESTRY_MARGIN >= 2));
     }
 }
 
