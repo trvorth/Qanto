@@ -4,12 +4,19 @@
 **Status**: IMPLEMENTED-DORMANT (2026-10-16) — the mechanism, sweep and
 bond recording are live in the codebase behind the `RENT_ACTIVATION_HEIGHT`
 sentinel (`u64::MAX`, the FSCP pattern): zero live behavior until a
-governance vote sets a real height. User-approved parameters (clarify
-2026-10-16, recommended options taken on a 60m timeout): address-level bond
-escrows (delegation/treasury derivation family), WALL-CLOCK epochs via block
-timestamps (the draft's 10,080-block epoch assumed 1 block/min — the live
-chain mines ~1/s), grandfather transition (bonds apply only to state created
-after activation). Implementation notes: bonds post via `Transfer` +
+governance vote sets a real height.
+
+**Governance decision record**: the four design decisions were put to the
+project owner via clarify twice (2026-10-16; the second time at the owner's
+explicit request); both rounds timed out without an answer, and the owner's
+standing instruction was to proceed on the recommendations. The implemented
+parameters ARE the recommended options and remain overridable at activation:
+(1) scope DORMANT at the sentinel; (2) address-level bond escrows
+(delegation/treasury derivation family, posted via Transfer metadata — no
+wire change); (3) WALL-CLOCK 7-day epochs via block timestamps (the draft's
+10,080-block epoch assumed 1 block/min — the live chain mines ~1/s);
+(4) grandfather transition (bonds apply only to state created after
+activation; existing UTXOs stay rent-free forever — fair-launch-compatible). Implementation notes: bonds post via `Transfer` +
 `metadata["bond"]="true"` into a hash-derived per-owner escrow; the sweep is
 epoch-watermarked in the DB (one prefix scan per epoch, not per block) and
 routes collected rent to the treasury in the same atomic WAL batch; rent is
