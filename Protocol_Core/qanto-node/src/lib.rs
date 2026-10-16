@@ -8,13 +8,13 @@ pub mod block_producer;
 pub mod bridge_verifier;
 pub mod config;
 pub mod consensus;
-pub mod finality_gadget;
 pub mod decentralization;
 pub mod decoupled_producer;
 pub mod deterministic_mining;
 pub mod diagnostics;
 pub mod elite_mempool;
 pub mod emission;
+pub mod finality_gadget;
 pub mod gas_fee_model;
 pub mod graphql_api;
 pub mod graphql_server;
@@ -92,12 +92,12 @@ pub mod zkp;
 pub mod memory_optimization;
 pub use my_blockchain::qanhash;
 
+pub mod delegation;
 pub mod qantowallet;
 pub mod qds;
+pub mod reorg;
 pub mod signature_verification;
 pub mod treasury;
-pub mod delegation;
-pub mod reorg;
 
 #[cfg(test)]
 #[cfg(test)]
@@ -116,6 +116,8 @@ pub mod reorg;
 #[cfg(test)]
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+pub mod reorg_property_tests;
 #[cfg(test)]
 pub mod security_tests;
 pub mod start_node;
