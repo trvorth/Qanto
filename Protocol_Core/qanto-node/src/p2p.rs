@@ -613,6 +613,8 @@ pub struct P2PServer {
     /// serve were permanently undeliverable; live-caught on the mid-chain
     /// joiner that parked 12k blocks forever).
     state_serve_counter: std::sync::atomic::AtomicU64,
+    /// Outbound per-topic gossip budget (see OutboundGossipQuota).
+    outbound_quota: OutboundGossipQuota,
 }
 
 /// Maximum number of blocks queued for deferred broadcast.
@@ -676,6 +678,36 @@ struct PenaltyEntry {
     strikes: u32,
 }
 
+/// OUTBOUND GOSSIP QUOTA (gossip-quota hardening, 2026-10-16): a per-topic
+/// token bucket on what THIS node publishes. Inbound limiters protect each
+/// receiver; without an outbound budget a single node can amplify onto the
+/// whole mesh (a reintroduced flood bug, a reorg storm, or a runaway re-serve
+/// loop would saturate every peer at once — the 374-chunk self-DoS shape).
+/// Budgets sit far above honest steady state (blocks: 1/s at the 1s target;
+/// state: the 20-chunk tranche at 250ms pacing = 4/s) so they bite only on
+/// pathology. A blocked publish is DROPPED with a warning: gossip is
+/// re-requestable (delta sync re-serves; blocks re-arrive from other peers),
+/// so dropping preserves liveness while shedding the flood at its source.
+struct OutboundGossipQuota {
+    limiters: Vec<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
+}
+
+impl OutboundGossipQuota {
+    fn per_topic(quota: Quota) -> Self {
+        // Six topics (blocks, utxo, transactions, credentials, state, votes).
+        Self {
+            limiters: (0..6).map(|_| RateLimiter::direct(quota)).collect(),
+        }
+    }
+
+    /// Non-blocking: true = budget available, false = over quota (drop).
+    fn allows(&self, topic_index: usize) -> bool {
+        match self.limiters.get(topic_index) {
+            Some(limiter) => limiter.check().is_ok(),
+            None => true, // unknown topic: fail open (the inbound side still guards)
+        }
+    }
+}
 #[derive(Clone)]
 struct GossipRateLimiters {
     block: Arc<KeyedPeerRateLimiter>,
@@ -869,6 +901,20 @@ impl P2PServer {
             next_reconnect_at: tokio::time::Instant::now(),
             pending_block_broadcasts: VecDeque::new(),
             state_serve_counter: std::sync::atomic::AtomicU64::new(0),
+            // Outbound budgets per topic: honest steady state is blocks ~1/s
+            // (1s target), txs ~a few/s, state ~4/s (tranche pacing); bursts
+            // sized to absorb catch-up without tripping (blocks 30, utxo 30,
+            // txs 200, credentials 10, state 80, finality votes 100).
+            outbound_quota: OutboundGossipQuota {
+                limiters: vec![
+                    RateLimiter::direct(Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(30u32))), // blocks
+                    RateLimiter::direct(Quota::per_second(nonzero!(20u32)).allow_burst(nonzero!(30u32))), // utxo
+                    RateLimiter::direct(Quota::per_second(nonzero!(100u32)).allow_burst(nonzero!(200u32))), // transactions
+                    RateLimiter::direct(Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(10u32))), // credentials
+                    RateLimiter::direct(Quota::per_second(nonzero!(60u32)).allow_burst(nonzero!(80u32))), // state_sync
+                    RateLimiter::direct(Quota::per_second(nonzero!(50u32)).allow_burst(nonzero!(100u32))), // finality_votes
+                ],
+            },
         })
     }
 
@@ -2222,6 +2268,15 @@ impl P2PServer {
         topic_index: usize,
         log_info: &str,
     ) -> Result<(), P2PError> {
+        // Outbound quota: shed OUR floods at the source. Dropped gossip is
+        // re-requestable (delta sync, peer re-broadcast), so liveness holds.
+        if !self.outbound_quota.allows(topic_index) {
+            warn!(
+                "OUTBOUND QUOTA: dropped {} on topic {} (over budget — possible flood bug; the mesh self-heals via re-requests)",
+                log_info, self.topics[topic_index]
+            );
+            return Ok(());
+        }
         let topic = &self.topics[topic_index];
 
         // Check mesh peers before broadcasting
@@ -2600,6 +2655,27 @@ fn convert_proto_credential(
 
 #[cfg(test)]
 mod tests {
+
+    /// OUTBOUND GOSSIP QUOTA: under budget passes; over budget drops (the
+    /// flood is shed at its source — the mesh self-heals via re-requests).
+    #[test]
+    fn outbound_quota_blocks_floods() {
+        use crate::p2p::OutboundGossipQuota;
+        use governor::Quota;
+
+        let quota = Quota::per_second(nonzero!(2u32)).allow_burst(nonzero!(2u32));
+        let q = OutboundGossipQuota::per_topic(quota);
+        // Burst of 2 passes...
+        assert!(q.allows(0), "burst budget available");
+        assert!(q.allows(0), "burst budget available");
+        // ...the third, within the same instant, must drop.
+        assert!(!q.allows(0), "over budget must drop");
+        // Other topics are unaffected (independent buckets).
+        assert!(q.allows(2), "other topic budget independent");
+        // Unknown topic index: fail open (inbound side still guards).
+        assert!(q.allows(99), "unknown topics fail open");
+    }
+
     use std::sync::Arc;
 
     use libp2p::{gossipsub, gossipsub::IdentTopic, identity, PeerId};
