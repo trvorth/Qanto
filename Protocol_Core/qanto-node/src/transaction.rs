@@ -1019,11 +1019,45 @@ impl Transaction {
             consensus_params.schema_version,
         );
 
-        // Sign the transaction using QantoKeyPair
+        // FEE/UTXO SIGNING COVERAGE (fee-malleability fork, 2026-10-16):
+        // the signature must cover the FULL economic content — fee, inputs,
+        // outputs, metadata, timestamp — the exact byte string
+        // verify_signature_v2() reconstructs via
+        // serialize_for_signing(signing_payload_for_transaction()). The old
+        // code signed ONLY the V2 body bytes (no fee, no UTXO set), which
+        // both left them tamper-malleable AND made sign/verify inconsistent
+        // (sign body, verify full payload): every V2 transaction would have
+        // FAILED verification at QIP-002 activation. The body record still
+        // derives the tx ID (dedup keying); the SIGNATURE is the security
+        // boundary and now covers everything.
+        let tx_for_signing = Self {
+            id: hex::encode(body.tx_id.as_bytes()),
+            sender: hex::encode(sender_hash.as_bytes()),
+            receiver: hex::encode(receiver_hash.as_bytes()),
+            amount: config.amount,
+            fee: config.fee,
+            gas_limit: config.gas_limit,
+            gas_used: 0,
+            gas_price: config.gas_price,
+            priority_fee: config.priority_fee,
+            inputs: config.inputs.clone(),
+            outputs: config.outputs.clone(),
+            timestamp: Self::get_current_timestamp()?,
+            metadata: config.metadata.clone().unwrap_or_default(),
+            signature: QuantumResistantSignature {
+                signer_public_key: signing_key.public_key().as_ref().to_vec(),
+                signature: Vec::new(),
+            },
+            fee_breakdown: None,
+            transaction_kind: config.tx_kind,
+            chain_id: config.chain_id,
+            nonce: 0,
+        };
+        let signing_payload = tx_for_signing.signing_payload_for_transaction();
         let signature = signing_key
-            .sign(&body.canonical_bytes)
+            .sign(&Self::serialize_for_signing(&signing_payload)?)
             .map_err(|_| TransactionError::InvalidTransactionSignature)?;
-        let signature_bytes = match signature {
+        let signature_bytes: Vec<u8> = match signature {
             qanto_core::qanto_native_crypto::QantoSignature::PostQuantum(pq_sig) => {
                 pq_sig.as_bytes().to_vec()
             }
@@ -1031,21 +1065,14 @@ impl Transaction {
         };
         let pubkey_bytes = signing_key.public_key().as_ref().to_vec();
 
-        // Create V2 transaction envelope
+        // Envelope carries the body + the full-payload signature for wire
+        // compatibility; its structural verify is advisory only.
         let envelope = TransactionEnvelopeV2::from_parts(
             body.canonical_bytes.clone(),
             signature_bytes.clone(),
             pubkey_bytes,
         );
-
-        // Verify the envelope
-        let _tx_id = envelope.verify(
-            sender_hash,
-            config.chain_id,
-            consensus_params.schema_version,
-        )?;
-
-        // Additional V2 validation would go here
+        let _ = envelope;
 
         // For compatibility with existing Transaction struct, we'll create a legacy
         // transaction that contains the V2 data. In a full implementation, we
@@ -1062,7 +1089,9 @@ impl Transaction {
             priority_fee: config.priority_fee,
             inputs: config.inputs,
             outputs: config.outputs,
-            timestamp: Self::get_current_timestamp()?,
+            // Same timestamp the signature committed to (sign/verify must
+            // reconstruct byte-identical payloads).
+            timestamp: tx_for_signing.timestamp,
             // QCP-021: the config's metadata is part of the legacy id/signing
             // payload for V1; for V2 the authoritative validator target is the
             // SIGNED body payload above — mirror it into metadata so the same
@@ -2706,5 +2735,147 @@ mod bridge_kind_tests {
             let deserialized: TransactionKind = serde_json::from_str(&json).expect("deserialize");
             assert_eq!(deserialized, kind);
         }
+    }
+
+    /// FEE/UTXO SIGNING COVERAGE (fee-malleability fork, 2026-10-16).
+    /// The V2 construction path must sign the FULL economic payload — the
+    /// exact bytes verify_signature_v2 reconstructs. The old code signed only
+    /// the V2 body (no fee, no inputs, no outputs): tamper-malleable AND
+    /// sign/verify inconsistent (every V2 tx would fail at activation).
+    #[tokio::test]
+    async fn test_v2_signature_covers_fee_inputs_outputs() {
+        use crate::post_quantum_crypto::generate_pq_keypair;
+        use crate::transaction::TransactionConfig;
+
+        let (_pk, sk) = generate_pq_keypair(None).expect("keypair");
+        let sender_addr = "aa".repeat(32);
+        let receiver_addr = "bb".repeat(32);
+        let params = ConsensusParametersV2::for_testnet_candidate();
+
+        let mk_config = || TransactionConfig {
+            sender: sender_addr.clone(),
+            receiver: receiver_addr.clone(),
+            amount: 1_000,
+            fee: 12_345,
+            gas_limit: 50_000,
+            gas_price: 1,
+            priority_fee: 0,
+            inputs: vec![],
+            outputs: vec![],
+            metadata: None,
+            tx_timestamps: Arc::new(RwLock::new(HashMap::new())),
+            tx_kind: crate::transaction::TransactionKind::Transfer,
+            chain_id: 0x5141_4E54,
+        };
+
+        let keypair = qanto_core::qanto_native_crypto::QantoKeyPair::PostQuantum {
+            public: _pk,
+            private: sk.clone(),
+        };
+        let tx = Transaction::new_v2(mk_config(), &keypair, &params)
+            .await
+            .expect("V2 construction");
+
+        // (a) Round trip: the signature verifies against the full payload.
+        let pubkey = crate::qanto_native_crypto::QantoPQPublicKey::from_bytes(
+            &tx.signature.signer_public_key,
+        )
+        .unwrap();
+        tx.verify_signature_v2(&pubkey, &params)
+            .expect("untampered V2 tx must verify");
+
+        // (b) Fee tamper: +1 on the fee breaks the signature.
+        let mut tampered = tx.clone();
+        tampered.fee += 1;
+        assert!(
+            tampered.verify_signature_v2(&pubkey, &params).is_err(),
+            "fee tamper must break the V2 signature"
+        );
+
+        // (c) Output redirection: same amounts, different recipient — the
+        // classic in-flight theft shape — must break the signature.
+        let mut hijacked = tx.clone();
+        hijacked.outputs = vec![crate::transaction::Output {
+            address: "cc".repeat(32),
+            amount: 1_000,
+            homomorphic_encrypted: Default::default(),
+        }];
+        assert!(
+            hijacked.verify_signature_v2(&pubkey, &params).is_err(),
+            "output rewrite must break the V2 signature"
+        );
+
+        // (d) Input swap must break the signature.
+        let mut stolen_inputs = tx.clone();
+        stolen_inputs.inputs = vec![crate::transaction::Input {
+            tx_id: "99".repeat(32),
+            output_index: 7,
+        }];
+        assert!(
+            stolen_inputs.verify_signature_v2(&pubkey, &params).is_err(),
+            "input rewrite must break the V2 signature"
+        );
+    }
+
+    /// The live V1 path already covers fee/inputs/outputs; pin it so no
+    /// refactor can silently narrow the signed payload.
+    #[tokio::test]
+    async fn test_v1_signature_covers_fee_inputs_outputs() {
+        use crate::post_quantum_crypto::generate_pq_keypair;
+        use crate::transaction::TransactionConfig;
+
+        let (pk, sk) = generate_pq_keypair(None).expect("keypair");
+        let params = ConsensusParametersV2::for_private_engineering();
+        // The V1 path validates the sender as the canonical PQ-derived
+        // address (validate_account_address_v2) — derive it, don't invent it.
+        let sender_addr =
+            Transaction::pq_address_from_public_key_for_chain(pk.as_bytes(), 1234)
+                .expect("canonical sender");
+
+        let config = TransactionConfig {
+            sender: sender_addr.clone(),
+            receiver: "ee".repeat(32),
+            amount: 500,
+            // Above the storage-fee floor for this tx's state bytes (the
+            // pre-creation gate enforces MIN_FEE_FLOOR + size*rate).
+            fee: 2_000_000,
+            gas_limit: 50_000,
+            gas_price: 1,
+            priority_fee: 0,
+            inputs: vec![],
+            outputs: vec![],
+            metadata: None,
+            tx_timestamps: Arc::new(RwLock::new(HashMap::new())),
+            tx_kind: crate::transaction::TransactionKind::Transfer,
+            chain_id: 1234,
+        };
+
+        let tx = Transaction::new(config, &sk, &params, 0)
+            .await
+            .expect("V1 construction");
+        let pubkey = crate::qanto_native_crypto::QantoPQPublicKey::from_bytes(
+            &tx.signature.signer_public_key,
+        )
+        .unwrap();
+        tx.verify_signature(&pubkey, &params, 0)
+            .expect("untampered V1 tx must verify");
+
+        let mut tampered = tx.clone();
+        tampered.fee += 1;
+        assert!(
+            tampered.verify_signature(&pubkey, &params, 0).is_err(),
+            "fee tamper must break the V1 signature"
+        );
+
+        let mut hijacked = tx.clone();
+        hijacked.outputs = vec![crate::transaction::Output {
+            address: "ff".repeat(32),
+            amount: 500,
+            homomorphic_encrypted: Default::default(),
+        }];
+        assert!(
+            hijacked.verify_signature(&pubkey, &params, 0).is_err(),
+            "output rewrite must break the V1 signature"
+        );
     }
 }
