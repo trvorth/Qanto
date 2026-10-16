@@ -87,6 +87,7 @@ tests_output/
 # [PYTHON]
 __pycache__/
 *.py
+!Scripts/testnet/*.py
 *.py[cod]
 *$py.class
 venv/
