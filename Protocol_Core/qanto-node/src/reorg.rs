@@ -419,8 +419,17 @@ impl QantoDAG {
             );
             return Ok(true);
         }
+        // Peer-advanced override (live-caught 2026-10-16: a node that forked
+        // 3-deep during a simultaneous restart kept refusing the network's
+        // branch because a single arriving block loses the geometric depth
+        // comparison — even with peers demonstrably 700 blocks past the
+        // fork). When a RECENT peer tip is far above our own tip, our local
+        // branch is dead and the arriving branch (which still must pass
+        // FULL validation on re-apply) wins regardless of relative depth.
+        let peer_advanced =
+            matches!(recent_peer_tip, Some(t) if t > local_tip_height + 2);
         let wins = if remote_depth != local_depth {
-            remote_depth > local_depth
+            remote_depth > local_depth || peer_advanced
         } else if remote_depth == 0 {
             return Ok(false); // same tip: not a fork at all
         } else {
@@ -444,8 +453,7 @@ impl QantoDAG {
                 Some(l) => self.arriving_branch_wins(l.value(), &remote_fork_block),
                 None => return Ok(false),
             };
-            geometric
-                || matches!(recent_peer_tip, Some(t) if t > local_tip_height + 2)
+            geometric || peer_advanced
         };
 
         if !wins {
@@ -860,5 +868,45 @@ mod reorg_e2e_tests {
         let tips = dag.tips.get(&1).unwrap();
         assert!(tips.contains("aaa1"));
         drop(tips);
+    }
+
+    /// REGRESSION (live-caught 2026-10-16): a node that forked 3-deep during
+    /// a simultaneous restart kept refusing the network's single arriving
+    /// block — geometric depth says local-wins, but the network was 700
+    /// blocks past the fork. A recent peer tip far above ours must override
+    /// the depth comparison; without it, nothing may override.
+    #[tokio::test]
+    async fn test_fork_choice_peer_advanced_overrides_depth() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let utxos = Arc::new(RwLock::new(HashMap::new()));
+        setup_committed_block(&dag, &utxos).await;
+        // Extend the local branch to depth 2: g0 -> aaa1 -> aaa2 (tip).
+        let a2 = block("aaa2", vec!["aaa1".to_string()], 2, 1_000_060);
+        dag.blocks.insert("aaa2".to_string(), a2);
+        if let Some(mut t) = dag.tips.get_mut(&1) {
+            t.remove("aaa1");
+            t.insert("aaa2".to_string());
+        }
+
+        // Arriving block 1-deep above g0 (parent = the common ancestor):
+        // geometric loses 1-vs-2. WITHOUT a peer signal, local must stay.
+        *dag.max_seen_peer_tip.write().unwrap() = (0, None);
+        let shallow = block("bbb1", vec!["g0".to_string()], 1, 1_000_031);
+        assert!(
+            !dag.try_fork_choice(&shallow, &utxos).await.unwrap(),
+            "no peer signal: geometric depth keeps the deeper local branch"
+        );
+        assert!(dag.blocks.contains_key("aaa2"));
+
+        // With peers demonstrably far past our tip, the override adopts
+        // (undoing aaa1 requires its record — present via the fixture — and
+        // aaa2 has none, so the undo FAILS CLOSED; the decision must still
+        // be 'adopt', surfacing as an Err, never a silent keep).
+        *dag.max_seen_peer_tip.write().unwrap() = (50, Some(std::time::Instant::now()));
+        let outcome = dag.try_fork_choice(&shallow, &utxos).await;
+        assert!(
+            outcome.is_err() || outcome.unwrap(),
+            "peer-advanced must override the depth comparison"
+        );
     }
 }
