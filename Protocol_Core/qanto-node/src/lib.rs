@@ -96,6 +96,7 @@ pub mod delegation;
 pub mod qantowallet;
 pub mod qds;
 pub mod reorg;
+pub mod state_rent;
 pub mod signature_verification;
 pub mod treasury;
 

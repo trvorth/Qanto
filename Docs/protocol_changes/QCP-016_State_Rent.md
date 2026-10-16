@@ -1,7 +1,25 @@
 # QCP-016 — State Rent and Storage Bonds (Enhanced)
 
 **Date**: 2026-09-05
-**Status**: DRAFT — Protocol Change Proposal
+**Status**: IMPLEMENTED-DORMANT (2026-10-16) — the mechanism, sweep and
+bond recording are live in the codebase behind the `RENT_ACTIVATION_HEIGHT`
+sentinel (`u64::MAX`, the FSCP pattern): zero live behavior until a
+governance vote sets a real height. User-approved parameters (clarify
+2026-10-16, recommended options taken on a 60m timeout): address-level bond
+escrows (delegation/treasury derivation family), WALL-CLOCK epochs via block
+timestamps (the draft's 10,080-block epoch assumed 1 block/min — the live
+chain mines ~1/s), grandfather transition (bonds apply only to state created
+after activation). Implementation notes: bonds post via `Transfer` +
+`metadata["bond"]="true"` into a hash-derived per-owner escrow; the sweep is
+epoch-watermarked in the DB (one prefix scan per epoch, not per block) and
+routes collected rent to the treasury in the same atomic WAL batch; rent is
+deducted from the POSTED BOND only — never from spendable balance (no
+confiscation; a lapsed bond forfeits storage capacity, not coins).
+ACTIVATION CHECKLIST (binding at the governance vote): (1) set
+RENT_ACTIVATION_HEIGHT; (2) wire the servability enforcement into the verify
+paths (inputs from past-grace addresses refused — currently a documented
+no-op at the sentinel); (3) finalize the state-bytes accounting rule for
+post-activation occupancy.
 **Priority**: P1 (blocks sustainable unbounded state growth)
 **Component**: `gas_fee_model.rs`, `qanto_storage.rs`, new `state_rent.rs`
 **Supersedes**: QCP-014 (original storage bond proposal)

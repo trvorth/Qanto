@@ -1144,8 +1144,7 @@ impl QantoBlock {
         // — but only from TREASURY_ACTIVATION_HEIGHT, matching the activation
         // gate in both validation sites. Pre-activation test blocks keep the
         // historical single-output coinbase.
-        let (treasury_share, producer_share) = if crate::treasury::treasury_active_at(self.height)
-        {
+        let (treasury_share, producer_share) = if crate::treasury::treasury_active_at(self.height) {
             crate::treasury::split_reward(total_reward)
         } else {
             (0, total_reward)
@@ -1757,13 +1756,14 @@ impl QantoDAG {
                             // validator may be a DIFFERENT wallet (the one this
                             // node doesn't run), so the set must also include
                             // genesis_validator_id.
-                            let valid_genesis_validators: std::collections::HashSet<String> = config
-                                .additional_validators
-                                .iter()
-                                .cloned()
-                                .chain(config.genesis_validator_id.clone())
-                                .chain(std::iter::once(config.initial_validator.clone()))
-                                .collect();
+                            let valid_genesis_validators: std::collections::HashSet<String> =
+                                config
+                                    .additional_validators
+                                    .iter()
+                                    .cloned()
+                                    .chain(config.genesis_validator_id.clone())
+                                    .chain(std::iter::once(config.initial_validator.clone()))
+                                    .collect();
                             if !valid_genesis_validators.contains(&loaded_block.validator) {
                                 return Err(QantoDAGError::Governance(format!(
                                     "Genesis fingerprint verification failed: loaded validator \
@@ -2096,9 +2096,9 @@ impl QantoDAG {
         // valid if its signature verifies against the key registered here for
         // the claimed validator identity — never a self-reported key.
         {
-            let network_chain_id =
-                crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
-                    as u32;
+            let network_chain_id = crate::transaction::GLOBAL_CHAIN_ID
+                .load(std::sync::atomic::Ordering::Relaxed)
+                as u32;
             for pk_bytes in &config.genesis_validator_public_keys {
                 let Ok(pk_arr): Result<&[u8; 1952], _> = pk_bytes.as_slice().try_into() else {
                     warn!(
@@ -2279,15 +2279,16 @@ impl QantoDAG {
     /// `requester_tip_id` at `requester_tip_height` (delta state sync).
     ///
     /// Returns:
-    /// - `None` when we hold nothing above the requester's height (nothing to send);
-    /// - the blocks ABOVE the requester's tip when our chain grafts cleanly onto
-    ///   it (the lowest block's parent is exactly `requester_tip_id`);
-    /// - the FULL chain when the requester's tip is unknown or on another branch
-    ///   (fallback: the receiver's pending-parents machinery parks what it cannot
-    ///   apply immediately and drains it in ancestor order).
+    /// - `None` when we hold nothing above the requester's height (nothing to
+    ///   send);
+    /// - the blocks ABOVE the requester's tip when our chain grafts cleanly
+    ///   onto it (the lowest block's parent is exactly `requester_tip_id`);
+    /// - the FULL chain when the requester's tip is unknown or on another
+    ///   branch (fallback: the receiver's pending-parents machinery parks what
+    ///   it cannot apply immediately and drains it in ancestor order).
     ///
-    /// Blocks are height-ascending so a receiver can apply them in ancestor order
-    /// as the chunks arrive.
+    /// Blocks are height-ascending so a receiver can apply them in ancestor
+    /// order as the chunks arrive.
     /// FSCP safety check (QCP-019, message-based design): would accepting
     /// this block violate finality? Returns Err when the block conflicts
     /// with an already-finalized block at the same height (finalized blocks
@@ -2305,8 +2306,8 @@ impl QantoDAG {
         if let Some(finalized_id) = self.fscp_finalized_blocks.get(&height) {
             if finalized_id.value() != block_id {
                 return Err(QantoDAGError::InvalidBlock(format!(
-                    "FSCP safety violation: block {block_id} conflicts with finalized block {} \
-                     at height {height}",
+                    "FSCP safety violation: block {block_id} conflicts with finalized block {} at \
+                     height {height}",
                     finalized_id.value()
                 )));
             }
@@ -2320,11 +2321,7 @@ impl QantoDAG {
     /// carry an embedded (optional, verified) certificate. Monotonic:
     /// a height can only be finalized ONCE — a second, DIFFERENT block at
     /// the same height is rejected; re-recording the same block is a no-op.
-    pub fn fscp_record_finalized(
-        &self,
-        block_id: &str,
-        height: u64,
-    ) -> Result<(), QantoDAGError> {
+    pub fn fscp_record_finalized(&self, block_id: &str, height: u64) -> Result<(), QantoDAGError> {
         use std::sync::atomic::Ordering;
         match self.fscp_finalized_blocks.entry(height) {
             dashmap::mapref::entry::Entry::Occupied(existing) => {
@@ -2340,8 +2337,135 @@ impl QantoDAG {
                 slot.insert(block_id.to_string());
             }
         }
-        self.fscp_finalized_height.fetch_max(height, Ordering::Relaxed);
+        self.fscp_finalized_height
+            .fetch_max(height, Ordering::Relaxed);
         Ok(())
+    }
+
+
+    /// QCP-016 (dormant): sweep every persisted storage-bond record once per
+    /// wall-clock rent epoch. The watermark key makes the O(bonds) prefix
+    /// scan run once per EPOCH, not per block. Deducted rent routes to the
+    /// treasury (validators are compensated through the existing QCP-015
+    /// disbursement machinery — rent is storage compensation, not burn).
+    fn state_rent_epoch_sweep(
+        &self,
+        durable_batch: &mut crate::qanto_storage::WriteBatch,
+        block: &QantoBlock,
+    ) {
+        use crate::state_rent::{epoch_at, StorageBondRecord, RENT_GRACE_EPOCHS};
+
+        const WATERMARK_KEY: &[u8] = b"STATE_RENT_SWEEP_WATERMARK";
+        let current_epoch = epoch_at(block.timestamp);
+        let watermark: u64 = self
+            .db
+            .get(WATERMARK_KEY)
+            .ok()
+            .flatten()
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u64::from_be_bytes)
+            .unwrap_or(0);
+        if current_epoch <= watermark {
+            return; // this epoch already swept (or the clock-drift guard
+                    // guarantees monotonic timestamps, so equality is steady)
+        }
+        durable_batch.put(WATERMARK_KEY.to_vec(), current_epoch.to_be_bytes().to_vec());
+
+        // Prefix scan over all bond records.
+        // The treasury address is a PURE function of the chain id (QCP-015)
+        // — no runtime cache needed.
+        let treasury_addr =
+            crate::treasury::treasury_address_v2(block.chain_id);
+        let prefix = crate::state_rent::BOND_DB_PREFIX.as_bytes().to_vec();
+        let mut collected: u128 = 0;
+        let Ok(keys) = self.db.keys_with_prefix(&prefix) else {
+            // Storage error: restore the watermark so the NEXT block
+            // retries the sweep (fail-safe, no rent lost).
+            durable_batch.delete(WATERMARK_KEY.to_vec());
+            return;
+        };
+        for key_bytes in keys {
+            let Ok(value_bytes) = self.db.get(&key_bytes) else {
+                continue;
+            };
+            let Some(value_bytes) = value_bytes else { continue };
+            let Ok(mut record) =
+                serde_json::from_slice::<StorageBondRecord>(&value_bytes)
+            else {
+                continue;
+            };
+            let before = record.remaining;
+            record.sweep_to(current_epoch);
+            if record.remaining != before {
+                collected += before - record.remaining;
+            }
+            // Persist the swept record either way (audit trail; enforcement
+            // reads exhaustion + grace from the record itself).
+            if let Ok(bytes) = serde_json::to_vec(&record) {
+                durable_batch.put(key_bytes, bytes);
+            }
+        }
+        let _ = RENT_GRACE_EPOCHS;
+        if collected > 0 {
+            // Route collected rent to the treasury as a balance delta in
+            // the SAME atomic batch (no double-spend window).
+            if let Some(current) = self
+                .account_state_cache
+                .get_balance(&treasury_addr)
+            {
+                let next = current.saturating_add(collected);
+                self.account_state_cache.set_balance(&treasury_addr, next);
+                durable_batch.put(
+                    crate::persistence::balance_key(&treasury_addr),
+                    crate::persistence::encode_balance(next),
+                );
+            }
+            info!(
+                "STATE_RENT_SWEPT block_id={} epoch={} collected={collected}",
+                block.id, current_epoch
+            );
+        }
+    }
+
+    /// QCP-016 (dormant): record bonds POSTED via `metadata["bond"] = "true"`
+    /// transfers in this block — the coins move to the hash-derived escrow
+    /// (ordinary UTXO mechanics, owner-spendable), and the owner's bond
+    /// record is upserted atomically in the same batch.
+    fn state_rent_record_posted_bonds(
+        &self,
+        durable_batch: &mut crate::qanto_storage::WriteBatch,
+        block: &QantoBlock,
+    ) {
+        use crate::state_rent::{StorageBondRecord, bond_db_key, epoch_at};
+
+        for tx in &block.transactions {
+            if tx.metadata.get("bond").map(|v| v == "true") != Some(true) {
+                continue;
+            }
+            let owner = &tx.sender;
+            let mut record = match self
+                .db
+                .get(&bond_db_key(owner))
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice::<StorageBondRecord>(&bytes).ok())
+            {
+                Some(r) => r,
+                // Fresh bond: owes from the CURRENT epoch (not retroactive).
+                None => StorageBondRecord::default(),
+            };
+            record.remaining = record.remaining.saturating_add(tx.amount);
+            record.last_charged_epoch = record.last_charged_epoch.max(epoch_at(block.timestamp));
+            record.exhausted_at_epoch = None; // a topped-up bond is servable again
+            durable_batch.put(
+                bond_db_key(owner),
+                serde_json::to_vec(&record).unwrap_or_default(),
+            );
+            info!(
+                "BOND_POSTED block_id={} owner={} added={} remaining={}",
+                block.id, owner, tx.amount, record.remaining
+            );
+        }
     }
 
     pub fn state_sync_delta(
@@ -2714,9 +2838,9 @@ impl QantoDAG {
     /// Rebuild the stake-weighted leader schedule from the CURRENT validator
     /// stakes. Invariants (all asserted by tests):
     ///
-    /// 1. WEIGHT-PROPORTIONAL: each validator's slot count equals
-    ///    clamp(stake / MIN_VALIDATOR_STAKE, 1, cap) — a validator with 3x
-    ///    the minimum stake gets 3x the leadership slots.
+    /// 1. WEIGHT-PROPORTIONAL: each validator's slot count equals clamp(stake /
+    ///    MIN_VALIDATOR_STAKE, 1, cap) — a validator with 3x the minimum stake
+    ///    gets 3x the leadership slots.
     /// 2. BOUNDED: the total slot count is capped (MAX_SCHEDULE_SLOTS) so a
     ///    whale cannot explode the table; the proportional shrink preserves
     ///    relative order and every validator keeps at least one slot.
@@ -2725,8 +2849,8 @@ impl QantoDAG {
     /// 4. DETERMINISTIC: the input order is the sorted validator-ID set, so
     ///    every node builds the byte-identical table from the same stakes.
     /// 5. BACKWARD COMPATIBLE: equal stakes degenerate EXACTLY to the plain
-    ///    round-robin verified in the live 3-node run (each validator one
-    ///    slot, sorted order).
+    ///    round-robin verified in the live 3-node run (each validator one slot,
+    ///    sorted order).
     ///
     /// Call again whenever stakes change (e.g. governance-driven stake
     /// updates) — the rotation gates read the table live.
@@ -2772,8 +2896,10 @@ impl QantoDAG {
         // 1000 + small 1 = 1001). Shrink the LARGEST counts one at a time
         // until the table fits the cap — smallest validators keep their slot.
         const MAX_SCHEDULE_SLOTS_USIZE: usize = 1000;
-        let mut slots_each: Vec<(usize, String)> =
-            slots_each.into_iter().map(|(c, id)| (c, id.clone())).collect();
+        let mut slots_each: Vec<(usize, String)> = slots_each
+            .into_iter()
+            .map(|(c, id)| (c, id.clone()))
+            .collect();
         let total: usize = slots_each.iter().map(|(c, _)| c).sum();
         if total > MAX_SCHEDULE_SLOTS_USIZE {
             let excess = total - MAX_SCHEDULE_SLOTS_USIZE;
@@ -2821,7 +2947,9 @@ impl QantoDAG {
                     placed[i] as i128 * total_slots as i128 - step as i128 * *count as i128;
                 if reserve < best_reserve
                     || (reserve == best_reserve
-                        && best.map(|b| slots_each[b].1 > slots_each[i].1).unwrap_or(false))
+                        && best
+                            .map(|b| slots_each[b].1 > slots_each[i].1)
+                            .unwrap_or(false))
                 {
                     // ties: lexicographically smallest ID wins (slots_each is
                     // already sorted by ID, so first-seen wins on ties)
@@ -2834,8 +2962,8 @@ impl QantoDAG {
             placed[i] += 1;
         }
         info!(
-            "Multi-validator leader rotation active: {} validators, {} slots, leader per height \
-             = slots[height % {}] (stake-weighted)",
+            "Multi-validator leader rotation active: {} validators, {} slots, leader per height = \
+             slots[height % {}] (stake-weighted)",
             n,
             schedule.len(),
             schedule.len()
@@ -2914,7 +3042,8 @@ impl QantoDAG {
                     if !is_leader {
                         drop(schedule);
                         return Err(QantoDAGError::InvalidBlock(format!(
-                            "Validator {} is not a designated leader for height {} (view-0 leader: {})",
+                            "Validator {} is not a designated leader for height {} (view-0 \
+                             leader: {})",
                             block.validator, block.height, v0
                         )));
                     }
@@ -3034,8 +3163,7 @@ impl QantoDAG {
         removal_keys.sort();
         additions.sort_by(|left, right| left.0.cmp(&right.0));
         // QCP-022 Phase 2 undo capture (see the removed-UTXO loop).
-        let mut undo_removed_utxos: Vec<(String, UTXO)> =
-            Vec::with_capacity(removal_keys.len());
+        let mut undo_removed_utxos: Vec<(String, UTXO)> = Vec::with_capacity(removal_keys.len());
         // QCP-022 Phase 2: capture the FULL VALUES of consumed UTXOs
         // before they are removed — the undo record's restore data. After
         // the removal these values exist nowhere but the creating tx's
@@ -3050,12 +3178,9 @@ impl QantoDAG {
                     ))
                 })?;
                 undo_removed_utxos.push((key.clone(), utxo.clone()));
-                removed_total = removed_total
-                    .checked_add(utxo.amount)
-                    .ok_or_else(|| {
-                        QantoDAGError::InvalidBlock("Removed UTXO sum overflow"
-                            .to_string())
-                    })?;
+                removed_total = removed_total.checked_add(utxo.amount).ok_or_else(|| {
+                    QantoDAGError::InvalidBlock("Removed UTXO sum overflow".to_string())
+                })?;
             }
         }
         let added_total = additions.iter().try_fold(0u128, |total, (_, utxo)| {
@@ -3184,6 +3309,7 @@ impl QantoDAG {
         // branch-scoped-atomic-state requirement, satisfied for this map).
         // The in-memory `delegations` map is updated AFTER the WAL commit
         // below, alongside the other post-commit state.
+
         let mut delegation_updates: Vec<((String, String), i128)> = Vec::new();
         {
             let mut acc: ahash::AHashMap<(String, String), i128> = ahash::AHashMap::new();
@@ -3263,13 +3389,12 @@ impl QantoDAG {
                 .get(&(delegator.clone(), validator.clone()))
                 .map(|v| *v.value())
                 .unwrap_or(0);
-            undo_prior_delegations.push((                (delegator.clone(), validator.clone()),                current,            ));            let next_total = (current as i128)
-                .checked_add(*delta)
-                .ok_or_else(|| {
-                    QantoDAGError::InvalidBlock(format!(
-                        "Delegation total overflow for {delegator} -> {validator}"
-                    ))
-                })?;
+            undo_prior_delegations.push(((delegator.clone(), validator.clone()), current));
+            let next_total = (current as i128).checked_add(*delta).ok_or_else(|| {
+                QantoDAGError::InvalidBlock(format!(
+                    "Delegation total overflow for {delegator} -> {validator}"
+                ))
+            })?;
             if next_total < 0 {
                 return Err(QantoDAGError::InvalidBlock(format!(
                     "Delegation total underflow for {delegator} -> {validator}: {next_total}"
@@ -3295,31 +3420,34 @@ impl QantoDAG {
         // are rare and size is not a concern at ~KB per block.)
         let undo_record = crate::reorg::BlockUndoRecord {
             removed_utxos: undo_removed_utxos,
-            added_utxo_ids: additions
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect(),
+            added_utxo_ids: additions.iter().map(|(id, _)| id.clone()).collect(),
             prior_balances: undo_prior_balances,
             prior_delegations: undo_prior_delegations,
-            tx_ids: block
-                .transactions
-                .iter()
-                .map(|t| t.id.clone())
-                .collect(),
+            tx_ids: block.transactions.iter().map(|t| t.id.clone()).collect(),
             parents: block_for_db.parents.clone(),
         };
         durable_batch.put(
             crate::reorg::undo_key(&block_for_db.id),
             serde_json::to_vec(&undo_record).map_err(|e| {
-                QantoDAGError::InvalidBlock(format!(
-                    "Undo record serialization failed: {e}"
-                ))
+                QantoDAGError::InvalidBlock(format!("Undo record serialization failed: {e}"))
             })?,
         );
 
         // This is the only fallible state-publication point. A block, its tip,
         // its UTXOs, and its balances reach one WAL transaction before any
         // reader can observe the transition in memory.
+        // QCP-016 EPOCH-RENT (DORMANT at the RENT_ACTIVATION_HEIGHT
+        // sentinel — a single branch, zero work until a governance vote
+        // activates it): sweep storage-bond records once per wall-clock
+        // rent epoch (watermarked in the DB; one prefix scan per epoch,
+        // not per block) and record new bonds posted via Transfer
+        // metadata. All effects are pure functions of the applied block's
+        // height and timestamp plus persisted records — consensus-safe by
+        // the same rule as every activation gate in this codebase.
+        if crate::state_rent::rent_active_at(block_for_db.height) {
+            self.state_rent_epoch_sweep(&mut durable_batch, &block_for_db);
+            self.state_rent_record_posted_bonds(&mut durable_batch, &block_for_db);
+        }
         self.db
             .write_batch(durable_batch)
             .map_err(|error| QantoDAGError::DatabaseError(error.to_string()))?;
@@ -3379,6 +3507,7 @@ impl QantoDAG {
             }
             self.rebuild_validator_schedule();
         }
+
 
         self.blocks
             .insert(block_for_db.id.clone(), block_for_db.clone());
@@ -3800,7 +3929,6 @@ impl QantoDAG {
             }
         }
 
-
         // Determine parent tips with optional override for deterministic testing or
         // special flows
         let parent_tips: Vec<String> = match parents_override {
@@ -3906,7 +4034,8 @@ impl QantoDAG {
                         LEADER_ROUND_TIMEOUT_SECS - (elapsed % LEADER_ROUND_TIMEOUT_SECS)
                     };
                     return Err(QantoDAGError::InvalidBlock(format!(
-                        "SKIP: not a designated leader for next height {} (view-0 leader: {}; producible views 0..={}; next view in ~{}s)",
+                        "SKIP: not a designated leader for next height {} (view-0 leader: {}; \
+                         producible views 0..={}; next view in ~{}s)",
                         next_height, v0, max_producible_view, next_view_in
                     )));
                 }
@@ -3991,7 +4120,9 @@ impl QantoDAG {
                 .collect();
             if delegated_excluded > 0 {
                 info!(
-                    "CREATE_CANDIDATE: held {delegated_excluded} Delegate-kind tx(s) below the delegation activation height (next block height {candidate_next_height}, gate {})",
+                    "CREATE_CANDIDATE: held {delegated_excluded} Delegate-kind tx(s) below the \
+                     delegation activation height (next block height {candidate_next_height}, \
+                     gate {})",
                     crate::delegation::DELEGATION_ACTIVATION_HEIGHT
                 );
             }
@@ -4047,7 +4178,6 @@ impl QantoDAG {
             }
             final_txs
         };
-
 
         let (height, new_timestamp) = {
             let blocks_guard = &self.blocks;
@@ -4250,7 +4380,10 @@ impl QantoDAG {
             coinbase_outputs.push(Output {
                 address: treasury_address.clone(),
                 amount: treasury_fee,
-                homomorphic_encrypted: HomomorphicEncrypted::new(treasury_fee, &public_key_material),
+                homomorphic_encrypted: HomomorphicEncrypted::new(
+                    treasury_fee,
+                    &public_key_material,
+                ),
             });
         }
         if dev_fee > 0 {
@@ -4423,8 +4556,8 @@ impl QantoDAG {
                     || !crate::delegation::delegation_active_at(block.height)
                 {
                     return Err(QantoDAGError::InvalidBlock(
-                        "Non-transfer state transitions are disabled until branch-scoped atomic state is \
-                         activated"
+                        "Non-transfer state transitions are disabled until branch-scoped atomic \
+                         state is activated"
                             .to_string(),
                     ));
                 }
@@ -4504,8 +4637,7 @@ impl QantoDAG {
                 let block_id_32: [u8; 32] = block_id_bytes.as_slice().try_into().map_err(|_| {
                     QantoDAGError::InvalidBlock("Block ID is not 32 bytes".to_string())
                 })?;
-                let block_hash =
-                    qanto_consensus_primitives::hash::HashV2::from_bytes(block_id_32);
+                let block_hash = qanto_consensus_primitives::hash::HashV2::from_bytes(block_id_32);
                 crate::finality_gadget::verify_block_finality(
                     &block_hash,
                     block.height,
@@ -4829,7 +4961,8 @@ impl QantoDAG {
             // QCP-015: producer + treasury split, no dev fee during containment.
             if coinbase_tx.outputs.len() != 2 {
                 return Err(QantoDAGError::InvalidBlock(format!(
-                    "Coinbase transaction must have exactly 2 outputs (producer + treasury), got {}",
+                    "Coinbase transaction must have exactly 2 outputs (producer + treasury), got \
+                     {}",
                     coinbase_tx.outputs.len()
                 )));
             }
@@ -4837,13 +4970,12 @@ impl QantoDAG {
                 o.address == expected_reward_address && o.amount == expected_validator_amount
             });
             let has_treasury_output = coinbase_tx.outputs.iter().any(|o| {
-                o.address == expected_treasury_address
-                    && o.amount == expected_treasury_share
+                o.address == expected_treasury_address && o.amount == expected_treasury_share
             });
             if !has_validator_output || !has_treasury_output {
                 return Err(QantoDAGError::InvalidBlock(format!(
-                    "Coinbase outputs incorrect (QCP-015 treasury split). Expected producer: {} ({}), \
-                     treasury: {} ({}). Outputs: {:?}",
+                    "Coinbase outputs incorrect (QCP-015 treasury split). Expected producer: {} \
+                     ({}), treasury: {} ({}). Outputs: {:?}",
                     expected_reward_address,
                     expected_validator_amount,
                     expected_treasury_address,
@@ -5054,7 +5186,8 @@ impl QantoDAG {
                     continue;
                 }
                 return Err(QantoDAGError::InvalidBlock(format!(
-                    "Transaction {} is not a Transfer type (V2 only allows Transfer, Coinbase, and Delegate above the delegation activation height)",
+                    "Transaction {} is not a Transfer type (V2 only allows Transfer, Coinbase, \
+                     and Delegate above the delegation activation height)",
                     i
                 )));
             }
@@ -5482,10 +5615,9 @@ impl QantoDAG {
             let has_validator_output = coinbase_tx.outputs.iter().any(|o| {
                 o.address == expected_reward_address && o.amount == expected_validator_amount
             });
-            let has_treasury_output = coinbase_tx
-                .outputs
-                .iter()
-                .any(|o| o.address == expected_treasury_address && o.amount == expected_treasury_share);
+            let has_treasury_output = coinbase_tx.outputs.iter().any(|o| {
+                o.address == expected_treasury_address && o.amount == expected_treasury_share
+            });
             if !has_validator_output || !has_treasury_output {
                 return Err(QantoDAGError::InvalidBlock(format!(
                     "Coinbase outputs incorrect (QCP-015 treasury split). Expected producer: {} \
@@ -6102,7 +6234,6 @@ impl QantoDAG {
         // total_claimed, which is mutated here.
         let _bridge_lock = self.consensus_lock.lock().await;
 
-
         let eth_tx_hash = tx.metadata.get("bridge_source_tx_hash").ok_or_else(|| {
             QantoDAGError::Governance("Missing source transaction hash".to_string())
         })?;
@@ -6171,8 +6302,10 @@ impl QantoDAG {
         // source height from the claim's block header context, and the
         // claim nonce. message_id is computed with the Qanto-native hash
         // (deterministic, domain-separated) — no external crypto.
-        use crate::bridge_verifier::{compute_message_id, BridgeMessage};
-        use crate::post_quantum_crypto::QantoPQSignature;
+        use crate::{
+            bridge_verifier::{compute_message_id, BridgeMessage},
+            post_quantum_crypto::QantoPQSignature,
+        };
 
         // The serialized source-chain header commits to the lock-event tree
         // root as its trailing 32 bytes (Qanto-native header format). The
@@ -6192,8 +6325,8 @@ impl QantoDAG {
             })?;
             if bytes.len() < 32 {
                 return Err(QantoDAGError::Governance(
-                    "bridge_block_header must be at least 32 bytes (header core bytes followed \
-                     by the committed lock-event tree root)"
+                    "bridge_block_header must be at least 32 bytes (header core bytes followed by \
+                     the committed lock-event tree root)"
                         .to_string(),
                 ));
             }
@@ -6272,8 +6405,8 @@ impl QantoDAG {
             lock_event.as_bytes(),
         ) {
             return Err(QantoDAGError::Governance(
-                "Bridge claim inclusion proof failed: proof does not decode, does not commit \
-                 to the claimed lock event, or does not replay to the source-chain header root"
+                "Bridge claim inclusion proof failed: proof does not decode, does not commit to \
+                 the claimed lock event, or does not replay to the source-chain header root"
                     .to_string(),
             ));
         }
@@ -6317,8 +6450,8 @@ impl QantoDAG {
                         .to_string(),
                 ));
             };
-            let verifier_id = u64::from_str_radix(id_hex.trim_start_matches("0x"), 16)
-                .map_err(|_| {
+            let verifier_id =
+                u64::from_str_radix(id_hex.trim_start_matches("0x"), 16).map_err(|_| {
                     QantoDAGError::Governance("Invalid verifier id in signature entry".to_string())
                 })?;
             let sig_bytes = hex::decode(sig_hex.trim_start_matches("0x")).map_err(|_| {
@@ -9090,10 +9223,9 @@ mod determinism_tests {
         // Leader for height H is schedule[H % N] — deterministic across calls.
         for height in [1_u64, 2, 3, 4, 5, 100, 1000, 9_835] {
             let expected = &validators[(height as usize) % validators.len()];
-            let leader = dag
-                .validator_schedule
-                .read()[(height as usize) % dag.validator_schedule.read().len()]
-                .clone();
+            let leader = dag.validator_schedule.read()
+                [(height as usize) % dag.validator_schedule.read().len()]
+            .clone();
             assert_eq!(&leader, expected, "leader for height {height}");
         }
         // Rotation covers every validator exactly once per cycle.
@@ -9160,7 +9292,7 @@ mod determinism_tests {
         // stall) — the chain cannot halt on a crashed leader.
         let schedule = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let h = 1u64; // view-0 leader = schedule[1] = "b"
-        // "a" is leader at view 2, "c" at view 1:
+                      // "a" is leader at view 2, "c" at view 1:
         assert_eq!(leader_for_height_view(&schedule, h, 1).unwrap(), "c");
         assert_eq!(leader_for_height_view(&schedule, h, 2).unwrap(), "a");
         // So if "b" is offline, "c" produces after 1 round (30s), and if
@@ -9317,7 +9449,8 @@ mod determinism_tests {
         // WEIGHT-PROPORTIONAL: a validator with 3x MIN_VALIDATOR_STAKE gets
         // 3 slots per 1 slot of a minimum-stake validator.
         let dag = QantoDAG::new_dummy_for_verification();
-        dag.validators.insert("validator-a".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("validator-a".to_string(), MIN_VALIDATOR_STAKE);
         dag.validators
             .insert("validator-b".to_string(), MIN_VALIDATOR_STAKE * 3);
         dag.rebuild_validator_schedule();
@@ -9522,7 +9655,8 @@ mod determinism_tests {
         // BOUNDED + TOTAL: a whale cannot explode the table, and every
         // validator keeps at least one slot after the proportional shrink.
         let dag = QantoDAG::new_dummy_for_verification();
-        dag.validators.insert("small".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("small".to_string(), MIN_VALIDATOR_STAKE);
         dag.validators
             .insert("whale".to_string(), MIN_VALIDATOR_STAKE * 500_000);
         dag.rebuild_validator_schedule();
@@ -9553,9 +9687,12 @@ mod determinism_tests {
         // DETERMINISTIC: the same stakes always yield the byte-identical
         // table, regardless of DashMap iteration order.
         let dag = QantoDAG::new_dummy_for_verification();
-        dag.validators.insert("v-x".to_string(), MIN_VALIDATOR_STAKE * 2);
-        dag.validators.insert("v-a".to_string(), MIN_VALIDATOR_STAKE);
-        dag.validators.insert("v-m".to_string(), MIN_VALIDATOR_STAKE * 2);
+        dag.validators
+            .insert("v-x".to_string(), MIN_VALIDATOR_STAKE * 2);
+        dag.validators
+            .insert("v-a".to_string(), MIN_VALIDATOR_STAKE);
+        dag.validators
+            .insert("v-m".to_string(), MIN_VALIDATOR_STAKE * 2);
         dag.rebuild_validator_schedule();
         let first: Vec<String> = dag.validator_schedule.read().clone();
         // Rebuild several times — insertion order into DashMap varies, the
@@ -9617,7 +9754,9 @@ mod determinism_tests {
         // The fork-height block that lets fork choice decide the race is
         // guaranteed to be inside the window; a stuck diverged node can no
         // longer re-request the same genesis-anchored tranche forever.
-        let delta = dag.state_sync_delta("not-on-this-chain", 2).expect("fallback");
+        let delta = dag
+            .state_sync_delta("not-on-this-chain", 2)
+            .expect("fallback");
         assert_eq!(
             delta.iter().map(|b| b.height).collect::<Vec<_>>(),
             vec![1, 2, 3],
@@ -9627,7 +9766,9 @@ mod determinism_tests {
         // A DIVERGENT HIGH tip: the window is bounded around the tip, not the
         // whole chain from genesis (the old fallback's fatal shape when the
         // 800-tranche cap cut off the divergent tail).
-        let delta = dag.state_sync_delta("not-on-this-chain", 2).expect("fallback");
+        let delta = dag
+            .state_sync_delta("not-on-this-chain", 2)
+            .expect("fallback");
         assert!(delta.iter().all(|b| b.height + FORK_ANCESTRY_MARGIN >= 2));
     }
 }
@@ -9653,9 +9794,7 @@ mod bridge_gate_ordering_tests {
         block.difficulty = GENESIS_DIFFICULTY as u64;
         block.transactions = vec![Transaction::new_dummy(), extra]; // placeholder, replaced by bind
         let (_pk, sk) = generate_pq_keypair(None).expect("test PQ keypair");
-        block
-            .bind_test_signer(&sk, 0)
-            .expect("bind test signer");
+        block.bind_test_signer(&sk, 0).expect("bind test signer");
         block
     }
 
@@ -9668,12 +9807,15 @@ mod bridge_gate_ordering_tests {
     /// proof that the flipped gate verifies the full cryptographic bundle.
     #[tokio::test]
     async fn e2e_bridge_claim_with_valid_proof_and_committee_sigs_mints() {
-        use crate::bridge_verifier::{
-            BridgeMessage, bridge_proof_root, build_bridge_merkle_tree, compute_message_id,
-            generate_bridge_merkle_proof, serialize_bridge_merkle_proof,
-        };
-        use crate::post_quantum_crypto::QantoPQSignature;
         use my_blockchain::qanto_hash::QantoHasher;
+
+        use crate::{
+            bridge_verifier::{
+                bridge_proof_root, build_bridge_merkle_tree, compute_message_id,
+                generate_bridge_merkle_proof, serialize_bridge_merkle_proof, BridgeMessage,
+            },
+            post_quantum_crypto::QantoPQSignature,
+        };
         let dag = QantoDAG::new_dummy_for_verification();
         *dag.total_bridge_locked.write().await = 1_000_000;
 
@@ -9841,10 +9983,9 @@ mod bridge_gate_ordering_tests {
         assert_eq!(utxo_map[&utxo_id].address, recipient);
         drop(utxo_map);
         assert_eq!(*dag.total_bridge_claimed.read().await, amount);
-        assert!(
-            dag.processed_bridge_claims
-                .contains_key(&format!("{source_chain}:{source_tx}"))
-        );
+        assert!(dag
+            .processed_bridge_claims
+            .contains_key(&format!("{source_chain}:{source_tx}")));
 
         dag.shutdown().await.ok();
     }
@@ -9873,8 +10014,8 @@ mod bridge_gate_ordering_tests {
         match err {
             QantoDAGError::InvalidBlock(msg) => assert!(
                 msg.contains("Non-transfer state transitions are disabled"),
-                "Expected the non-transfer gate error (bridge gate passes over BridgeClaim \
-                 blocks while the verifier is live), got: {msg}"
+                "Expected the non-transfer gate error (bridge gate passes over BridgeClaim blocks \
+                 while the verifier is live), got: {msg}"
             ),
             other => panic!("Expected InvalidBlock from non-transfer gate, got: {other:?}"),
         }
