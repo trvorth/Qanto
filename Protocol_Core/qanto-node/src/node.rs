@@ -1624,9 +1624,18 @@ impl Node {
                                     .max_seen_peer_tip
                                     .write()
                                     .expect("lag gate lock");
-                                if tip_height > lag.0 || lag.1.is_none() {
-                                    *lag = (tip_height.max(lag.0), Some(std::time::Instant::now()));
-                                }
+                                // The TIP VALUE is monotonic (the lag gate wants
+                                // the highest any peer has advertised); the
+                                // TIMESTAMP refreshes on EVERY request. The
+                                // old new-max-only refresh starved freshness
+                                // after restarts — peers regrow their tips
+                                // below the pre-restart max, the timestamp
+                                // went stale, and fork choice's peer-advanced
+                                // signal died while a 1-deep minority fork
+                                // kept "winning" its geometric tiebreak
+                                // (live-caught: node A parked 56 blocks
+                                // behind, refusing to adopt for 4+ minutes).
+                                *lag = (tip_height.max(lag.0), Some(std::time::Instant::now()));
                             }
                             // A peer advertised its tip. Serve the blocks above it
                             // (or the full chain when its tip is unknown / on

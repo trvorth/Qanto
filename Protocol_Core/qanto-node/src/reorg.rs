@@ -160,6 +160,21 @@ impl QantoDAG {
                 ))
             })?;
 
+        // FSCP FINALITY (QCP-022 §4.3 / QCP-019 activation checklist): a
+        // finalized block is IRREVERSIBLE — the reorg may never revert
+        // finality, by any path. Inert while FSCP is dormant (the finalized
+        // height sits at its 0 sentinel and no real block is recorded);
+        // binding from the moment the governance vote activates finality.
+        let finalized_height = self
+            .fscp_finalized_height
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if block.height <= finalized_height {
+            return Err(QantoDAGError::InvalidBlock(format!(
+                "REORG REFUSED: block {block_id} at height {} is finalized                  (finalized height {finalized_height}) — finality is irreversible",
+                block.height
+            )));
+        }
+
         // ---- WAL batch: delete the block's footprint, restore prior state ----
         let mut batch = WriteBatch::new();
         batch.delete(block_id.as_bytes().to_vec());
@@ -393,6 +408,17 @@ impl QantoDAG {
             seen.filter(|s| s.elapsed() < Duration::from_secs(90))
                 .map(|_| tip)
         };
+        // The arriving block's parent IS our tip (local_depth 0): no fork to
+        // resolve — the caller re-validates and applies it normally. (Reached
+        // only via direct invocation in tests; add_block's containment check
+        // passes this shape before fork choice ever runs.)
+        if local_depth == 0 {
+            info!(
+                "FORK_CHOICE: arriving block {} extends the local tip; nothing to undo",
+                block.id
+            );
+            return Ok(true);
+        }
         let wins = if remote_depth != local_depth {
             remote_depth > local_depth
         } else if remote_depth == 0 {
@@ -433,6 +459,27 @@ impl QantoDAG {
             warn!(
                 "FORK_CHOICE refused reorg deeper than the cap: local_depth={} > {}",
                 local_depth, MAX_REORG_DEPTH
+            );
+            return Ok(false);
+        }
+        // FSCP FINALITY: the undo range is local_chain[0..local_depth]; its
+        // lowest block is the closest to finalized territory. If ANY block in
+        // the range is at or below the finalized height the reorg would revert
+        // finality — refuse the whole reorg and park (QCP-019 checklist).
+        // Inert while FSCP is dormant (sentinel 0; genesis is never in an
+        // undo range).
+        let finalized_height = self
+            .fscp_finalized_height
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let lowest_undo_height = self
+            .blocks
+            .get(&local_chain[local_depth as usize - 1])
+            .map(|b| b.value().height)
+            .unwrap_or(0);
+        if lowest_undo_height <= finalized_height {
+            warn!(
+                "FORK_CHOICE refused reorg into finalized territory: lowest undo                  height {} <= finalized height {}",
+                lowest_undo_height, finalized_height
             );
             return Ok(false);
         }
@@ -770,5 +817,48 @@ mod reorg_e2e_tests {
             outcome.is_err() || outcome.unwrap(),
             "deep-chain fork must reach the adoption decision"
         );
+    }
+
+    /// FSCP ACTIVATION CHECKLIST: finality is irreversible — once a height is
+    /// finalized, no reorg may touch it. Inert while dormant (sentinel 0).
+    #[tokio::test]
+    async fn test_reorg_refuses_finalized_blocks() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let utxos = Arc::new(RwLock::new(HashMap::new()));
+        setup_committed_block(&dag, &utxos).await;
+
+        // Dormant FSCP (height 0): undoing block "aaa1" at height 1 is fine.
+        dag.undo_block("aaa1", &utxos).await.expect("dormant: undo ok");
+        // ...and re-apply it for the finalized cases below.
+        let mut u = utxos.write().await;
+        u.remove("g0_0");
+        u.insert("aaa1_0".to_string(), utxo("aaa1", 0, SENDER, 990));
+        drop(u);
+        dag.blocks.insert(
+            "aaa1".to_string(),
+            block("aaa1", vec!["g0".to_string()], 1, 1_000_030),
+        );
+        if let Some(mut t) = dag.tips.get_mut(&1) {
+            t.remove("g0");
+            t.insert("aaa1".to_string());
+        }
+        dag.account_state_cache.set_balance(SENDER, 990);
+
+        // FINALIZED at the undo target's height (1): undo must REFUSE.
+        dag.fscp_record_finalized("aaa1", 1).expect("record");
+        let refused = dag.undo_block("aaa1", &utxos).await;
+        assert!(refused.is_err(), "undoing a finalized block must fail");
+
+        // Fork choice must also refuse a reorg whose undo range touches the
+        // finalized height: the local tip (aaa1, height 1) is finalized.
+        *dag.max_seen_peer_tip.write().unwrap() = (4, Some(std::time::Instant::now()));
+        let arriving = block("bbb1", vec!["g0".to_string()], 1, 1_000_031);
+        let adopted = dag.try_fork_choice(&arriving, &utxos).await.expect("choice");
+        assert!(!adopted, "reorg over a finalized block must be refused");
+
+        // State intact: the finalized block is still the tip.
+        let tips = dag.tips.get(&1).unwrap();
+        assert!(tips.contains("aaa1"));
+        drop(tips);
     }
 }
