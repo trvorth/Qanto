@@ -126,6 +126,15 @@ enum Commands {
         /// Show private keys and mnemonic (WARNING: Sensitive information)
         #[arg(long)]
         keys: bool,
+        /// Also print the ML-DSA-65 validator public key and its chain-scoped
+        /// validator id (the genesis document's identity fields — used by the
+        /// multi-validator fleet bootstrap to fill additionalValidators).
+        #[arg(long)]
+        validator: bool,
+        /// Network chain id used to derive the validator id (must match the
+        /// genesis document's chainId).
+        #[arg(long, default_value = "1234")]
+        validator_chain_id: u32,
     },
     /// [import] Imports a wallet from a mnemonic or private key.
     Import {
@@ -244,7 +253,12 @@ async fn generate_wallet(output: PathBuf) -> Result<()> {
     Ok(())
 }
 
-async fn show_wallet_info(wallet_path: PathBuf, show_keys: bool) -> Result<()> {
+async fn show_wallet_info(
+    wallet_path: PathBuf,
+    show_keys: bool,
+    show_validator: bool,
+    validator_chain_id: u32,
+) -> Result<()> {
     if !wallet_path.exists() {
         return Err(anyhow::anyhow!("Wallet file not found at: {wallet_path:?}"));
     }
@@ -261,6 +275,20 @@ async fn show_wallet_info(wallet_path: PathBuf, show_keys: bool) -> Result<()> {
     println!("+----------------------------------------------------------+");
     println!("\nWallet File:     {wallet_path:?}");
     println!("Public Address:  {}", loaded_wallet.address());
+
+    if show_validator {
+        // ML-DSA-65 validator identity (genesis document fields). The
+        // derivation is CHAIN-SCOPED (validator_id_v2): the id printed here is
+        // only valid for a genesis document with this chainId.
+        let (_sk, pk) = loaded_wallet
+            .get_keypair()
+            .map_err(|e| anyhow::anyhow!("Failed to derive validator keypair: {e}"))?;
+        println!("Validator Public Key: {}", hex::encode(pk.as_bytes()));
+        let validator_id = loaded_wallet
+            .validator_id_for_chain(validator_chain_id)
+            .map_err(|e| anyhow::anyhow!("Failed to derive validator id: {e}"))?;
+        println!("Validator Id (chain {validator_chain_id}): {validator_id}");
+    }
 
     if show_keys {
         let private_key_hex = hex::encode(loaded_wallet.get_signing_key()?.to_bytes());
@@ -1448,9 +1476,14 @@ pub async fn run() -> anyhow::Result<()> {
             let wallet_path = output.unwrap_or_else(|| PathBuf::from(&config.wallet_path));
             generate_wallet(wallet_path).await
         }
-        Commands::Show { wallet, keys } => {
+        Commands::Show {
+            wallet,
+            keys,
+            validator,
+            validator_chain_id,
+        } => {
             let wallet_path = wallet.unwrap_or_else(|| PathBuf::from(&config.wallet_path));
-            show_wallet_info(wallet_path, keys).await
+            show_wallet_info(wallet_path, keys, validator, validator_chain_id).await
         }
         Commands::Import {
             mnemonic,
