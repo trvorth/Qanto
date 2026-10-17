@@ -1,7 +1,7 @@
 # QCP-016 — State Rent and Storage Bonds (Enhanced)
 
 **Date**: 2026-09-05
-**Status**: IMPLEMENTED-DORMANT (2026-10-16) — the mechanism, sweep and
+**Status**: IMPLEMENTED-DORMANT, USER-RATIFIED (2026-10-16), ACTIVATION HOLD CONFIRMED (2026-10-17 — the owner confirmed keeping the sentinel until the governance vote) — the mechanism, sweep and
 bond recording are live in the codebase behind the `RENT_ACTIVATION_HEIGHT`
 sentinel (`u64::MAX`, the FSCP pattern): zero live behavior until a
 governance vote sets a real height.
