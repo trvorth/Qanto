@@ -6,11 +6,12 @@ bond recording are live in the codebase behind the `RENT_ACTIVATION_HEIGHT`
 sentinel (`u64::MAX`, the FSCP pattern): zero live behavior until a
 governance vote sets a real height.
 
-**Governance decision record**: the four design decisions were put to the
-project owner via clarify twice (2026-10-16; the second time at the owner's
-explicit request); both rounds timed out without an answer, and the owner's
-standing instruction was to proceed on the recommendations. The implemented
-parameters ARE the recommended options and remain overridable at activation:
+**Governance decision record — RATIFIED**: the four design decisions were
+put to the project owner via clarify twice (2026-10-16; the second time at
+the owner's explicit request). The first round timed out and the
+recommendations were implemented conservatively; the re-issued round was
+ANSWERED and the owner ratified all four — matching the implemented design
+with ZERO deltas:
 (1) scope DORMANT at the sentinel; (2) address-level bond escrows
 (delegation/treasury derivation family, posted via Transfer metadata — no
 wire change); (3) WALL-CLOCK 7-day epochs via block timestamps (the draft's
