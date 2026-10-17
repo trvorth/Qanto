@@ -1,6 +1,11 @@
 # QCP-019: BFT Finality Activation
 
-**Status:** Proposed
+**Status:** Implemented-Dormant — OWNER-CONFIRMED HOLD (2026-10-17): the
+complete gadget (vote transport, two-round commit, registered-key
+verification, finalized-block undo-refusal) sleeps at the activation
+sentinel; the owner confirmed keeping it dormant pending the Phase-4
+governance vote (round-timeout tuning at production cadence is the open
+pre-activation item).
 **Created:** 2026-09-06
 **Author:** Protocol Engineering
 **Severity:** Critical (F-007)
