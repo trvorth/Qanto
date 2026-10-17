@@ -320,6 +320,25 @@ impl QantoDAG {
         block: &QantoBlock,
         utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
     ) -> Result<bool, QantoDAGError> {
+        // Direct invocations see only the arriving block (no parked context).
+        self.try_fork_choice_with_parked_depth(block, utxos_arc, 0).await
+    }
+
+    /// Fork choice with PARKED-SUBTREE AWARENESS (sibling-tiebreak blindness
+    /// cure, live-caught 2026-10-17): the one-block-at-a-time evaluation
+    /// could not discover a deeper remote branch through PARKED blocks — a
+    /// sibling that lost the id/view tiebreak kept its branch "local wins"
+    /// forever even while the network built 2+ blocks on it, whose children
+    /// sat parked and unreachable (the 2.5h mutual-refusal halt).
+    /// `extra_remote_depth` is the count of parked blocks ABOVE the arriving
+    /// block on its branch (BFS through the receiver's pending set); the
+    /// depth comparison uses it, the tiebreak indices do not.
+    pub async fn try_fork_choice_with_parked_depth(
+        &self,
+        block: &QantoBlock,
+        utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
+        extra_remote_depth: u64,
+    ) -> Result<bool, QantoDAGError> {
         // Our local tip branch FIRST, bounded by the reorg window (an
         // ancestor deeper than the cap is a refused reorg regardless).
         let current_tip = {
@@ -383,11 +402,14 @@ impl QantoDAG {
         // Depth of each branch above the common ancestor. The remote walk
         // starts at the ARRIVING BLOCK'S PARENT, so the arriving block itself
         // is one more level above whatever the walk reached.
-        let remote_depth = remote_chain
+        let remote_ancestry_depth = remote_chain
             .iter()
             .position(|id| *id == ancestor)
             .map(|p| p as u64 + 1)
             .unwrap_or(0);
+        // Parked descendants extend the arriving branch ABOVE the block
+        // itself; they apply after adoption via the normal drain.
+        let remote_depth = remote_ancestry_depth + extra_remote_depth;
         let local_depth = local_chain
             .iter()
             .position(|id| *id == ancestor)
@@ -437,11 +459,11 @@ impl QantoDAG {
             // fork-height blocks are the FIRST blocks above the ancestor on
             // each branch (index remote_depth-1 / local_depth-1).
             let local_fork = self.blocks.get(&local_chain[local_depth as usize - 1]);
-            let remote_fork_block = if remote_depth == 1 {
+            let remote_fork_block = if remote_ancestry_depth == 1 {
                 block.clone()
             } else {
                 self.blocks
-                    .get(&remote_chain[remote_depth as usize - 2])
+                    .get(&remote_chain[remote_ancestry_depth as usize - 2])
                     .map(|b| b.value().clone())
                     .ok_or_else(|| {
                         QantoDAGError::InvalidParent(
@@ -908,5 +930,45 @@ mod reorg_e2e_tests {
             outcome.is_err() || outcome.unwrap(),
             "peer-advanced must override the depth comparison"
         );
+    }
+
+    /// REGRESSION (live-caught 2026-10-17 — the 2.5h mutual-refusal halt):
+    /// a SIBLING block that loses the id/view tiebreak keeps "local wins"
+    /// forever even while the network builds deeper on ITS branch, because
+    /// the one-block-at-a-time evaluation cannot see remote depth that
+    /// exists only through PARKED blocks. The deep evaluation must adopt
+    /// when the parked subtree makes the remote branch deeper.
+    #[tokio::test]
+    async fn test_fork_choice_sees_parked_depth() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let utxos = Arc::new(RwLock::new(HashMap::new()));
+        setup_committed_block(&dag, &utxos).await;
+
+        // Sibling arriving block: same parent g0 as local aaa1, id sorts
+        // HIGH so the tiebreak alone keeps the local branch.
+        *dag.max_seen_peer_tip.write().unwrap() = (0, None);
+        let sibling = block("zzz1", vec!["g0".to_string()], 1, 1_000_031);
+
+        // Blind evaluation (no parked context): keep local.
+        let blind = dag
+            .try_fork_choice(&sibling, &utxos)
+            .await
+            .expect("blind choice");
+        assert!(!blind, "tiebreak keeps the lower-id local sibling");
+        assert!(dag.blocks.contains_key("aaa1"), "local branch intact");
+
+        // The network built 2 more blocks on the sibling's branch (parked on
+        // the receiver). With the parked depth, remote (3) beats local (1)
+        // and the choice ADOPTS — undoing aaa1 requires its record, which
+        // the fixture wrote, so the adoption completes.
+        let deep = dag
+            .try_fork_choice_with_parked_depth(&sibling, &utxos, 2)
+            .await
+            .expect("deep choice");
+        assert!(deep, "parked subtree depth must make the remote branch win");
+        assert!(!dag.blocks.contains_key("aaa1"), "minority sibling undone");
+        let tips = dag.tips.get(&1).unwrap();
+        assert!(tips.contains("g0"), "arriving branch adopted at the fork point");
+        drop(tips);
     }
 }

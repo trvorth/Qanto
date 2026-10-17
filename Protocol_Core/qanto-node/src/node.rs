@@ -275,6 +275,12 @@ type DirectApiRateLimiter =
 struct PendingP2PBlock {
     block: QantoBlock,
     waiting_on: HashSet<String>,
+    /// When the block was FIRST parked (for TTL eviction — a permanently
+    /// unappliable parked block must not hold the mine-after-sync backlog
+    /// hostage forever; live-caught 2026-10-17: a mutual sibling-tiebreak
+    /// refusal left 2 parked blocks holding the gate for 2.5h of halted
+    /// production).
+    first_parked: std::time::Instant,
 }
 
 impl Node {
@@ -1263,6 +1269,52 @@ impl Node {
                                     for b in sorted_blocks {
                                         let committed_parent =
                                             Self::last_committed_id(&b);
+                                        // SIBLING-TIEBREAK BLINDNESS CURE
+                                        // (live-caught 2026-10-17): a block
+                                        // whose parent is a DAG NON-tip may
+                                        // be a sibling that lost the id/view
+                                        // tiebreak while the network built
+                                        // deeper on ITS branch — depth only
+                                        // visible through the PARKED set.
+                                        // Give the choice that depth BEFORE
+                                        // add_block's internal (park-blind)
+                                        // evaluation refuses it.
+                                        if let Some(first_parent) = b.parents.first() {
+                                            let parent_in_dag =
+                                                dag_clone.blocks.contains_key(first_parent);
+                                            let is_tip = dag_clone
+                                                .tips
+                                                .get(&b.chain_id)
+                                                .map(|t| t.len() == 1 && t.contains(first_parent))
+                                                .unwrap_or(false);
+                                            if parent_in_dag && !is_tip {
+                                                let extra = Self::parked_descendant_depth(
+                                                    &pending_children_by_parent,
+                                                    &b.id,
+                                                );
+                                                if extra > 0 {
+                                                    match dag_clone
+                                                        .try_fork_choice_with_parked_depth(
+                                                            &b,
+                                                            &utxos_clone,
+                                                            extra,
+                                                        )
+                                                        .await
+                                                    {
+                                                        Ok(true) => info!(
+                                                            "FORK_CHOICE adopted the arriving \
+                                                             branch with {extra} parked \
+                                                             descendant(s) — remote depth \
+                                                             visible through parking"
+                                                        ),
+                                                        Ok(false) => {}
+                                                        Err(e) => warn!(
+                                                            "deep fork choice failed: {e}"
+                                                        ),
+                                                    }
+                                                }
+                                            }
+                                        }
                                         match dag_clone.add_block(b, &utxos_clone, None, None).await
                                         {
                                             Ok(true) => {
@@ -1484,6 +1536,63 @@ impl Node {
                                              (parents not yet available)",
                                             pending_p2p_blocks.len()
                                         );
+                                        // TTL EVICTION (mine-gate deadlock cure,
+                                        // live-caught 2026-10-17): parked blocks whose
+                                        // parents never arrive must not hold the
+                                        // mine-after-sync backlog hostage forever —
+                                        // 2 unappliable parked blocks halted all
+                                        // production for 2.5h. Parked state older
+                                        // than the TTL is dropped and RELEASES its
+                                        // backlog hold; the blocks remain fetchable
+                                        // via the state sync if they ever become
+                                        // applicable.
+                                        const PARKED_TTL: std::time::Duration =
+                                            std::time::Duration::from_secs(600);
+                                        let mut evicted = 0usize;
+                                        let mut evicted_ids: Vec<String> = Vec::new();
+                                        pending_p2p_blocks.retain(|id, pending| {
+                                            let keep = pending
+                                                .first_parked
+                                                .elapsed()
+                                                < PARKED_TTL;
+                                            if !keep {
+                                                evicted += 1;
+                                                evicted_ids.push(id.clone());
+                                                if let Some(backlog) =
+                                                    sync_backlog_cell.get()
+                                                {
+                                                    backlog
+                                                        .fetch_update(
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                            |n| {
+                                                                if n > 0 {
+                                                                    Some(n - 1)
+                                                                } else {
+                                                                    None
+                                                                }
+                                                            },
+                                                        )
+                                                        .ok();
+                                                }
+                                            }
+                                            keep
+                                        });
+                                        if evicted > 0 {
+                                            warn!(
+                                                "PARKED_TTL evicted {evicted} unappliable \
+                                                 parked block(s) and released their \
+                                                 mine-gate holds"
+                                            );
+                                            // Drop ONLY the evicted parents' child
+                                            // links; still-parked blocks keep theirs.
+                                            // Children of evicted blocks stay parked
+                                            // (waiting on the evicted id) and expire
+                                            // by their own TTL — a clean cascade.
+                                            for id in &evicted_ids {
+                                                pending_children_by_parent.remove(id);
+                                            }
+                                        }
                                     }
                                 }
                                 Err(e) => {
@@ -2712,6 +2821,31 @@ impl Node {
         block.parents.first().cloned().unwrap_or_else(|| block.id.clone())
     }
 
+    /// Depth of the PARKED subtree above a block id (BFS through the
+    /// pending-children index): how many parked blocks extend this block's
+    /// branch. Feeds try_fork_choice_with_parked_depth so the choice can
+    /// see remote depth that only exists through parked blocks.
+    fn parked_descendant_depth(
+        pending_children_by_parent: &HashMap<String, HashSet<String>>,
+        root: &str,
+    ) -> u64 {
+        let mut depth = 0u64;
+        let mut frontier: Vec<String> = vec![root.to_string()];
+        let mut seen: HashSet<String> = frontier.clone().into_iter().collect();
+        while let Some(parent) = frontier.pop() {
+            let Some(children) = pending_children_by_parent.get(&parent) else {
+                continue;
+            };
+            for child in children {
+                if seen.insert(child.clone()) {
+                    depth += 1;
+                    frontier.push(child.clone());
+                }
+            }
+        }
+        depth
+    }
+
     fn index_pending_p2p_block(
         pending_blocks: &mut HashMap<String, PendingP2PBlock>,
         pending_children_by_parent: &mut HashMap<String, HashSet<String>>,
@@ -2727,6 +2861,7 @@ impl Node {
             PendingP2PBlock {
                 block,
                 waiting_on: waiting_on.clone(),
+                first_parked: std::time::Instant::now(),
             },
         );
 
