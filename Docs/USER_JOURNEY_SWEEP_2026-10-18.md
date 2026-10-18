@@ -20,12 +20,14 @@ see the truncated-output lesson in `user-journey-verification`).
 | Undelegate (escrow spend-back) | ✅ VERIFIED | mined h=45,883; escrow 100,000,000 − 40,000,000 − 3,000,000(fee) = **57,000,000**; validator stake → 57,000,000 — the **weight==coins invariant holds** |
 | Negative: bad recipient address | ✅ VERIFIED | 400 "Invalid recipient address format" |
 | Negative: negative amount | ✅ VERIFIED | rejected at JSON parse (u128 range) |
-| Negative: nonexistent tx/block queries | ⚠️ POLISH | empty 200 instead of a 404/error — cosmetic, not consensus-relevant |
+| Negative: nonexistent tx/block queries | ✅ VERIFIED (after correction) | both return proper 404s — the sweep's first note claimed "empty 200" but the status codes were never checked, only piped bodies; re-verified with `-w %{http_code}`: 404/404 fail-closed |
 | Informational endpoints (info/config/genesis/validators/staking/governance/stats/airdrop/bridge/health/peers/metrics/dag/accounts/blocks/tx) | ✅ VERIFIED | all respond with live data (46k blocks, epoch 8045, live stake incl. the delegation) |
 | gRPC (SubmitTransaction via `--node-url`) | ✅ VERIFIED | exercised via `balance` (fallback) + `send` (submission) |
 | Above-floor fee tx | ✅ VERIFIED | accepted, mined, exact |
 | Hollow stubs on exercised paths | ✅ NONE FOUND | every success produced an on-chain state change |
 
-## Defects found: none on exercised paths; one polish item (404 semantics).
+## Defects found: none on exercised paths. (The sweep's single "polish item"
+was a false observation of the sweep itself — corrected above; the API was
+already correct.)
 ## Prior-session issues re-verified clean: WS snapshot+push (the 2.5h-halt fix
 and the snapshot/push fixes are live and correct on the cured binary).
