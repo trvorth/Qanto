@@ -1,6 +1,6 @@
 # QCP-022: Containment-Mode Fork-Race Remediation (Phase 1 — Prevention)
 
-Status: **Phase 1 (prevention) IMPLEMENTING** — the fork-choice/reorg design (Phase 2)
+Status: **Phase 1 (prevention) + Phase 2 (block-undo/fork choice) LIVE** (10fc76f97, 907cd0b35) — Phase-2 committed-fork cure live-proven (REORG_UNDONE/REORG_EXECUTED), property-verified (4 proptest invariants, 192 cases), stability-run-hardened (912e66f59); Phase-2 reorg design fully implemented
 is a pending user decision (clarify timed out 2026-10-14; see §5).
 
 ## 1. Background

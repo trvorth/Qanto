@@ -1,6 +1,6 @@
 # QCP-021: Delegation Activation (UTXO-Escrow)
 
-Status: **IMPLEMENTING** (user-approved design 2026-10-12: UTXO-escrow + activation height gate)
+Status: **LIVE (2026-10-12)** — user-approved design (UTXO-escrow + activation height gate 8,000); live-proven: delegate/undelegate mined at the gate, weight==coins invariant, restart-restore, escrow exact arithmetic (re-verified 2026-10-18 sweep: escrow 57,000,000 = validator stake, weight==coins)
 Scope: native on-chain delegation of stake to validators, weighting the existing
 delegation-aware leader schedule (`rebuild_validator_schedule` /
 `get_effective_stake` — live since 2026-10-09 but snapshot-populated only).
