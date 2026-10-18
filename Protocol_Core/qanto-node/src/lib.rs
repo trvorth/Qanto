@@ -29,6 +29,7 @@ pub mod node;
 pub mod omega;
 pub mod optimized_qdag;
 pub mod p2p;
+pub mod pq_agility;
 pub mod p2p_mesh;
 pub mod password_utils;
 pub mod performance_monitoring;

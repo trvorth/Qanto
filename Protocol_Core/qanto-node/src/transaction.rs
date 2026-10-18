@@ -699,6 +699,17 @@ impl Transaction {
         consensus_params: &ConsensusParametersV2,
         height: u64,
     ) -> Result<(), TransactionError> {
+        // QCP-025 CRYPTO AGILITY: the signature's suite must be ACTIVE at the
+        // height under validation (the registry is a pure function of height;
+        // ML-DSA-65 from genesis, the KAT-verified alternates sleep at their
+        // sentinels). The wrapper below still verifies with the ML-DSA-65
+        // code — wiring the alternate wrappers is the activation checklist.
+        crate::pq_agility::validate_suite_at(
+            self.signature.signer_public_key.len(),
+            height,
+        )
+        .map_err(|e| TransactionError::InvalidStructure(format!("{e}")))?;
+
         // Check if V2 is active
         let is_v2 = is_v2_active(height, consensus_params);
 
