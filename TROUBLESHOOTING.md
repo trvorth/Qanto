@@ -144,6 +144,77 @@ cargo build --release --features infinite-strata
 
 ---
 
+### Genesis Document Rejected
+
+**Symptom**: startup fails with one of:
+
+- `Genesis validation failed: protocolVersion must equal 2; legacy uncommitted genesis documents are rejected`
+- `Genesis validation failed: genesisValidator is not derived from genesisValidatorPublicKey for this chain`
+- `Genesis validation failed: allocations.accountPublicKey must be canonical lowercase hexadecimal encoding exactly 1952 bytes`
+- `Genesis validation failed: duplicate genesis allocation address`
+- `Genesis validation failed: genesis allocations must be strictly sorted by canonical address`
+- `Genesis file ... is missing required field 'genesisValidatorPublicKey'`
+- `config.genesis_manifest_hash is required; refusing an unpinned genesis manifest`
+- `genesis manifest hash mismatch: configured ..., computed ...`
+
+**Cause**: the genesis document is a pre-V2 layout (no `protocolVersion: 2` /
+`genesisValidatorPublicKey`), was hand-written or truncated, or the manifest hash
+pinned in `config.toml` does not describe it.
+
+**V2 rules** (enforced fail-closed by `absolute_genesis.rs`):
+
+- `protocolVersion` must be `2`, and `networkId` / `chainId` must match `config.toml`.
+- `genesisValidatorPublicKey` must be a 1952-byte (3904 hex character) ML-DSA-65
+  key, and `genesisValidator` must be derived from it for this chain.
+- `contractAddress` must be a non-zero 64-hex value.
+- `tokenomics` is sealed: `maxSupply` = 21000000000, `symbol` = `QNTO`,
+  `tokenDecimals` = 9, `smallestUnitsPerQanto` = 1000000000.
+- Every allocation needs an `accountPublicKey` (1952-byte) whose derived address
+  matches its `address`, plus a canonical `role`. Allocations must be
+  **strictly sorted** by address and unique, and their total must be exactly
+  the 20% prefund (`ECO_DEV_ALLOC + LIQUIDITY_ALLOC` = 4.2B QNTO) or the full
+  21B supply.
+- `config.toml` must pin `genesis_manifest_hash` to the offline tool's output:
+
+  ```bash
+  ./target/release/genesis_manifest config/genesis.json
+  # genesis_manifest_hash=<hash>
+  ```
+
+**Generate a valid local document** instead of hand-writing it:
+
+```bash
+./Scripts/run_local_testnet.sh start   # wallet -> V2 genesis -> manifest -> nodes
+```
+
+> **Known issue (2026-11-02)**: the committed `config/genesis.json` is a stale
+> sample — its ML-DSA public key is truncated (986 bytes) and two allocations
+> share one address, so a node that uses it fails validation. Treat it as a
+> template and regenerate per deployment (the `run_local_testnet.sh` flow above
+> does this), or delete it and let the first-run bootstrap write a fresh V2
+> document.
+
+---
+
+### P2P Refuses to Start: HMAC Secret Not Configured
+
+**Symptom**: the node exits with `P2P specific error: HMAC secret not
+configured: HMAC_SECRET environment variable is not set or is empty`.
+
+**Cause**: the P2P layer fails closed without a non-default shared secret (the
+built-in default is public knowledge and provides no security).
+
+**Fix**: export a random secret shared by every node in the network:
+
+```bash
+export HMAC_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+```
+
+`install.sh` and `Scripts/run_local_testnet.sh` generate and persist one
+automatically (mode `0600`).
+
+---
+
 ### Node Won't Connect to Peers
 
 **Symptom**: `No peers connected`, `Dial failed`, or zero peer count in logs.

@@ -286,51 +286,89 @@ pub async fn run() -> Result<()> {
                 node_config.genesis_validator = new_wallet.validator_id();
                 node_config.save(&config)?;
 
-                // Create/update genesis.json to match the new wallet
+                // Create/update the genesis document to match the new wallet.
+                // Honor QANTO_GENESIS_FILE (multi-node testnets pin the path)
+                // and the configured network identity: hardcoding either made
+                // the first-run bootstrap write a genesis the loader then
+                // rejected for a differently-configured node.
+                let genesis_path = std::env::var("QANTO_GENESIS_FILE")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|_| std::path::PathBuf::from("config/genesis.json"));
                 let (_sk, pk) = new_wallet.get_keypair()?;
                 let pk_hex = hex::encode(pk.as_bytes());
                 let account_address = new_wallet.address();
+                let wallet_validator = new_wallet.validator_id();
 
-                let genesis = serde_json::json!({
-                    "protocolVersion": 2u32,
-                    "networkId": "qanto-local-testnet",
-                    "chainId": 1234u32,
-                    "genesisTimestamp": 1717250400u64,
-                    "genesisValidator": new_wallet.validator_id(),
-                    "genesisValidatorPublicKey": pk_hex,
-                    "contractAddress": "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394",
-                    "tokenomics": {
-                        "symbol": "QNTO",
-                        "maxSupply": "21000000000",
-                        "tokenDecimals": 9u32,
-                        "smallestUnitsPerQanto": "1000000000",
-                        "maxSupplyBaseUnits": "21000000000000000000"
-                    },
-                    "allocations": [
-                        {
-                            "address": account_address,
-                            "accountPublicKey": pk_hex,
-                            "amountQanto": "21000000000",
-                            "amountBaseUnits": "21000000000000000000",
-                            "role": "testnet-prefund"
-                        }
-                    ]
-                });
+                // Only (re)generate when the existing document cannot be used:
+                // unparseable/invalid (e.g. the stale pre-V2 sample), or bound
+                // to a different wallet. A valid document for this wallet —
+                // including a shared multi-node genesis — is never clobbered.
+                let existing_validator = std::fs::read_to_string(&genesis_path)
+                    .ok()
+                    .and_then(|raw| {
+                        serde_json::from_str::<crate::absolute_genesis::GenesisDocument>(&raw).ok()
+                    })
+                    .and_then(|document| {
+                        crate::absolute_genesis::compute_genesis_commitments(&document)
+                            .ok()
+                            .map(|_| document.genesis_validator)
+                    });
 
-                std::fs::write(
-                    "config/genesis.json",
-                    serde_json::to_string_pretty(&genesis)?,
-                )?;
-                info!("Created config/genesis.json matching new wallet");
+                if existing_validator.as_deref() == Some(wallet_validator.as_str()) {
+                    info!(
+                        "Genesis document at {} already matches this wallet; leaving it untouched",
+                        genesis_path.display()
+                    );
+                } else {
+                    if genesis_path.exists() {
+                        info!(
+                            "Genesis document at {} is invalid or belongs to another wallet; \
+                             regenerating",
+                            genesis_path.display()
+                        );
+                    }
+                    let genesis = serde_json::json!({
+                        "protocolVersion": 2u32,
+                        "networkId": node_config.network_id.clone(),
+                        "chainId": node_config.chain_id.unwrap_or(1234),
+                        "genesisTimestamp": 1717250400u64,
+                        "genesisValidator": wallet_validator,
+                        "genesisValidatorPublicKey": pk_hex,
+                        "contractAddress": "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394",
+                        "tokenomics": {
+                            "symbol": "QNTO",
+                            "maxSupply": "21000000000",
+                            "tokenDecimals": 9u32,
+                            "smallestUnitsPerQanto": "1000000000",
+                            "maxSupplyBaseUnits": "21000000000000000000"
+                        },
+                        "allocations": [
+                            {
+                                "address": account_address,
+                                "accountPublicKey": pk_hex,
+                                "amountQanto": "21000000000",
+                                "amountBaseUnits": "21000000000000000000",
+                                "role": "testnet-prefund"
+                            }
+                        ]
+                    });
 
-                // Compute and save manifest hash
-                let (manifest_hash, _state_root) =
-                    crate::absolute_genesis::compute_genesis_commitments(
-                        &serde_json::from_value(genesis).unwrap(),
-                    )?;
-                node_config.genesis_manifest_hash = Some(manifest_hash.clone());
-                node_config.save(&config)?;
-                info!("Updated genesis_manifest_hash in config");
+                    let serialized_genesis = serde_json::to_string_pretty(&genesis)?;
+                    if let Some(parent) = genesis_path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&genesis_path, &serialized_genesis)?;
+                    info!("Created {} matching new wallet", genesis_path.display());
+
+                    // Compute and save manifest hash
+                    let document: crate::absolute_genesis::GenesisDocument =
+                        serde_json::from_str(&serialized_genesis)?;
+                    let (manifest_hash, _state_root) =
+                        crate::absolute_genesis::compute_genesis_commitments(&document)?;
+                    node_config.genesis_manifest_hash = Some(manifest_hash.clone());
+                    node_config.save(&config)?;
+                    info!("Updated genesis_manifest_hash in config");
+                }
 
                 new_wallet
             } else {

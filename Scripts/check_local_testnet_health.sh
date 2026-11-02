@@ -74,8 +74,25 @@ require_peers() {
   echo "[OK] ${node_name}: connected peers = ${peer_count}"
 }
 
-rpc_stats_before="$(fetch_json "${RPC_URL}/stats")"
-height_before="$(json_field "${rpc_stats_before}" "latest_block_height")"
+# A fresh, peer-configured network intentionally holds production until the
+# anchor self-release floor (135s) plus three consecutive empty sync rounds.
+# Poll for the first block instead of failing instantly at height 0.
+HEIGHT_BOOTSTRAP_TIMEOUT_SECS="${HEIGHT_BOOTSTRAP_TIMEOUT_SECS:-200}"
+waited=0
+while true; do
+  rpc_stats_before="$(fetch_json "${RPC_URL}/stats")"
+  height_before="$(json_field "${rpc_stats_before}" "latest_block_height")"
+  if [[ -n "${height_before}" ]] && (( height_before > 0 )); then
+    break
+  fi
+  if (( waited >= HEIGHT_BOOTSTRAP_TIMEOUT_SECS )); then
+    echo "[FAIL] rpcnode: no block produced within ${HEIGHT_BOOTSTRAP_TIMEOUT_SECS}s (height still ${height_before:-unknown})" >&2
+    exit 1
+  fi
+  sleep 5
+  waited=$((waited + 5))
+done
+echo "[OK] chain is producing: first block observed at height ${height_before} (after ${waited}s)"
 finality_ms="$(json_field "${rpc_stats_before}" "finality_ms")"
 
 require_healthy "bootnode" "${BOOTNODE_URL}"
@@ -113,17 +130,21 @@ fi
 
 echo "[OK] block height is growing: ${height_before} -> ${height_after} (delta=$((height_after - height_before)))"
 
-if [[ -z "${finality_ms}" || "${finality_ms}" == "0" ]]; then
-  echo "[FAIL] rpcnode: finality_ms is empty or zero, finality path is not confirmed" >&2
-  exit 1
-fi
-
 if [[ -z "${blocks_last_minute}" || "${blocks_last_minute}" == "0" ]]; then
   echo "[FAIL] rpcnode: blocks_last_minute indicates no active block production" >&2
   exit 1
 fi
 
-echo "[OK] finality metrics are present: finality_ms=${finality_ms}, latest_block_hash=${latest_block_hash}, avg_block_interval=${avg_block_interval}, blocks_last_minute=${blocks_last_minute}"
+if [[ -z "${finality_ms}" || "${finality_ms}" == "0" ]]; then
+  # FSCP finality (QCP-019) is dormant behind its activation sentinel, so the
+  # metric is legitimately 0 on a fresh testnet — informational, not a
+  # liveness failure.
+  echo "[WARN] finality_ms is 0: FSCP finality is dormant (QCP-019 activation sentinel)"
+else
+  echo "[OK] finality metrics are present: finality_ms=${finality_ms}"
+fi
+
+echo "[OK] block production: latest_block_hash=${latest_block_hash}, avg_block_interval=${avg_block_interval}, blocks_last_minute=${blocks_last_minute}"
 
 readiness_json="$(fetch_json "${RPC_URL}/publish-readiness")"
 is_ready="$(json_field "${readiness_json}" "is_ready")"
@@ -138,4 +159,4 @@ echo
 echo "Local testnet health summary"
 echo "  1) Peer connectivity: OK"
 echo "  2) Block growth: OK"
-echo "  3) Finality metrics: OK"
+echo "  3) Finality metrics: dormant (QCP-019 activation sentinel)"

@@ -241,6 +241,7 @@ Only the ❌ / ❓ / ⚠️ items are listed; ✅ PASS rows are not repeated.
 13. **Throughput knobs not wired** (P3.1.2/P3.1.3/P3.1.4): `tx_batch_size`/`adaptive_batch_threshold` have no runtime consumer; GPU path is force-disabled.
 14. **Latency envelopes unproven** (P3.2.1/P3.2.2/P3.2.3): block-time mean 3.3s / p95 ≈15s vs 1s ±20%, no p95 API benchmark, no mempool-propagation measurement.
 15. **No JSON structured logging** (P3.3.5): level is configurable but only text `fmt` layers are available.
+16. **Shipped default genesis sample is stale** (release hygiene; local tooling fixed 2026-11-02): `config/genesis.json`'s ML-DSA public key is truncated (986 bytes, not 1952) and two allocations share one address, so a node using that file fails validation. `Scripts/run_local_testnet.sh` now generates a valid V2 document per run, the first-run bootstrap regenerates when the document is invalid or bound to another wallet, and `TROUBLESHOOTING.md` documents the rules — but the committed sample still needs regeneration or removal per deployment.
 
 ---
 
