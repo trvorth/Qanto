@@ -69,6 +69,9 @@ use crate::{
 
 const MAX_MESSAGE_SIZE: usize = 2_000_000;
 const MIN_PEERS_FOR_MESH: usize = 1;
+/// Publicly known sentinel value used to DETECT an unconfigured secret.
+/// It is never accepted as an actual secret: `get_hmac_secret` and the
+/// startup gate both refuse it.
 const DEFAULT_HMAC_SECRET: &str = "qanto_secret_key_for_p2p";
 
 // --- Sprint 15B: Reconnect backoff constants ---
@@ -206,7 +209,7 @@ impl NetworkMessage {
     #[instrument(skip(signing_key))]
     #[allow(dead_code)]
     fn new(data: NetworkMessageData, signing_key: &QantoPQPrivateKey) -> Result<Self, P2PError> {
-        let hmac_secret = Self::get_hmac_secret();
+        let hmac_secret = Self::get_hmac_secret()?;
         let serialized_data = bincode::serialize(&data)?;
         let hmac = Self::compute_hmac(&serialized_data, &hmac_secret)?;
 
@@ -220,16 +223,21 @@ impl NetworkMessage {
         })
     }
 
-    fn get_hmac_secret() -> String {
+    /// Resolve the configured HMAC secret. Fails closed: there is NO
+    /// fallback to a built-in default (the previous behaviour silently
+    /// signed and accepted messages with a publicly known secret if the
+    /// startup gate was ever bypassed by a new call site).
+    fn get_hmac_secret() -> Result<String, P2PError> {
         dotenvy::dotenv().ok();
-        let secret = env::var("HMAC_SECRET").unwrap_or_else(|_| DEFAULT_HMAC_SECRET.to_string());
-        if secret == DEFAULT_HMAC_SECRET {
-            warn!(
-                "SECURITY: Using default HMAC secret. This is not secure for production. Please \
-                 set the HMAC_SECRET environment variable."
-            );
+        let secret = env::var("HMAC_SECRET").unwrap_or_default();
+        if secret.is_empty() || secret == DEFAULT_HMAC_SECRET {
+            return Err(P2PError::HmacSecret(
+                "HMAC_SECRET is not set (or is the publicly known default). Refusing to \
+                 compute or verify P2P message authentication with an insecure secret."
+                    .to_string(),
+            ));
         }
-        secret
+        Ok(secret)
     }
 
     /// Fail-closed check: returns an error if the HMAC secret is not explicitly
@@ -693,6 +701,9 @@ struct OutboundGossipQuota {
 }
 
 impl OutboundGossipQuota {
+    /// Test helper: six independent topic buckets sharing one uniform quota.
+    /// Production constructs per-topic quotas directly, so this is test-only.
+    #[cfg(test)]
     fn per_topic(quota: Quota) -> Self {
         // Six topics (blocks, utxo, transactions, credentials, state, votes).
         Self {
@@ -1757,7 +1768,13 @@ impl P2PServer {
         };
 
         // Verify HMAC over payload_bytes
-        let hmac_secret = NetworkMessage::get_hmac_secret();
+        let hmac_secret = match NetworkMessage::get_hmac_secret() {
+            Ok(secret) => secret,
+            Err(e) => {
+                error!("Cannot verify P2P message authentication: {}", e);
+                return GossipVerdict::Invalid;
+            }
+        };
         let expected_hmac =
             match NetworkMessage::compute_hmac(&envelope.payload_bytes, &hmac_secret) {
                 Ok(h) => h,
@@ -2387,7 +2404,7 @@ impl P2PServer {
             }
         };
 
-        let hmac_secret = NetworkMessage::get_hmac_secret();
+        let hmac_secret = NetworkMessage::get_hmac_secret()?;
         let hmac = NetworkMessage::compute_hmac(&payload_bytes, &hmac_secret)?;
         let signature = QuantumResistantSignature::sign(&self.node_qr_sk, &payload_bytes)
             .map_err(|e| P2PError::QuantumSignature(e.to_string()))?;
@@ -2746,7 +2763,8 @@ mod tests {
         // Build protobuf payload and envelope
         let ptx = convert_internal_tx_to_proto(&tx);
         let payload_bytes = ptx.encode_to_vec();
-        let hmac_secret = NetworkMessage::get_hmac_secret();
+        let hmac_secret =
+            NetworkMessage::get_hmac_secret().expect("hmac secret configured");
         let hmac =
             NetworkMessage::compute_hmac(&payload_bytes, &hmac_secret).expect("compute hmac");
         let signature =
@@ -2817,7 +2835,7 @@ mod tests {
 
         let ptx = convert_internal_tx_to_proto(&tx);
         let payload_bytes = ptx.encode_to_vec();
-        let hmac = NetworkMessage::compute_hmac(&payload_bytes, &NetworkMessage::get_hmac_secret())
+        let hmac = NetworkMessage::compute_hmac(&payload_bytes, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
             .expect("hmac");
         let signature = QuantumResistantSignature::sign(&sk, &payload_bytes).expect("sign");
         let msg = proto::P2pNetworkMessage {
@@ -2868,7 +2886,7 @@ mod tests {
         let ptx_valid = convert_internal_tx_to_proto(&tx);
         let payload_bytes_valid = ptx_valid.encode_to_vec();
         let hmac_valid =
-            NetworkMessage::compute_hmac(&payload_bytes_valid, &NetworkMessage::get_hmac_secret())
+            NetworkMessage::compute_hmac(&payload_bytes_valid, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
                 .expect("hmac");
         let signature_valid =
             QuantumResistantSignature::sign(&sk, &payload_bytes_valid).expect("sign");
@@ -2921,7 +2939,7 @@ mod tests {
         let tx = crate::transaction::Transaction::new_dummy();
         let ptx = convert_internal_tx_to_proto(&tx);
         let payload_bytes = ptx.encode_to_vec();
-        let hmac = NetworkMessage::compute_hmac(&payload_bytes, &NetworkMessage::get_hmac_secret())
+        let hmac = NetworkMessage::compute_hmac(&payload_bytes, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
             .expect("hmac");
         let signature = QuantumResistantSignature::sign(&sk, &payload_bytes).expect("sign");
         let msg = proto::P2pNetworkMessage {
@@ -2937,7 +2955,7 @@ mod tests {
 
         // Sanity-check: verify constructed message authentication before sending
         let expected_hmac =
-            NetworkMessage::compute_hmac(&msg.payload_bytes, &NetworkMessage::get_hmac_secret())
+            NetworkMessage::compute_hmac(&msg.payload_bytes, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
                 .expect("expected hmac");
         assert_eq!(msg.hmac, expected_hmac, "HMAC matches expected");
         let internal_sig = QuantumResistantSignature {

@@ -8,13 +8,36 @@ pub const HASH_V2_MAGIC: [u8; 8] = *b"QANTO-V2";
 /// Bytes before the payload in a V2 hash frame.
 pub const HASH_FRAME_HEADER_LEN: usize = 8 + 2 + 2 + 4 + 2 + 8;
 
-/// The only hash suite accepted by this version of the primitives crate.
+/// Hash suites understood by the V2 framing.
+///
+/// The suite is part of every hash frame, so a future QIP-002 hash migration
+/// can activate a new suite via `ConsensusParametersV2::pow_suite` and a
+/// GenesisManifest declaration without ambiguity about which construction
+/// produced a given digest.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u16)]
 #[allow(non_camel_case_types)] // `QH_256` mirrors the wire name `QH-256`
 pub enum HashSuiteV2 {
     /// Qanto Hash (qanhash32x), encoded as `0x0001` in the frame.
+    /// NOTE: custom Keccak-based construction; see `qanhash32x` docs for its
+    /// padding caveat and the strict-canonical-decode mitigation.
     QH_256 = 0x0001,
+    /// Standard SHA3-256 (FIPS 202), encoded as `0x0002`. Reserved for the
+    /// QIP-002 hash-migration path; NOT active until a genesis/parameter
+    /// change selects it (the live testnet continues on `QH_256`).
+    SHA3_256 = 0x0002,
+}
+
+impl HashSuiteV2 {
+    /// Resolve a numeric suite code from the wire.
+    #[must_use]
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0x0001 => Some(Self::QH_256),
+            0x0002 => Some(Self::SHA3_256),
+            _ => None,
+        }
+    }
 }
 
 /// Append-only QIP-002 domain registry.
@@ -252,7 +275,7 @@ typed_hash!(WorkHashV2);
 typed_hash!(AccountIdV2);
 typed_hash!(ValidatorIdV2);
 
-/// Build the byte-exact input to SHA3-256.
+/// Build the byte-exact input to the V2 hash frame (suite-selected; default `QH_256`).
 ///
 /// Layout: `QANTO-V2 || suite:u16 || domain:u16 || chain:u32 || schema:u16 ||
 /// payload_length:u64 || payload`. Every integer is big-endian.
@@ -275,7 +298,50 @@ pub fn encode_hash_frame_v2(
     frame
 }
 
-/// Hash a canonical payload with the byte-exact V2 SHA3-256 frame.
+/// Hash a canonical payload with the byte-exact V2 frame using an
+/// explicitly selected suite.
+///
+/// This is the agility entry point: the frame layout is identical for every
+/// suite (`QANTO-V2 || suite || domain || chain || schema || len || payload`);
+/// only the suite code and the final compression function differ, so a
+/// future migration can run both constructions side-by-side for auditing.
+#[must_use]
+pub fn hash_v2_with_suite(
+    suite: HashSuiteV2,
+    domain: DomainV2,
+    chain_id: u32,
+    schema: u16,
+    payload: &[u8],
+) -> HashV2 {
+    let mut frame = Vec::with_capacity(HASH_FRAME_HEADER_LEN.saturating_add(payload.len()));
+    frame.extend_from_slice(&HASH_V2_MAGIC);
+    frame.extend_from_slice(&(suite as u16).to_be_bytes());
+    frame.extend_from_slice(&domain.code().to_be_bytes());
+    frame.extend_from_slice(&chain_id.to_be_bytes());
+    frame.extend_from_slice(&schema.to_be_bytes());
+    frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    frame.extend_from_slice(payload);
+
+    let digest = match suite {
+        HashSuiteV2::QH_256 => {
+            let mut hasher = QantoHasher::new();
+            hasher.update(&frame);
+            hasher.finalize()
+        }
+        HashSuiteV2::SHA3_256 => {
+            use sha3::{Digest, Sha3_256};
+            let mut hasher = Sha3_256::new();
+            hasher.update(&frame);
+            let out = hasher.finalize();
+            let mut bytes = [0u8; 32];
+            bytes.copy_from_slice(&out);
+            bytes
+        }
+    };
+    HashV2(digest)
+}
+
+/// Hash a canonical payload with the default (currently `QH_256`) V2 frame.
 ///
 /// This uses incremental hashing (hasher.update) instead of allocating
 /// a full frame buffer, reducing memory pressure in hot paths.
@@ -341,4 +407,46 @@ pub fn state_root_v2(chain_id: u32, schema: u16, state_root_record: &[u8]) -> St
         schema,
         state_root_record,
     ))
+}
+
+#[cfg(test)]
+mod suite_tests {
+    use super::*;
+
+    /// FIPS 202 KAT: SHA3-256 of the empty message.
+    #[test]
+    fn sha3_256_known_answer() {
+        use sha3::{Digest, Sha3_256};
+        let mut hasher = Sha3_256::new();
+        hasher.update(b"");
+        let digest = hasher.finalize();
+        assert_eq!(
+            hex::encode(digest),
+            "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+        );
+    }
+
+    /// The default (`hash_v2`) must remain byte-identical to the explicit
+    /// QH_256 suite path — the agility refactor must not change the live
+    /// testnet's hashes.
+    #[test]
+    fn default_suite_is_qh_256_and_matches_explicit_path() {
+        let default = hash_v2(DomainV2::TxBody, 7, 1, b"payload");
+        let explicit = hash_v2_with_suite(HashSuiteV2::QH_256, DomainV2::TxBody, 7, 1, b"payload");
+        assert_eq!(default, explicit);
+
+        let sha3 = hash_v2_with_suite(HashSuiteV2::SHA3_256, DomainV2::TxBody, 7, 1, b"payload");
+        assert_ne!(
+            default, sha3,
+            "suite code must be domain-separating: QH-256 and SHA3-256 digests differ"
+        );
+    }
+
+    #[test]
+    fn suite_codes_round_trip() {
+        for suite in [HashSuiteV2::QH_256, HashSuiteV2::SHA3_256] {
+            assert_eq!(HashSuiteV2::from_code(suite as u16), Some(suite));
+        }
+        assert_eq!(HashSuiteV2::from_code(0xFFFF), None);
+    }
 }

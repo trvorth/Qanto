@@ -179,7 +179,10 @@ impl PersistenceWriter {
                                     }
                                     // If batch is getting large, write it and start a new one
                                     if ops >= 64 || batch_bytes >= 8 * 1024 * 1024 {
-                                        let _ = db_clone.write_batch(batch);
+                                        if let Err(e) = db_clone.write_batch(batch) {
+                                            error!("Persistence batch write failed during shutdown drain: {}", e);
+                                            increment_metric!(persistence_write_failures);
+                                        }
                                         batch = WriteBatch::new();
                                         batch_bytes = 0;
                                         ops = 0;
@@ -192,14 +195,19 @@ impl PersistenceWriter {
 
                         // Flush remaining batch
                         if ops > 0 {
-                            let _ = db_clone.write_batch(batch);
+                            if let Err(e) = db_clone.write_batch(batch) {
+                                error!("Persistence final batch write failed during shutdown: {}", e);
+                                increment_metric!(persistence_write_failures);
+                            }
                         }
                         // Best-effort flush and sync to ensure durability
                         if let Err(e) = db_clone.flush() {
-                            warn!("Persistence flush on shutdown failed: {}", e);
+                            error!("Persistence flush on shutdown failed: {}", e);
+                            increment_metric!(persistence_write_failures);
                         }
                         if let Err(e) = db_clone.sync() {
-                            warn!("Persistence fsync on shutdown failed: {}", e);
+                            error!("Persistence fsync on shutdown failed: {}", e);
+                            increment_metric!(persistence_write_failures);
                         }
 
                         // Acknowledge shutdown
@@ -213,6 +221,7 @@ impl PersistenceWriter {
                         PersistenceJob::Put(key, value) if value.len() >= LARGE_VALUE_THRESHOLD => {
                             if let Err(e) = db_clone.put(key.clone(), value.clone()) {
                                 error!("Persistence write failed: {}", e);
+                                increment_metric!(persistence_write_failures);
                             } else {
                                 debug!("Persistence write succeeded (single large value)");
                             }
@@ -258,9 +267,18 @@ impl PersistenceWriter {
                                 // If this job is a shutdown, acknowledge and exit immediately
                                 if let PersistenceJob::Shutdown(ack_tx) = job {
                                     if ops > 0 {
-                                        let _ = db_clone.write_batch(batch);
-                                        let _ = db_clone.flush();
-                                        let _ = db_clone.sync();
+                                        if let Err(e) = db_clone.write_batch(batch) {
+                                            error!("Persistence batch write failed during shutdown: {}", e);
+                                            increment_metric!(persistence_write_failures);
+                                        }
+                                        if let Err(e) = db_clone.flush() {
+                                            error!("Persistence flush failed during shutdown: {}", e);
+                                            increment_metric!(persistence_write_failures);
+                                        }
+                                        if let Err(e) = db_clone.sync() {
+                                            error!("Persistence fsync failed during shutdown: {}", e);
+                                            increment_metric!(persistence_write_failures);
+                                        }
                                     }
                                     let _ = ack_tx.send(());
                                     info!(
@@ -321,6 +339,7 @@ impl PersistenceWriter {
                             PersistenceJob::Put(key, value) => {
                                 if let Err(e) = db_clone.put(key.clone(), value.clone()) {
                                     error!("Persistence write failed: {}", e);
+                                    increment_metric!(persistence_write_failures);
                                 } else {
                                     debug!("Persistence write succeeded (single)");
                                 }
@@ -328,6 +347,7 @@ impl PersistenceWriter {
                             PersistenceJob::Delete(key) => {
                                 if let Err(e) = db_clone.delete(&key) {
                                     error!("Persistence delete failed: {}", e);
+                                    increment_metric!(persistence_write_failures);
                                 } else {
                                     debug!("Persistence delete succeeded (single)");
                                 }
@@ -349,7 +369,10 @@ impl PersistenceWriter {
                                 "Persistence batch write succeeded: {} ops, ~{} bytes",
                                 ops_count, batch_bytes
                             ),
-                            Err(e) => error!("Persistence batch write failed: {}", e),
+                            Err(e) => {
+                                error!("Persistence batch write failed: {}", e);
+                                increment_metric!(persistence_write_failures);
+                            },
                         }
                         increment_metric!(persistence_batches);
                         set_metric!(persistence_last_batch_ops, ops_count as u64);
@@ -362,6 +385,7 @@ impl PersistenceWriter {
                             PersistenceJob::Put(key, value) => {
                                 if let Err(e) = db_clone.put(key.clone(), value.clone()) {
                                     error!("Persistence overflow write failed: {}", e);
+                                    increment_metric!(persistence_write_failures);
                                 } else {
                                     debug!("Persistence overflow write succeeded");
                                 }
@@ -369,6 +393,7 @@ impl PersistenceWriter {
                             PersistenceJob::Delete(key) => {
                                 if let Err(e) = db_clone.delete(&key) {
                                     error!("Persistence overflow delete failed: {}", e);
+                                    increment_metric!(persistence_write_failures);
                                 } else {
                                     debug!("Persistence overflow delete succeeded");
                                 }

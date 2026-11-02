@@ -21,4 +21,3 @@ updates:
     directory: "/" # Root directory for Dockerfile if present
     schedule:
       interval: "weekly"
-```

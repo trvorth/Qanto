@@ -11,6 +11,11 @@ repository = "https://github.com/trvorth/qanto"
 my-blockchain = { version = "0.1.0", path = "../myblockchain" }
 hex = "0.4.3"
 subtle = "2.6.1"
+# FIPS 202 SHA3-256 for the QIP-002 hash-agility migration path.
+sha3 = "0.10.8"
+# Pure-Rust FIPS 204 ML-DSA-65 for real signature verification in the V2
+# envelope path (pinned to the exact version used by qanto-core).
+dilithium = { package = "dilithium-rs", version = "=0.2.0" }
 
 [dev-dependencies]
 serde_json = "1.0"

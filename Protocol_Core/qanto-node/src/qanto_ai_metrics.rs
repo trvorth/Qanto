@@ -194,7 +194,7 @@ impl QantoAIMetrics {
         // Apply decay based on time since last training
         let current_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
 
         let time_decay = if let Some(last_inference) = self.last_inference_time {
@@ -353,7 +353,7 @@ impl QantoAIMetrics {
         self.last_inference_time = Some(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
         );
     }
@@ -598,7 +598,7 @@ impl QantoAIMetrics {
 
         let current_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
 
         let latest_timestamp = data
@@ -721,7 +721,7 @@ impl QantoAIMetrics {
         let data_point = NetworkDataPoint {
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
             transaction_volume,
             network_congestion,

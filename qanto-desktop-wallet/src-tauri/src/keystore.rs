@@ -45,6 +45,17 @@ struct KeystoreFile {
     kdf: KdfParams,
     aead: AeadParams,
     ciphertext_b64: String,
+    /// Optional convenience credential: the same wallet payload encrypted
+    /// under a 6-digit PIN. The password wrap above remains authoritative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<PinWrap>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PinWrap {
+    kdf: KdfParams,
+    aead: AeadParams,
+    ciphertext_b64: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -194,6 +205,27 @@ fn validate_password_strength(password: &str) -> Result<(), String> {
 
 fn argon2_params() -> Result<Params, String> {
     Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| format!("argon2 params invalid: {e}"))
+}
+
+/// A 6-digit PIN has far less entropy than a password, so its wrap uses a
+/// deliberately higher Argon2id cost. Parameters are stored with the wrap and
+/// re-used at unlock time.
+fn argon2_pin_params() -> Result<Params, String> {
+    Params::new(128 * 1024, 6, 1, Some(32)).map_err(|e| format!("argon2 pin params invalid: {e}"))
+}
+
+fn derive_key_with_params(password: &str, salt: &[u8], kdf: &KdfParams) -> Result<[u8; 32], String> {
+    if kdf.key_len != 32 {
+        return Err("unsupported KDF key length".to_string());
+    }
+    let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(32))
+        .map_err(|e| format!("argon2 params invalid: {e}"))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon2
+        .hash_password_into(password.as_bytes(), salt, &mut out)
+        .map_err(|e| format!("argon2 derivation failed: {e}"))?;
+    Ok(out)
 }
 
 fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
@@ -531,6 +563,7 @@ async fn load_validated_wallet_payload<R: tauri::Runtime>(
                 nonce_b64: encode_b64(&nonce),
             },
             ciphertext_b64: encode_b64(&ciphertext),
+            pin: None,
         };
         write_keystore(app, &migrated_file).await?;
     }
@@ -554,6 +587,157 @@ pub async fn has_wallet_impl<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Re
     }
 }
 
+/// Full onboarding/session status for the UI gate. Unlike `has_wallet`
+/// (which errors on a corrupt file and leaves the caller guessing), this
+/// never lies: a corrupt/unreadable keystore reports
+/// `exists: true, corrupt: true` plus the path, so the onboarding flow can
+/// tell the user exactly what it found instead of offering a "Create
+/// Wallet" button that then fails.
+#[derive(Debug, Clone, Serialize)]
+pub struct WalletStatus {
+    pub exists: bool,
+    pub corrupt: bool,
+    pub keystore_path: String,
+    pub unlocked: bool,
+    pub has_pin: bool,
+    pub address: Option<String>,
+    pub validator_id: Option<String>,
+    pub network_chain_id: Option<u32>,
+    pub unlocked_secs_remaining: Option<u64>,
+    pub lockout_secs_remaining: Option<u64>,
+    pub failed_unlocks: u32,
+}
+
+pub async fn wallet_status_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &WalletSessionState,
+) -> Result<WalletStatus, String> {
+    let path = keystore_path(app)?;
+    let path_str = path.display().to_string();
+    let (exists, corrupt, has_pin) = match tokio::fs::read(&path).await {
+        Ok(bytes) => match serde_json::from_slice::<KeystoreFile>(&bytes) {
+            Ok(parsed) if is_supported_keystore_version(parsed.version) => {
+                (true, false, parsed.pin.is_some())
+            }
+            // Unsupported version is "corrupt" from onboarding's point of
+            // view: neither create (refused, file exists) nor unlock
+            // (refused, version) can proceed without external action.
+            Ok(_) => (true, true, false),
+            Err(_) => (true, true, false),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, false, false),
+        Err(e) => return Err(format!("keystore access error: {e}")),
+    };
+
+    let now = Instant::now();
+    let mut inner = state.inner.lock().await;
+    // Lazy expiry — same semantics as `get_key_material`.
+    if let Some(until) = inner.unlocked_until {
+        if now >= until {
+            inner.unlocked = None;
+            inner.unlocked_until = None;
+        }
+    }
+    let unlocked_secs_remaining = inner
+        .unlocked_until
+        .map(|until| until.saturating_duration_since(now).as_secs());
+    let lockout_secs_remaining = inner
+        .unlock_lockout_until
+        .filter(|until| *until > now)
+        .map(|until| until.saturating_duration_since(now).as_secs());
+
+    let (address, validator_id, network_chain_id) = match inner.unlocked.as_ref() {
+        Some(unlocked) => (
+            Some(unlocked.address.clone()),
+            Some(unlocked.validator_id.clone()),
+            Some(unlocked.network_chain_id),
+        ),
+        None => (None, None, None),
+    };
+
+    Ok(WalletStatus {
+        exists,
+        corrupt,
+        keystore_path: path_str,
+        unlocked: inner.unlocked.is_some(),
+        has_pin,
+        address,
+        validator_id,
+        network_chain_id,
+        unlocked_secs_remaining,
+        lockout_secs_remaining,
+        failed_unlocks: inner.failed_unlocks,
+    })
+}
+
+/// Explicit user lock: drops the in-memory key material immediately.
+/// The failed-unlock counter is intentionally NOT reset (lockout discipline
+/// is independent of an explicit lock).
+pub async fn lock_wallet_impl(state: &WalletSessionState) {
+    let mut inner = state.inner.lock().await;
+    inner.unlocked = None;
+    inner.unlocked_until = None;
+}
+
+/// Remove the wallet (and its local preferences) from this device.
+///
+/// Unlike restore, this is deliberately destructive: the recovery phrase is
+/// the only way back. The current password is re-verified against the
+/// keystore, and the caller must type `RESET`, so a stray click cannot wipe a
+/// live wallet. The session is locked before the file disappears.
+pub async fn factory_reset_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &WalletSessionState,
+    password: &str,
+    confirmation: &str,
+) -> Result<(), String> {
+    if confirmation.trim() != "RESET" {
+        return Err("type RESET to confirm the factory reset".to_string());
+    }
+    load_validated_wallet_payload(app, password).await?;
+    let path = keystore_path(app)?;
+    tokio::fs::remove_file(&path)
+        .await
+        .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        let settings = dir.join("settings.json");
+        if tokio::fs::try_exists(&settings).await.unwrap_or(false) {
+            let _ = tokio::fs::remove_file(&settings).await;
+        }
+    }
+    lock_wallet_impl(state).await;
+    Ok(())
+}
+
+/// Corrupt-keystore escape hatch: renames the unreadable file aside
+/// (`keystore.json.corrupt-<unix>` — evidence preserved, not destroyed) so
+/// onboarding can proceed. Refuses to touch a healthy keystore.
+pub async fn purge_corrupt_keystore_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<String, String> {
+    let path = keystore_path(app)?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("keystore access error: {e}"))?;
+    let healthy = serde_json::from_slice::<KeystoreFile>(&bytes)
+        .map(|parsed| is_supported_keystore_version(parsed.version))
+        .unwrap_or(false);
+    if healthy {
+        return Err("keystore is healthy — refusing to purge".to_string());
+    }
+    let backup = path.with_extension(format!(
+        "json.corrupt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    ));
+    tokio::fs::rename(&path, &backup)
+        .await
+        .map_err(|e| format!("failed to move corrupt keystore aside: {e}"))?;
+    Ok(backup.display().to_string())
+}
+
 pub async fn create_wallet_impl<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     password: &str,
@@ -565,8 +749,22 @@ pub async fn create_wallet_impl<R: tauri::Runtime>(
 
     let mnemonic = generate_mnemonic()?;
     let payload = build_wallet_payload(mnemonic)?;
+    save_wallet_payload(app, &payload, password, None).await?;
+    Ok(payload.address.clone())
+}
+
+/// Encrypt `payload` under `password` with a fresh salt/nonce and persist it.
+/// Shared by create, restore-from-phrase and change-password so all three
+/// paths produce byte-compatible keystores. `pin` carries an existing
+/// quick-unlock wrap through a password change; create/restore pass `None`.
+async fn save_wallet_payload<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    payload: &WalletSecretPayload,
+    password: &str,
+    pin: Option<PinWrap>,
+) -> Result<(), String> {
     let payload_json = Zeroizing::new(
-        serde_json::to_vec(&payload).map_err(|e| format!("wallet payload serialize error: {e}"))?,
+        serde_json::to_vec(payload).map_err(|e| format!("wallet payload serialize error: {e}"))?,
     );
 
     let mut salt = [0u8; 16];
@@ -595,10 +793,245 @@ pub async fn create_wallet_impl<R: tauri::Runtime>(
         kdf,
         aead,
         ciphertext_b64: encode_b64(&ciphertext),
+        pin,
     };
 
-    write_keystore(app, &file).await?;
+    write_keystore(app, &file).await
+}
+
+/// Restore a wallet from a BIP-39 recovery phrase. `overwrite` must be set
+/// when a keystore already exists (forgotten-password recovery): the new
+/// keystore replaces the old one atomically. The recovery phrase is the only
+/// way back, so callers must confirm with the user first.
+pub async fn restore_wallet_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    mnemonic: &str,
+    password: &str,
+    overwrite: bool,
+) -> Result<String, String> {
+    validate_password_strength(password)?;
+    if has_wallet_impl(app).await? && !overwrite {
+        return Err(
+            "a wallet already exists; confirm that the recovery phrase replaces it".to_string(),
+        );
+    }
+    let payload = build_wallet_payload(mnemonic.to_string())?;
+    if overwrite {
+        // Never destroy the previous keystore outright: keep a timestamped
+        // copy next to it so a mistyped phrase cannot strand the old wallet.
+        let path = keystore_path(app)?;
+        if path.is_file() {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let backup = path.with_file_name(format!("keystore.json.pre-restore-{stamp}"));
+            std::fs::copy(&path, &backup)
+                .map_err(|e| format!("cannot back up the existing keystore: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    save_wallet_payload(app, &payload, password, None).await?;
     Ok(payload.address.clone())
+}
+
+/// Re-encrypt the existing keystore under a new password. The old password
+/// must decrypt the current file; the key material is unchanged.
+pub async fn change_password_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    current_password: &str,
+    new_password: &str,
+) -> Result<(), String> {
+    validate_password_strength(new_password)?;
+    if current_password == new_password {
+        return Err("new password must differ from the current password".to_string());
+    }
+    let validated = load_validated_wallet_payload(app, current_password).await?;
+    let existing_pin = match read_keystore(app).await {
+        Ok(file) => file.pin,
+        Err(_) => None,
+    };
+    save_wallet_payload(app, &validated.payload, new_password, existing_pin).await
+}
+
+fn validate_pin(pin: &str) -> Result<(), String> {
+    if pin.len() != 6 || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("PIN must be exactly 6 digits".to_string());
+    }
+    let digits = pin.as_bytes();
+    if digits.iter().all(|digit| *digit == digits[0]) {
+        return Err("PIN is too easy to guess — avoid repeated digits".to_string());
+    }
+    let ascending = digits.windows(2).all(|pair| pair[1] == pair[0] + 1);
+    let descending = digits.windows(2).all(|pair| pair[0] == pair[1] + 1);
+    if ascending || descending {
+        return Err("PIN is too easy to guess — avoid sequences".to_string());
+    }
+    Ok(())
+}
+
+/// Activate an unlocked session, reset the failed-attempt counter and schedule
+/// the automatic expiry. Shared by password and PIN unlock paths.
+async fn activate_unlocked_session(
+    state: &WalletSessionState,
+    unlocked: UnlockedWallet,
+) -> String {
+    let address = unlocked.address.clone();
+    let mut inner = state.inner.lock().await;
+    inner.unlocked = Some(unlocked);
+    inner.unlocked_until = Some(Instant::now() + WALLET_LOCK_TTL);
+    inner.failed_unlocks = 0;
+    inner.unlock_lockout_until = None;
+
+    let state_clone = state.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(WALLET_LOCK_TTL).await;
+        let now = Instant::now();
+        let mut inner = state_clone.inner.lock().await;
+        if let Some(until) = inner.unlocked_until {
+            if now >= until {
+                inner.unlocked = None;
+                inner.unlocked_until = None;
+            }
+        }
+    });
+
+    address
+}
+
+pub async fn pin_status_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<bool, String> {
+    match read_keystore(app).await {
+        Ok(file) => Ok(file.pin.is_some()),
+        Err(message) if message.contains("No such file") || message.contains("not found") => {
+            Ok(false)
+        }
+        Err(message) => Err(message),
+    }
+}
+
+/// Store a 6-digit quick-unlock PIN. The current password must decrypt the
+/// keystore first; the PIN gets its own salt and never replaces the password
+/// wrap. Failed PIN attempts share the same lockout as password attempts.
+pub async fn set_pin_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    current_password: &str,
+    pin: &str,
+) -> Result<(), String> {
+    validate_pin(pin)?;
+    let validated = load_validated_wallet_payload(app, current_password).await?;
+    let payload_json = Zeroizing::new(
+        serde_json::to_vec(&validated.payload)
+            .map_err(|e| format!("wallet payload serialize error: {e}"))?,
+    );
+
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let salt_vec = salt.to_vec();
+    let params = argon2_pin_params()?;
+    let pin_kdf = KdfParams {
+        algorithm: "argon2id".to_string(),
+        salt_b64: encode_b64(&salt_vec),
+        m_cost_kib: params.m_cost(),
+        t_cost: params.t_cost(),
+        p_cost: params.p_cost(),
+        key_len: 32,
+    };
+    let key = Zeroizing::new(derive_key_with_params(pin, &salt_vec, &pin_kdf)?);
+    let (ciphertext, nonce) = aead_encrypt(&key, &payload_json)?;
+
+    let wrap = PinWrap {
+        kdf: pin_kdf,
+        aead: AeadParams {
+            algorithm: "aes-256-gcm".to_string(),
+            nonce_b64: encode_b64(&nonce),
+        },
+        ciphertext_b64: encode_b64(&ciphertext),
+    };
+
+    let mut file = read_keystore(app).await?;
+    file.pin = Some(wrap);
+    write_keystore(app, &file).await
+}
+
+pub async fn disable_pin_impl<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    current_password: &str,
+) -> Result<(), String> {
+    let _ = load_validated_wallet_payload(app, current_password).await?;
+    let mut file = read_keystore(app).await?;
+    file.pin = None;
+    write_keystore(app, &file).await
+}
+
+pub async fn unlock_wallet_with_pin_impl(
+    app: &tauri::AppHandle<impl tauri::Runtime>,
+    state: &WalletSessionState,
+    pin: &str,
+) -> Result<String, String> {
+    let now = Instant::now();
+    {
+        let inner = state.inner.lock().await;
+        if let Some(until) = inner.unlock_lockout_until {
+            if now < until {
+                return Err(
+                    "wallet unlock is temporarily locked due to failed attempts".to_string()
+                );
+            }
+        }
+    }
+
+    let file = read_keystore(app).await?;
+    let wrap = file
+        .pin
+        .as_ref()
+        .ok_or_else(|| "no quick-unlock PIN is configured for this wallet".to_string())?;
+    if wrap.kdf.algorithm != "argon2id" || wrap.aead.algorithm != "aes-256-gcm" {
+        return Err("unsupported PIN cryptography".to_string());
+    }
+    let salt = decode_b64(&wrap.kdf.salt_b64)?;
+    let nonce_bytes = decode_b64(&wrap.aead.nonce_b64)?;
+    if nonce_bytes.len() != 12 {
+        return Err("invalid PIN nonce".to_string());
+    }
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&nonce_bytes);
+
+    let ciphertext = decode_b64(&wrap.ciphertext_b64)?;
+    let key = Zeroizing::new(derive_key_with_params(pin, &salt, &wrap.kdf)?);
+    let plaintext = Zeroizing::new(
+        aead_decrypt(&key, &nonce, &ciphertext)
+            .map_err(|_| "invalid PIN or corrupted keystore".to_string())?,
+    );
+    let payload: WalletSecretPayload = serde_json::from_slice(&plaintext)
+        .map_err(|_| "invalid PIN or corrupted keystore".to_string())?;
+    let validated = validate_wallet_payload(payload, file.version)?;
+    let payload = &validated.payload;
+    let validator_id = payload
+        .validator_id
+        .clone()
+        .ok_or_else(|| "wallet validator identity is missing".to_string())?;
+
+    let unlocked = UnlockedWallet {
+        address: payload.address.clone(),
+        validator_id,
+        identity_version: payload
+            .identity_version
+            .ok_or_else(|| "wallet identity version is missing".to_string())?,
+        network_chain_id: payload
+            .network_chain_id
+            .ok_or_else(|| "wallet network chain ID is missing".to_string())?,
+        dilithium3_public_key: validated.dilithium3_public_key,
+        dilithium3_secret_key: validated.dilithium3_secret_key,
+        mnemonic: payload.mnemonic.clone(),
+    };
+
+    Ok(activate_unlocked_session(state, unlocked).await)
 }
 
 pub async fn unlock_wallet_impl(
@@ -641,32 +1074,7 @@ pub async fn unlock_wallet_impl(
         mnemonic: payload.mnemonic.clone(),
     };
 
-    let mut inner = state.inner.lock().await;
-    inner.unlocked = Some(unlocked);
-    inner.unlocked_until = Some(Instant::now() + WALLET_LOCK_TTL);
-    inner.failed_unlocks = 0;
-    inner.unlock_lockout_until = None;
-
-    let addr = inner
-        .unlocked
-        .as_ref()
-        .map(|u| u.address.clone())
-        .unwrap_or_default();
-
-    let state_clone = state.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(WALLET_LOCK_TTL).await;
-        let now = Instant::now();
-        let mut inner = state_clone.inner.lock().await;
-        if let Some(until) = inner.unlocked_until {
-            if now >= until {
-                inner.unlocked = None;
-                inner.unlocked_until = None;
-            }
-        }
-    });
-
-    Ok(addr)
+    Ok(activate_unlocked_session(state, unlocked).await)
 }
 
 pub async fn export_mnemonic_impl<R: tauri::Runtime>(
@@ -703,6 +1111,51 @@ pub async fn get_key_material(state: &WalletSessionState) -> Option<UnlockedKeyM
         dilithium3_public_key: u.dilithium3_public_key.clone(),
         dilithium3_secret_key: u.dilithium3_secret_key.clone(),
     })
+}
+
+/// E2E / design boot hook: with `QANTO_E2E_PASSWORD` set the app starts
+/// unlocked; with `QANTO_E2E_AUTOCREATE=1` a throwaway wallet is created first
+/// (address logged, testnet airdrop claimed). Intended for automated UI tests
+/// and design runs against a temporary `QANTO_APP_DATA_DIR` — completely inert
+/// unless those env vars are deliberately set.
+pub fn e2e_boot_hook<R: tauri::Runtime + 'static>(app: &tauri::AppHandle<R>) {
+    let Ok(password) = std::env::var("QANTO_E2E_PASSWORD") else {
+        return;
+    };
+    if password.trim().is_empty() {
+        return;
+    }
+    let autocreate = std::env::var("QANTO_E2E_AUTOCREATE").ok().as_deref() == Some("1");
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<WalletSessionState>();
+        let path = match keystore_path(&handle) {
+            Ok(path) => path,
+            Err(err) => {
+                eprintln!("[e2e] keystore path error: {err}");
+                return;
+            }
+        };
+        if !path.exists() && autocreate {
+            match create_wallet_impl(&handle, &password).await {
+                Ok(address) => {
+                    println!("[e2e] created wallet {address}");
+                    match crate::tx::claim_airdrop_impl(address).await {
+                        Ok(resp) => println!("[e2e] airdrop: {} {:?}", resp.status, resp.tx_hash),
+                        Err(err) => eprintln!("[e2e] airdrop failed: {err}"),
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[e2e] autocreate failed: {err}");
+                    return;
+                }
+            }
+        }
+        match unlock_wallet_impl(&handle, &state, &password).await {
+            Ok(address) => println!("[e2e] unlocked {address}"),
+            Err(err) => eprintln!("[e2e] unlock failed: {err}"),
+        }
+    });
 }
 
 #[cfg(test)]
@@ -908,6 +1361,7 @@ mod tests {
                 nonce_b64: legacy_nonce_b64.clone(),
             },
             ciphertext_b64: encode_b64(&legacy_ciphertext),
+            pin: None,
         };
         write_keystore(app_handle, &legacy_file)
             .await
@@ -951,6 +1405,7 @@ mod tests {
                 nonce_b64: encode_b64(&tampered_nonce),
             },
             ciphertext_b64: encode_b64(&tampered_ciphertext),
+            pin: None,
         };
         write_keystore(app_handle, &tampered_file)
             .await
@@ -1041,5 +1496,158 @@ mod tests {
 
         dilithium3::verify_detached_signature(&signature, message, &public_key)
             .expect("standard dilithium3 verification");
+    }
+
+    /// The onboarding gate depends on `wallet_status` telling the truth for
+    /// every keystore condition: absent, corrupt, healthy-locked,
+    /// healthy-unlocked, and explicitly locked. `has_wallet` (the old
+    /// surface) errored on corrupt files, which the UI misread as "no
+    /// wallet" — then "Create Wallet" failed. This test pins the honest
+    /// behavior end to end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wallet_status_reports_missing_corrupt_locked_and_unlocked() {
+        let _env_lock = APP_DATA_ENV_LOCK.lock().await;
+        let _data_dir = use_isolated_app_data_dir();
+        let app = mock_app();
+        let app_handle = app.handle();
+        let session = WalletSessionState::default();
+
+        // 1. No keystore at all.
+        let missing = wallet_status_impl(app_handle, &session)
+            .await
+            .expect("status without keystore");
+        assert!(!missing.exists);
+        assert!(!missing.corrupt);
+        assert!(!missing.unlocked);
+        assert!(missing.address.is_none());
+
+        // 2. Corrupt keystore: exists + corrupt, never a false "healthy" or
+        //    a hard error.
+        let path = keystore_path(app_handle).expect("keystore path");
+        tokio::fs::create_dir_all(path.parent().expect("keystore parent"))
+            .await
+            .expect("create data dir");
+        tokio::fs::write(&path, b"{ this is not a keystore }")
+            .await
+            .expect("write corrupt fixture");
+        let corrupt = wallet_status_impl(app_handle, &session)
+            .await
+            .expect("status with corrupt keystore");
+        assert!(corrupt.exists);
+        assert!(corrupt.corrupt);
+        assert!(!corrupt.unlocked);
+
+        // 2a. Corrupt file is purged by RENAMING (evidence preserved).
+        let purge_corrupt = purge_corrupt_keystore_impl(app_handle)
+            .await
+            .expect("corrupt file must be purgeable");
+        assert!(
+            std::path::Path::new(&purge_corrupt).exists(),
+            "purge must leave a backup file behind: {purge_corrupt}"
+        );
+
+        let after_purge = wallet_status_impl(app_handle, &session)
+            .await
+            .expect("status after purge");
+        assert!(!after_purge.exists, "purge must clear the corrupt keystore");
+
+        // 3. Create → healthy but locked (session empty).
+        let address = create_wallet_impl(app_handle, TEST_PASSWORD)
+            .await
+            .expect("create wallet");
+        let healthy_locked = wallet_status_impl(app_handle, &session)
+            .await
+            .expect("status healthy locked");
+        assert!(healthy_locked.exists);
+        assert!(!healthy_locked.corrupt);
+        assert!(!healthy_locked.unlocked);
+        assert!(healthy_locked.address.is_none());
+        assert!(healthy_locked.unlocked_secs_remaining.is_none());
+
+        // 3a. Purge refuses to touch the healthy keystore.
+        let purge_healthy = purge_corrupt_keystore_impl(app_handle).await;
+        assert!(purge_healthy.is_err(), "healthy keystore must be protected");
+
+        // 4. Unlock → status exposes address + TTL countdown.
+        let unlocked_address = unlock_wallet_impl(app_handle, &session, TEST_PASSWORD)
+            .await
+            .expect("unlock wallet");
+        assert_eq!(unlocked_address, address);
+        let unlocked = wallet_status_impl(app_handle, &session)
+            .await
+            .expect("status unlocked");
+        assert!(unlocked.unlocked);
+        assert_eq!(unlocked.address.as_deref(), Some(address.as_str()));
+        assert_eq!(unlocked.network_chain_id, Some(WALLET_NETWORK_CHAIN_ID));
+        let ttl = unlocked
+            .unlocked_secs_remaining
+            .expect("TTL must be exposed while unlocked");
+        assert!(ttl > 14 * 60, "TTL should be near the 15-minute window");
+
+        // 5. Explicit lock → locked again, failed-unlock counter untouched.
+        lock_wallet_impl(&session).await;
+        let relocked = wallet_status_impl(app_handle, &session)
+            .await
+            .expect("status after lock");
+        assert!(!relocked.unlocked);
+        assert!(relocked.address.is_none());
+        assert_eq!(relocked.failed_unlocks, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pin_unlock_survives_password_change_and_removal_is_verified() {
+        let _env_lock = APP_DATA_ENV_LOCK.lock().await;
+        let _data_dir = use_isolated_app_data_dir();
+        let app = mock_app();
+        let app_handle = app.handle();
+        let session = WalletSessionState::default();
+
+        let address = create_wallet_impl(app_handle, TEST_PASSWORD)
+            .await
+            .expect("create wallet");
+        assert!(!pin_status_impl(app_handle).await.expect("pin status"));
+
+        set_pin_impl(app_handle, TEST_PASSWORD, "111111")
+            .await
+            .expect_err("trivial PINs are refused");
+        set_pin_impl(app_handle, TEST_PASSWORD, "482913")
+            .await
+            .expect("set pin");
+        assert!(pin_status_impl(app_handle).await.expect("pin status"));
+        assert!(
+            wallet_status_impl(app_handle, &session)
+                .await
+                .expect("status")
+                .has_pin
+        );
+
+        let unlocked = unlock_wallet_with_pin_impl(app_handle, &session, "482913")
+            .await
+            .expect("pin unlock");
+        assert_eq!(unlocked, address);
+        lock_wallet_impl(&session).await;
+        unlock_wallet_with_pin_impl(app_handle, &session, "999999")
+            .await
+            .expect_err("wrong PIN must fail");
+
+        // Changing the password re-wraps only the password envelope; the PIN
+        // wrap must keep working against the unchanged payload.
+        change_password_impl(app_handle, TEST_PASSWORD, "New#Password456")
+            .await
+            .expect("change password");
+        lock_wallet_impl(&session).await;
+        let after_change = unlock_wallet_with_pin_impl(app_handle, &session, "482913")
+            .await
+            .expect("pin unlock after password change");
+        assert_eq!(after_change, address);
+
+        disable_pin_impl(app_handle, "New#Password456")
+            .await
+            .expect("remove pin");
+        assert!(!pin_status_impl(app_handle).await.expect("pin status"));
+        lock_wallet_impl(&session).await;
+        unlock_wallet_with_pin_impl(app_handle, &session, "482913")
+            .await
+            .expect_err("PIN must be gone after removal");
     }
 }

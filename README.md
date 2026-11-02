@@ -201,44 +201,45 @@ See the [Fee Model specification](./Docs/protocol_changes/fee-model.md) for full
 
 ## Post-Quantum Security
 
-Qanto is designed with a **hybrid classical + post-quantum cryptographic approach**, combining the battle-tested Ed25519 signature scheme with the NIST-standardized **ML-DSA-65** (Module-Lattice Digital Signature Algorithm).
+Qanto is **post-quantum at the authorization layer**: wallet keys, transactions,
+blocks, finality votes, and bridge approvals are authorized by **ML-DSA-65**
+(FIPS 204) signatures only. There are no dual/hybrid transaction signatures;
+Ed25519 is retained solely for libp2p peer-identity transport (Noise XX), not
+for spending authority.
 
-### ML-DSA-65 + Ed25519 Hybrid Approach
+### ML-DSA-65 (FIPS 204)
 
-**ML-DSA-65** (formerly CRYSTALS-Dilithium) is a post-quantum digital signature algorithm standardized as **FIPS 204** by NIST in 2024. It is based on the hardness of the Module Learning With Errors (MLWE) problem, which is believed to be resistant to attacks from both classical and quantum computers.
-
-**Hybrid signing** means every transaction or block is signed with **both** Ed25519 and ML-DSA-65:
+**ML-DSA-65** (formerly CRYSTALS-Dilithium) is the NIST-standardized
+post-quantum signature algorithm, based on the Module Learning With Errors
+problem. Qanto uses the pure-Rust `dilithium-rs` implementation with FIPS 204
+test vectors (ML-DSA-44/65/87) and NIST ACVP vectors for ML-KEM (ML-KEM-512/768/1024).
 
 ```
-Transaction
-├── Ed25519 Signature     ← Classical (fast, 64 bytes, widely supported)
-└── ML-DSA-65 Signature   ← Post-quantum (~3300 bytes, quantum-resistant)
+Transaction / Block / Finality vote / Bridge approval
+└── ML-DSA-65 Signature   ← FIPS 204, quantum-resistant (~3309 bytes)
 ```
-
-**Why hybrid?**
-- **Defense in depth** — If ML-DSA-65 is found to have an implementation vulnerability, Ed25519 still protects funds (and vice versa).
-- **Migration safety** — Nodes that don't yet support ML-DSA-65 can still verify Ed25519 signatures.
-- **Quantum resilience** — Even if large-scale quantum computers become viable, funds secured by ML-DSA-65 signatures remain safe.
 
 ### Key Parameters
 
-| Property | Ed25519 | ML-DSA-65 |
-|----------|---------|-----------|
-| Standard | RFC 8032 | FIPS 204 |
-| Security Level | ~128-bit classical | NIST Level 3 |
-| Public Key Size | 32 bytes | 1952 bytes |
-| Private Key Size | 64 bytes | 4032 bytes |
-| Signature Size | 64 bytes | ~3300 bytes |
-| Quantum Safe | No | Yes |
+| Property | ML-DSA-65 |
+|----------|-----------|
+| Standard | FIPS 204 |
+| Security Level | NIST Level 3 |
+| Public Key Size | 1952 bytes |
+| Private Key Size | 4032 bytes |
+| Signature Size | 3309 bytes |
+| Quantum Safe | Yes |
+
+### Cryptographic Primitives
 
 ### Cryptographic Primitives
 
 | Algorithm | Usage | NIST Status |
 |-----------|-------|-------------|
-| **ML-DSA** | Local signing/verification primitive; identity binding incomplete | FIPS 204 |
-| **ML-KEM/Kyber family** | Key material exists; no production session establishment | FIPS 203 family |
+| **ML-DSA-65** | Authorizes wallets, transactions, blocks, finality votes, bridge approvals | FIPS 204 |
+| **ML-KEM family** | Implemented + KAT-tested; not yet wired into a live transport (libp2p Noise is classical) | FIPS 203 family |
 | **SLH-DSA/SPHINCS+ family** | Optional/fallback code; not canonical authorization | FIPS 205 family |
-| **Qanhash32x** | PoW mining algorithm | Custom |
+| **Qanhash32x** | PoW mining + txid/identity hashing (custom construction; SHA3-256 migration path tracked as protocol work) | Custom |
 
 ### Security Layers
 

@@ -9,14 +9,27 @@ set -o pipefail
 
 FLEET="${FLEET_DIR:-$HOME/.hermes/testnet-fleet}"
 REPO="${QANTO_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}"
-BIN="$REPO/target/release/qanto"
+# Launch the verified node copy, never target/release/qanto directly: the
+# desktop wallet build rewrites that path with its own GUI binary.
+BIN="${QANTO_NODE_BIN:-$FLEET/bin/qanto-node}"
+if [ ! -x "$BIN" ]; then
+  echo "node binary missing: $BIN" >&2
+  echo "build and install it with: $REPO/Scripts/testnet/fleet-build.sh" >&2
+  exit 1
+fi
 GENESIS="$FLEET/genesis.json"
 MANIFEST="$(head -1 "$FLEET/manifest.hash")"
 HMAC_DEFAULT="0000000000000000000000000000000000000000000000000000000000000001"
 mkdir -p "$FLEET/logs"
 
 node_field() { # node dir, regex
-  grep -oE "$2" "$FLEET/$1/validator.txt" 2>/dev/null | tail -1 | awk -F': ' '{print $NF}'
+  # The bootstrap produces per-node wallet_info.txt; legacy fleets used
+  # validator.txt. Prefer wallet_info.txt when present.
+  if [ -f "$FLEET/$1/wallet_info.txt" ]; then
+    grep -oE "$2" "$FLEET/$1/wallet_info.txt" 2>/dev/null | tail -1 | awk -F': ' '{print $NF}'
+  else
+    grep -oE "$2" "$FLEET/$1/validator.txt" 2>/dev/null | tail -1 | awk -F': ' '{print $NF}'
+  fi
 }
 
 make_cfg() { # node api p2p grpc peers
@@ -37,7 +50,8 @@ launch_node() { # node
 }
 
 stop_fleet() {
-  pkill -f "target/release/qanto" 2>/dev/null  # matches `qanto -c config.toml start` too
+  pkill -f "testnet-fleet/bin/qanto-node" 2>/dev/null   # current fleet binary
+  pkill -f "target/release/qanto" 2>/dev/null          # legacy path (pre fleet-build.sh)
   sleep 3
 }
 
@@ -59,15 +73,20 @@ launch_node nodeC
 echo "pass-1 launch done; waiting for identity generation..."
 sleep 20
 
-pid_of() { grep -oE '12D3KooW[A-Za-z0-9]+' "$FLEET/logs/$1.out" 2>/dev/null | head -1; }
+pid_of() {
+  # The node logs .out via append across relaunches, so the FIRST 12D3KooW
+  # in the file is stale (a prior run's peer id). The current identity is
+  # the LAST "Node Local P2P Peer ID" line this run printed.
+  grep -oE 'Node Local P2P Peer ID: 12D3KooW[A-Za-z0-9]+' "$FLEET/logs/$1.out" 2>/dev/null | tail -1
+}
 PID_A=$(pid_of nodeA); PID_B=$(pid_of nodeB); PID_C=$(pid_of nodeC)
 echo "peer ids: A=${PID_A:-MISSING} B=${PID_B:-MISSING} C=${PID_C:-MISSING}"
 
 if [ -n "$PID_A" ] && [ -n "$PID_B" ] && [ -n "$PID_C" ]; then
   echo "pass 2: wiring peers into configs and restarting"
-  make_cfg nodeA 8181 31303 51051 "/ip4/127.0.0.1/tcp/31304/ws/p2p/$PID_B,/ip4/127.0.0.1/tcp/31305/ws/p2p/$PID_C"
-  make_cfg nodeB 8183 31304 51052 "/ip4/127.0.0.1/tcp/31303/ws/p2p/$PID_A,/ip4/127.0.0.1/tcp/31305/ws/p2p/$PID_C"
-  make_cfg nodeC 8185 31305 51053 "/ip4/127.0.0.1/tcp/31303/ws/p2p/$PID_A,/ip4/127.0.0.1/tcp/31304/ws/p2p/$PID_B"
+  make_cfg nodeA 8181 31303 51051 "/ip4/127.0.0.1/tcp/31304/ws/p2p/${PID_B#*: },/ip4/127.0.0.1/tcp/31305/ws/p2p/${PID_C#*: }"
+  make_cfg nodeB 8183 31304 51052 "/ip4/127.0.0.1/tcp/31303/ws/p2p/${PID_A#*: },/ip4/127.0.0.1/tcp/31305/ws/p2p/${PID_C#*: }"
+  make_cfg nodeC 8185 31305 51053 "/ip4/127.0.0.1/tcp/31303/ws/p2p/${PID_A#*: },/ip4/127.0.0.1/tcp/31304/ws/p2p/${PID_B#*: }"
   stop_fleet
   launch_node nodeA; sleep 2
   launch_node nodeB; sleep 2

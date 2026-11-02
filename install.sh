@@ -94,7 +94,7 @@ if [ "$INSTALL_METHOD" = "1" ]; then
     echo -e "${BLUE}Creating node configuration...${NC}"
     cat <<EOF > "$CONFIG_PATH"
 p2p_address = "/ip4/0.0.0.0/tcp/30303/ws"
-api_address = "0.0.0.0:8081"
+api_address = "127.0.0.1:8081"
 network_id = "qanto-testnet"
 target_block_time = 31
 difficulty = 1
@@ -113,7 +113,7 @@ p2p_identity_path = "p2p_identity.key"
 log_file_path = "./logs/qanto.log"
 
 [rpc]
-address = "0.0.0.0:50051"
+address = "127.0.0.1:50051"
 
 [logging]
 level = "info"
@@ -130,11 +130,12 @@ services:
     container_name: qanto-node
     restart: unless-stopped
     ports:
-      - "30303:30303"  # P2P Port
-      - "8081:8081"    # HTTP API Port
-      - "50051:50051"  # gRPC Port
+      - "30303:30303"              # P2P Port (public by design)
+      - "127.0.0.1:8081:8081"      # HTTP API (loopback: no auth layer)
+      - "127.0.0.1:50051:50051"    # gRPC (loopback: no auth layer)
+    env_file:
+      - ./wallet.env
     environment:
-      - WALLET_PASSWORD=""
       - RUST_LOG="info"
     volumes:
       - ./data:/app/data
@@ -251,13 +252,32 @@ address = "127.0.0.1:50051"
 level = "info"
 EOF
 
+    # Wallet password + P2P HMAC secret: generated once and stored 0600
+    # next to the installation. An empty wallet password would let anyone
+    # with file access decrypt the validator key, and the node refuses to
+    # start without a non-empty password (fail-closed).
+    WALLET_ENV_FILE="$INSTALL_DIR/wallet.env"
+    if [ ! -s "$WALLET_ENV_FILE" ]; then
+      echo -e "${BLUE}Generating wallet password and P2P HMAC secret...${NC}"
+      umask 077
+      WALLET_PW_GENERATED="$(openssl rand -hex 24 2>/dev/null || tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48)"
+      HMAC_SECRET_GENERATED="$(openssl rand -hex 32 2>/dev/null || tr -dc 'A-Za-z0-9' </dev/urandom | head -c 64)"
+      {
+        printf 'WALLET_PASSWORD=%s\n' "$WALLET_PW_GENERATED"
+        printf 'HMAC_SECRET=%s\n' "$HMAC_SECRET_GENERATED"
+      } > "$WALLET_ENV_FILE"
+      chmod 600 "$WALLET_ENV_FILE"
+      echo -e "${YELLOW}Secrets written to $WALLET_ENV_FILE (0600). Back this file up.${NC}"
+    fi
+    # shellcheck disable=SC1090
+    set -a; . "$WALLET_ENV_FILE"; set +a
+
     # Generate wallet automatically on first startup, or generate now if we want to expose address
     echo -e "${BLUE}Generating validator keys (headlessly)...${NC}"
-    WALLET_PASSWORD=""
     # Start node once or run key generation to create key files
     cd "$INSTALL_DIR"
     # Auto-generate wallet file securely if missing by invoking the node once
-    WALLET_PASSWORD="" ./qanto-node start --config config.toml --rpc-port 50051 --p2p-port 30303 &
+    WALLET_PASSWORD="$WALLET_PASSWORD" ./qanto-node start --config config.toml --rpc-port 50051 --p2p-port 30303 &
     NODE_PID=$!
     sleep 3
     kill $NODE_PID || true
@@ -276,7 +296,7 @@ After=network-online.target
 [Service]
 User=$USER
 WorkingDirectory=$INSTALL_DIR
-Environment=WALLET_PASSWORD=""
+EnvironmentFile=$INSTALL_DIR/wallet.env
 ExecStart=$INSTALL_DIR/qanto-node start --config $CONFIG_PATH --mine
 Restart=always
 RestartSec=5

@@ -190,7 +190,7 @@ pub mod time {
         pub fn now_nanos() -> i64 {
             StdSystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_nanos() as i64
         }
     }

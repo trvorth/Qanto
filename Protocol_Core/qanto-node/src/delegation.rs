@@ -404,7 +404,7 @@ mod tests {
             "qcp021-delegation-roundtrip-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_nanos()
         ));
         let storage_config = qanto_core::qanto_storage::StorageConfig {

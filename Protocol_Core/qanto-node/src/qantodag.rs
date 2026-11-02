@@ -1083,7 +1083,7 @@ impl QantoBlock {
             nonce: 0,
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
             height: 1,
             reward: 0,
@@ -2957,7 +2957,17 @@ impl QantoDAG {
                     best_reserve = reserve;
                 }
             }
-            let i = best.expect("at least one validator has remaining slots");
+            let Some(i) = best else {
+                // Unreachable while total_slots is the exact sum of all
+                // validator counts, but consensus scheduling must never
+                // panic: truncate the schedule deterministically instead.
+                warn!(
+                    "Leader rotation: no validator with remaining slots at step {} — \
+                     truncating schedule",
+                    step
+                );
+                break;
+            };
             schedule.push(slots_each[i].1.clone());
             placed[i] += 1;
         }
@@ -5023,17 +5033,18 @@ impl QantoDAG {
             // Acquire UTXO read lock once for all validations to minimize lock overhead
             let utxos_guard = utxos_arc.read().await;
 
-            // Batch signature verification (skip for coinbase-like tx with empty inputs)
-            let mut signature_results = Transaction::verify_signatures_batch_parallel(
+            // Batch signature verification. Fail closed: every non-coinbase
+            // transaction — including any with empty inputs — must carry a
+            // valid ML-DSA-65 signature from its declared sender. The
+            // former exemption that force-accepted empty-input
+            // transactions was a signature-verification bypass (the only
+            // protocol-created input-free transaction, the coinbase, is
+            // already excluded above via skip(1)).
+            let signature_results = Transaction::verify_signatures_batch_parallel(
                 &non_coinbase_txs,
                 &self.consensus_params,
                 0,
             );
-            for (i, tx) in non_coinbase_txs.iter().enumerate() {
-                if tx.inputs.is_empty() {
-                    signature_results[i] = true;
-                }
-            }
 
             // Batch UTXO/value/structure verification without signatures
             let verification_semaphore = Arc::new(Semaphore::new(TRANSACTION_VALIDATION_WORKERS));
@@ -5663,16 +5674,14 @@ impl QantoDAG {
         if !non_coinbase_txs.is_empty() {
             let utxos_guard = utxos_arc.read().await;
 
-            let mut signature_results = Transaction::verify_signatures_batch_parallel(
+            // Fail closed: every non-coinbase transaction must carry a valid
+            // ML-DSA-65 signature (see the V1 path above for rationale — the
+            // former empty-input exemption was a signature bypass).
+            let signature_results = Transaction::verify_signatures_batch_parallel(
                 &non_coinbase_txs,
                 &self.consensus_params,
                 0,
             );
-            for (i, tx) in non_coinbase_txs.iter().enumerate() {
-                if tx.inputs.is_empty() {
-                    signature_results[i] = true;
-                }
-            }
 
             let verification_semaphore = Arc::new(Semaphore::new(TRANSACTION_VALIDATION_WORKERS));
             let utxo_results = Transaction::verify_batch_parallel(
@@ -8401,7 +8410,7 @@ impl QantoDAGOptimizations for QantoDAG {
         // lock conflicts
         let unique_suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_nanos();
         let temp_path = std::env::temp_dir().join(format!("dummy_qanto_storage_{}", unique_suffix));
         let storage_config = StorageConfig {

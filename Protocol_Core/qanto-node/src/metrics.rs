@@ -91,6 +91,10 @@ pub struct QantoMetrics {
     pub persistence_last_batch_ops: AtomicU64,
     pub persistence_last_batch_bytes: AtomicU64,
     pub persistence_overflows: AtomicU64,
+    /// Count of persistence write/flush/sync failures. Never silently
+    /// swallowed: a non-zero value means the node's durable state may be
+    /// lagging its in-memory state and operators must investigate.
+    pub persistence_write_failures: AtomicU64,
 
     // Network and consensus metrics
     pub tps: AtomicU64,
@@ -257,6 +261,7 @@ impl Default for QantoMetrics {
 
             // Persistence metrics
             persistence_batches: AtomicU64::new(0),
+            persistence_write_failures: AtomicU64::new(0),
             persistence_last_batch_ops: AtomicU64::new(0),
             persistence_last_batch_bytes: AtomicU64::new(0),
             persistence_overflows: AtomicU64::new(0),
@@ -421,6 +426,9 @@ impl Clone for QantoMetrics {
             batch_processing_ops: AtomicU64::new(self.batch_processing_ops.load(Ordering::Relaxed)),
             compression_ratio: AtomicU64::new(self.compression_ratio.load(Ordering::Relaxed)),
             persistence_batches: AtomicU64::new(self.persistence_batches.load(Ordering::Relaxed)),
+            persistence_write_failures: AtomicU64::new(
+                self.persistence_write_failures.load(Ordering::Relaxed),
+            ),
             persistence_last_batch_ops: AtomicU64::new(
                 self.persistence_last_batch_ops.load(Ordering::Relaxed),
             ),
@@ -569,7 +577,7 @@ impl QantoMetrics {
     pub fn touch(&self) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         self.last_updated.store(now, Ordering::Relaxed);
     }
@@ -593,7 +601,7 @@ impl QantoMetrics {
         let blocks = self.blocks_processed.load(Ordering::Relaxed) as u128;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         let start_time = self.last_updated.load(Ordering::Relaxed);
 
@@ -609,7 +617,7 @@ impl QantoMetrics {
         let transactions = self.transactions_processed.load(Ordering::Relaxed) as u128;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         let start_time = self.last_updated.load(Ordering::Relaxed);
 
@@ -659,7 +667,7 @@ impl QantoMetrics {
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         let start_time = self.last_updated.load(Ordering::Relaxed);
 
@@ -790,7 +798,7 @@ impl QantoMetrics {
                 if let Ok(mut fork_ts) = metrics.fork_timestamps.try_write() {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
-                        .unwrap()
+                        .unwrap_or_default()
                         .as_secs();
                     let limit_24h = 86400;
                     fork_ts.retain(|ts| now.saturating_sub(*ts) < limit_24h);
@@ -803,7 +811,7 @@ impl QantoMetrics {
                 if let Ok(mut tip_history) = metrics.tip_count_timestamps.try_write() {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
-                        .unwrap()
+                        .unwrap_or_default()
                         .as_secs();
                     let limit_24h = 86400;
                     tip_history.retain(|(ts, _)| now.saturating_sub(*ts) < limit_24h);
@@ -943,6 +951,10 @@ impl QantoMetrics {
         output.push_str(&format!(
             "qanto_persistence_overflows_total {}\n",
             self.persistence_overflows.load(Ordering::Relaxed)
+        ));
+        output.push_str(&format!(
+            "qanto_persistence_write_failures_total {}\n",
+            self.persistence_write_failures.load(Ordering::Relaxed)
         ));
 
         // Cohort A Prometheus metrics

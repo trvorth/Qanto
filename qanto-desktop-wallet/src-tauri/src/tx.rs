@@ -26,10 +26,16 @@ use crate::keystore::{
 const DEFAULT_GAS_LIMIT: u64 = 50_000;
 const DEFAULT_GAS_PRICE: u128 = 1;
 const DEFAULT_PRIORITY_FEE: u128 = 0;
-/// Must be >= the node's MIN_FEE_FLOOR (1 base unit): user transfers pay the
-/// fee floor (zero-fee user txs are rejected by mempool validation). Only
-/// node-internal transfers (faucet) are exempt.
-const DEFAULT_FEE: u128 = 1;
+/// Node-side minimum fee (transaction.rs::MIN_TX_FEE == MIN_FEE_FLOOR).
+const MIN_TX_FEE_FLOOR: u128 = 1;
+/// Node-side storage-fee rate (transaction.rs::STORAGE_FEE_RATE_PER_BYTE,
+/// QCP-016 minimal path): base units per priced state byte.
+const STORAGE_FEE_RATE_PER_BYTE: u128 = 5_000;
+/// State-priced byte weights the node counts in `required_fee()`: per input,
+/// tx_id string length (64) + u32 (4); per output, address length (64) +
+/// u128 (16) + HomomorphicEncrypted (32).
+const INPUT_STATE_BYTES: u128 = 68;
+const OUTPUT_STATE_BYTES: u128 = 112;
 const DEFAULT_API_ADDR: &str = "127.0.0.1:8081";
 
 fn validate_address(address: &str) -> Result<(), String> {
@@ -100,6 +106,13 @@ fn parse_qnto_to_base_units(amount: &str) -> Result<u128, String> {
 #[derive(Serialize)]
 pub struct SendTransactionResponse {
     pub tx_hash: String,
+    pub fee: String,
+}
+
+#[derive(Serialize)]
+pub struct MaxSendResponse {
+    pub amount: String,
+    pub fee: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -234,14 +247,25 @@ fn canonical_serialize<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("canonical transaction serialization failed: {e}"))
 }
 
+/// The minimum fee the node requires for a transfer with this many inputs
+/// and outputs: spam floor + storage component over the state the tx
+/// creates (transaction.rs::required_fee — deterministic across nodes).
+pub fn transfer_required_fee(inputs: usize, outputs: usize) -> u128 {
+    let state_bytes = (inputs as u128)
+        .saturating_mul(INPUT_STATE_BYTES)
+        .saturating_add((outputs as u128).saturating_mul(OUTPUT_STATE_BYTES));
+    MIN_TX_FEE_FLOOR.saturating_add(state_bytes.saturating_mul(STORAGE_FEE_RATE_PER_BYTE))
+}
+
 fn build_transfer_signing_payload(
     sender: String,
     receiver: String,
     amount: u128,
+    fee: u128,
     timestamp: u64,
     inputs: Vec<CanonicalInput>,
     outputs: Vec<CanonicalOutput>,
-) -> Result<(String, CanonicalTransactionSigningPayload), String> {
+) -> Result<(String, CanonicalTransactionSigningPayload, ), String> {
     let metadata = BTreeMap::new();
     let transaction_kind = CanonicalTransactionKind::Transfer;
 
@@ -249,7 +273,7 @@ fn build_transfer_signing_payload(
         sender: sender.clone(),
         receiver: receiver.clone(),
         amount,
-        fee: DEFAULT_FEE,
+        fee,
         gas_limit: DEFAULT_GAS_LIMIT as u128,
         gas_used: 0,
         gas_price: DEFAULT_GAS_PRICE,
@@ -270,7 +294,7 @@ fn build_transfer_signing_payload(
             sender,
             receiver,
             amount,
-            fee: DEFAULT_FEE,
+            fee,
             gas_limit: DEFAULT_GAS_LIMIT as u128,
             gas_used: 0,
             gas_price: DEFAULT_GAS_PRICE,
@@ -285,7 +309,13 @@ fn build_transfer_signing_payload(
     ))
 }
 
-fn http_get(path: &str, api_addr: &str) -> Result<String, String> {
+/// Resolve the node HTTP API address (env override wins) — shared with the
+/// mining-status module.
+pub(crate) fn api_addr() -> String {
+    std::env::var("QANTO_API_ADDR").unwrap_or_else(|_| DEFAULT_API_ADDR.to_string())
+}
+
+pub(crate) fn http_get(path: &str, api_addr: &str) -> Result<String, String> {
     let mut stream =
         TcpStream::connect(api_addr).map_err(|e| format!("API connect error ({api_addr}): {e}"))?;
     stream
@@ -315,6 +345,315 @@ fn http_get(path: &str, api_addr: &str) -> Result<String, String> {
         return Err(format!("API request failed: {headers}"));
     }
     Ok(body.to_string())
+}
+
+/// Like [`http_get`] but returns the HTTP status code alongside the body and
+/// does not error on non-2xx — the Debug console needs to inspect 4xx/5xx
+/// responses verbatim.
+pub(crate) fn http_get_raw(path: &str, api_addr: &str) -> Result<(u16, String), String> {
+    let mut stream =
+        TcpStream::connect(api_addr).map_err(|e| format!("API connect error ({api_addr}): {e}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| format!("API read timeout setup failed ({api_addr}): {e}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| format!("API write timeout setup failed ({api_addr}): {e}"))?;
+
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {api_addr}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("API request write failed ({api_addr}): {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("API request flush failed ({api_addr}): {e}"))?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("API response read failed ({api_addr}): {e}"))?;
+
+    let response = String::from_utf8_lossy(&raw);
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "API response missing body".to_string())?;
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| format!("API response has unparseable status line: {headers}"))?;
+    Ok((status, body.to_string()))
+}
+
+/// POST a JSON document to the selected node and return the 2xx body.
+/// Mirrors `http_get` (plain TcpStream, no TLS) and understands chunked
+/// responses in addition to Content-Length bodies.
+pub(crate) fn http_post_json(
+    path: &str,
+    api_addr: &str,
+    json_body: &str,
+) -> Result<String, String> {
+    let mut stream =
+        TcpStream::connect(api_addr).map_err(|e| format!("API connect error ({api_addr}): {e}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| format!("API read timeout setup failed ({api_addr}): {e}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| format!("API write timeout setup failed ({api_addr}): {e}"))?;
+
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {api_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
+        json_body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("API request write failed ({api_addr}): {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("API request flush failed ({api_addr}): {e}"))?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("API response read failed ({api_addr}): {e}"))?;
+    let response = String::from_utf8_lossy(&raw);
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "API response missing body".to_string())?;
+
+    let status_line = headers.lines().next().unwrap_or_default();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| format!("API response has unparseable status line: {status_line}"))?;
+    if !(200..300).contains(&status) {
+        return Err(format!("API request failed: {status_line} — {body}"));
+    }
+
+    let chunked = headers.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+    if !chunked {
+        return Ok(body.to_string());
+    }
+
+    let mut decoded = String::new();
+    let mut rest = body;
+    loop {
+        let (size_line, after_size) = rest
+            .split_once("\r\n")
+            .ok_or_else(|| "chunked response missing size line".to_string())?;
+        let size = usize::from_str_radix(size_line.trim(), 16)
+            .map_err(|e| format!("chunked response has invalid size: {e}"))?;
+        if size == 0 {
+            break;
+        }
+        if after_size.len() < size {
+            return Err("chunked response truncated".to_string());
+        }
+        decoded.push_str(&after_size[..size]);
+        rest = &after_size[size..];
+        rest = rest.strip_prefix("\r\n").unwrap_or(rest);
+    }
+    Ok(decoded)
+}
+
+/// The node wallet's `/transfer` endpoint signs with the node's own key. It is
+/// intentionally limited to loopback APIs: exposing that endpoint remotely
+/// would let anyone spend the validator account without a password.
+fn validate_loopback_api_addr(addr: &str) -> Result<(), String> {
+    let addr = addr.trim();
+    if addr.contains("://") {
+        return Err(format!("endpoint must not include a scheme: {addr:?}"));
+    }
+    let (host, port) = addr
+        .rsplit_once(':')
+        .ok_or_else(|| format!("endpoint must be host:port, got {addr:?}"))?;
+    port.parse::<u16>()
+        .map_err(|_| format!("endpoint port is not a number: {addr:?}"))?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        return Err(
+            "node-wallet spending is only allowed against a local node (loopback API)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeTransferResponse {
+    pub tx_id: String,
+    pub sender: String,
+    pub receiver: String,
+    pub amount: String,
+    pub fee: String,
+}
+
+/// Build and submit a transfer from the NODE wallet via `POST /transfer`.
+/// The node selects the UTXO, computes the minimum fee, signs with its own
+/// validator key, and broadcasts. No desktop-wallet key is involved.
+pub fn node_transfer_impl(
+    recipient: String,
+    amount_string: String,
+) -> Result<NodeTransferResponse, String> {
+    let recipient = recipient.trim().to_lowercase();
+    validate_address(&recipient)?;
+    let amount = parse_qnto_to_base_units(&amount_string)?;
+    if amount == 0 {
+        return Err("amount must be greater than zero".to_string());
+    }
+    let addr = api_addr();
+    validate_loopback_api_addr(&addr)?;
+    let body = serde_json::json!({
+        "to": recipient,
+        "amount": amount,
+    })
+    .to_string();
+    let response = http_post_json("/transfer", &addr, &body)?;
+    serde_json::from_str(&response)
+        .map_err(|e| format!("failed to parse /transfer response: {e} — {response}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeWithdrawalMax {
+    pub address: String,
+    pub amount: String,
+    pub fee: String,
+    pub utxos: usize,
+}
+
+/// Node-side `/transfer` prices a one-input/two-output transfer from a fixed
+/// 300-byte state estimate (see `node.rs::transfer`). Mirror it so the UI can
+/// offer a safe "largest single withdrawal" amount without submitting a probe
+/// transaction.
+const NODE_TRANSFER_STATE_BYTES_ESTIMATE: u128 = 300;
+
+fn node_transfer_fee() -> u128 {
+    MIN_TX_FEE_FLOOR
+        .saturating_add(NODE_TRANSFER_STATE_BYTES_ESTIMATE.saturating_mul(STORAGE_FEE_RATE_PER_BYTE))
+}
+
+/// Maximum amount the node wallet can move in ONE `/transfer`: the largest
+/// spendable reward UTXO minus the node's fixed transfer fee. The node spends
+/// exactly one UTXO per transfer, so this is intentionally not the full
+/// balance.
+pub fn node_max_withdrawal_impl() -> Result<NodeWithdrawalMax, String> {
+    let api_addr = api_addr();
+    validate_loopback_api_addr(&api_addr)?;
+    let body = http_get("/mining", &api_addr)?;
+    let mining: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| format!("failed to parse /mining response: {e}"))?;
+    let address = mining
+        .get("reward_address")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    validate_address(&address)?;
+    let utxos = fetch_utxos_for_address(&address, &api_addr)?;
+    let largest = utxos
+        .iter()
+        .filter_map(|utxo| utxo.amount_u128().ok())
+        .max()
+        .ok_or_else(|| "the node wallet has no spendable reward outputs".to_string())?;
+    let fee = node_transfer_fee();
+    if largest <= fee {
+        return Err("the largest reward output does not cover the node transfer fee".to_string());
+    }
+    Ok(NodeWithdrawalMax {
+        address,
+        amount: (largest - fee).to_string(),
+        fee: fee.to_string(),
+        utxos: utxos.len(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClaimAirdropResponse {
+    /// "claimed" | "already_claimed"
+    pub status: String,
+    pub tx_hash: Option<String>,
+}
+
+/// Claims the one-time testnet airdrop for `address` through the node's
+/// JSON-RPC endpoint (`POST /rpc`, method `qanto_claimAirdrop`). Mirrors the
+/// live e2e path exercised in this module's tests.
+pub async fn claim_airdrop_impl(address: String) -> Result<ClaimAirdropResponse, String> {
+    validate_address(&address)?;
+    let api_addr = api_addr();
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "qanto_claimAirdrop",
+        "params": [address],
+        "id": 1
+    })
+    .to_string();
+
+    let mut stream = TcpStream::connect(&api_addr)
+        .map_err(|e| format!("airdrop connect error ({api_addr}): {e}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .map_err(|e| format!("airdrop read timeout setup failed ({api_addr}): {e}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(8)))
+        .map_err(|e| format!("airdrop write timeout setup failed ({api_addr}): {e}"))?;
+
+    let request = format!(
+        "POST /rpc HTTP/1.1\r\nHost: {api_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("airdrop request write failed ({api_addr}): {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("airdrop request flush failed ({api_addr}): {e}"))?;
+
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| format!("airdrop response read failed ({api_addr}): {e}"))?;
+
+    let (headers, response_body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "airdrop response missing body".to_string())?;
+    if !headers.starts_with("HTTP/1.1 200") && !headers.starts_with("HTTP/1.0 200") {
+        return Err(format!("airdrop request failed: {headers}"));
+    }
+
+    let value: serde_json::Value = serde_json::from_str(response_body)
+        .map_err(|e| format!("airdrop response parse error: {e}"))?;
+
+    if let Some(error) = value.get("error") {
+        let code = error.get("code").and_then(|c| c.as_i64());
+        let message = error
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("airdrop claim failed");
+        if code == Some(-32001) {
+            return Ok(ClaimAirdropResponse {
+                status: "already_claimed".to_string(),
+                tx_hash: None,
+            });
+        }
+        return Err(message.to_string());
+    }
+
+    let tx_hash = value
+        .get("result")
+        .and_then(|r| r.as_str())
+        .map(|s| s.to_string());
+
+    Ok(ClaimAirdropResponse {
+        status: "claimed".to_string(),
+        tx_hash,
+    })
 }
 
 fn fetch_utxos_for_address(address: &str, api_addr: &str) -> Result<Vec<WalletUtxo>, String> {
@@ -456,14 +795,36 @@ pub async fn send_transaction_impl(
     }
     let amount_base_units = amount_u128.to_string();
     let timestamp = now_unix_seconds();
-    let api_addr = std::env::var("QANTO_API_ADDR").unwrap_or_else(|_| DEFAULT_API_ADDR.to_string());
+    let api_addr = api_addr();
     let wallet_utxos = fetch_utxos_for_address(&sender, &api_addr)?;
-    let (inputs, outputs) =
-        build_transfer_io(&sender, &recipient, amount_u128, DEFAULT_FEE, &wallet_utxos)?;
+
+    // Node-consistent fee: the required fee is a deterministic function of
+    // the final inputs/outputs (floor + storage over priced state bytes).
+    // Start from the NO-CHANGE shape (1 output): the fee only grows when the
+    // selection creates change, and starting low is what makes an exact
+    // "send max" converge instead of failing on a fee that is too high for
+    // the balance. The contribution per extra input/output is a few thousand
+    // base units, so this converges immediately for real transfers.
+    let mut fee = transfer_required_fee(1, 1);
+    let (inputs, outputs) = {
+        let mut built = None;
+        for _ in 0..8 {
+            let io = build_transfer_io(&sender, &recipient, amount_u128, fee, &wallet_utxos)?;
+            let required = transfer_required_fee(io.0.len(), io.1.len());
+            if required == fee {
+                built = Some(io);
+                break;
+            }
+            fee = required;
+        }
+        built.ok_or_else(|| "fee selection failed to converge with available UTXOs".to_string())?
+    };
+
     let (tx_hash, signing_payload) = build_transfer_signing_payload(
         sender.clone(),
         recipient.clone(),
         amount_u128,
+        fee,
         timestamp,
         inputs.clone(),
         outputs.clone(),
@@ -488,7 +849,7 @@ pub async fn send_transaction_impl(
         sender: sender.clone(),
         receiver: recipient.clone(),
         amount: amount_base_units.clone(),
-        fee: DEFAULT_FEE.to_string(),
+        fee: fee.to_string(),
         gas_limit: DEFAULT_GAS_LIMIT,
         gas_used: 0,
         gas_price: DEFAULT_GAS_PRICE.to_string(),
@@ -542,7 +903,41 @@ pub async fn send_transaction_impl(
         return Err(format!("transaction rejected: {}", resp.message));
     }
 
-    Ok(SendTransactionResponse { tx_hash })
+    Ok(SendTransactionResponse {
+        tx_hash,
+        fee: fee.to_string(),
+    })
+}
+
+/// Exact maximum the desktop wallet can send right now: every spendable UTXO
+/// minus the fee for a one-output transaction. The send path solves the same
+/// fee fixpoint, so the resulting transfer consumes all inputs and creates no
+/// change output.
+pub async fn max_send_amount_impl(
+    state: &WalletSessionState,
+) -> Result<MaxSendResponse, String> {
+    let material = get_key_material(state)
+        .await
+        .ok_or_else(|| "wallet is locked".to_string())?;
+    let api_addr = api_addr();
+    let utxos = fetch_utxos_for_address(&material.address, &api_addr)?;
+    if utxos.is_empty() {
+        return Err("no spendable outputs for this address".to_string());
+    }
+    let mut total = 0u128;
+    for utxo in &utxos {
+        total = total
+            .checked_add(utxo.amount_u128()?)
+            .ok_or_else(|| "balance overflow".to_string())?;
+    }
+    let fee = transfer_required_fee(utxos.len(), 1);
+    if total <= fee {
+        return Err("balance does not cover the network fee".to_string());
+    }
+    Ok(MaxSendResponse {
+        amount: (total - fee).to_string(),
+        fee: fee.to_string(),
+    })
 }
 
 pub async fn get_transaction_history_impl(
@@ -751,8 +1146,17 @@ mod tests {
         },
     };
 
-    const LIVE_RPC_ADDR: &str = "127.0.0.1:50051";
-    const LIVE_API_ADDR: &str = "127.0.0.1:8081";
+    // Live-testnet endpoints: overridable so the sweep can point at any
+    // running fleet node (e.g. Scripts/testnet fleet on 8181/51051); the
+    // defaults match the single-node local testnet (8081/50051).
+    const LIVE_RPC_ADDR_DEFAULT: &str = "127.0.0.1:50051";
+    const LIVE_API_ADDR_DEFAULT: &str = "127.0.0.1:8081";
+    fn live_rpc_addr() -> String {
+        std::env::var("QANTO_TEST_RPC_ADDR").unwrap_or_else(|_| LIVE_RPC_ADDR_DEFAULT.to_string())
+    }
+    fn live_api_addr() -> String {
+        std::env::var("QANTO_TEST_API_ADDR").unwrap_or_else(|_| LIVE_API_ADDR_DEFAULT.to_string())
+    }
     const TEST_PASSWORD: &str = "Qanto#E2E123";
     const AIRDROP_BASE_UNITS: u128 = 100_000_000_000;
     const SEND_BASE_UNITS: u128 = 5_000_000_000;
@@ -797,7 +1201,18 @@ mod tests {
         assert!(validate_address(&address.to_uppercase()).is_err());
     }
 
+    #[test]
+    fn node_wallet_spending_is_loopback_only() {
+        assert!(validate_loopback_api_addr("127.0.0.1:8181").is_ok());
+        assert!(validate_loopback_api_addr("localhost:8181").is_ok());
+        assert!(validate_loopback_api_addr("[::1]:8181").is_ok());
+        assert!(validate_loopback_api_addr("10.0.0.5:8181").is_err());
+        assert!(validate_loopback_api_addr("example.com:8181").is_err());
+        assert!(validate_loopback_api_addr("http://127.0.0.1:8181").is_err());
+    }
+
     fn jsonrpc_post(method: &str, address: &str) -> Result<Value, String> {
+        let api_addr = live_api_addr();
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -807,11 +1222,11 @@ mod tests {
         .to_string();
 
         let mut stream =
-            TcpStream::connect(LIVE_API_ADDR).map_err(|e| format!("jsonrpc connect error: {e}"))?;
+            TcpStream::connect(&api_addr).map_err(|e| format!("jsonrpc connect error: {e}"))?;
         stream
             .write_all(
                 format!(
-                    "POST /rpc HTTP/1.1\r\nHost: {LIVE_API_ADDR}\r\nContent-Type: \
+                    "POST /rpc HTTP/1.1\r\nHost: {api_addr}\r\nContent-Type: \
                      application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
@@ -975,7 +1390,8 @@ mod tests {
     async fn wallet_live_airdrop_send_history_e2e() {
         // Env lock shared with keystore tests: same process-global var.
         let _env_lock = crate::keystore::test_app_data_env_lock().await;
-        std::env::set_var("QANTO_RPC_ADDR", LIVE_RPC_ADDR);
+        std::env::set_var("QANTO_RPC_ADDR", live_rpc_addr());
+        std::env::set_var("QANTO_API_ADDR", live_api_addr());
         std::env::set_var("QANTO_APP_DATA_DIR", live_test_data_dir());
 
         let app = mock_app();
@@ -1060,7 +1476,7 @@ mod tests {
             .expect("sender post-send balance should parse");
         assert_eq!(
             sender_after_confirmed,
-            AIRDROP_BASE_UNITS - SEND_BASE_UNITS - DEFAULT_FEE,
+            AIRDROP_BASE_UNITS - SEND_BASE_UNITS - transfer_required_fee(1, 2),
             "sender confirmed balance should reflect outgoing transfer + fee"
         );
 
@@ -1076,6 +1492,60 @@ mod tests {
             recipient_after_confirmed,
             recipient_before_confirmed + SEND_BASE_UNITS,
             "recipient confirmed balance should reflect incoming transfer"
+        );
+
+        remove_test_keystore(app_handle);
+        std::env::remove_var("QANTO_APP_DATA_DIR");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn wallet_live_claim_airdrop_status() {
+        // Env lock shared with the other live tests: same process-global vars
+        // and the same on-disk test keystore.
+        let _env_lock = crate::keystore::test_app_data_env_lock().await;
+        std::env::set_var("QANTO_RPC_ADDR", live_rpc_addr());
+        std::env::set_var("QANTO_API_ADDR", live_api_addr());
+        std::env::set_var("QANTO_APP_DATA_DIR", live_test_data_dir());
+
+        let app = mock_app();
+        let app_handle = app.handle();
+        remove_test_keystore(app_handle);
+
+        let address = create_wallet_impl(app_handle, TEST_PASSWORD)
+            .await
+            .expect("wallet should be created");
+
+        let first = claim_airdrop_impl(address.clone())
+            .await
+            .expect("first airdrop claim should succeed");
+        assert_eq!(
+            first.status, "claimed",
+            "fresh test wallet must receive the airdrop"
+        );
+        assert!(
+            first.tx_hash.as_deref().is_some_and(|h| h.starts_with("0x")),
+            "claimed airdrop must return a tx hash, got {:?}",
+            first.tx_hash
+        );
+
+        let second = claim_airdrop_impl(address.clone())
+            .await
+            .expect("repeat claim must not error at the transport layer");
+        assert_eq!(
+            second.status, "already_claimed",
+            "second claim for the same address must be reported as already claimed"
+        );
+
+        let funded = wait_for_confirmed_balance(&address, AIRDROP_BASE_UNITS)
+            .await
+            .expect("airdrop funds should confirm");
+        assert_eq!(
+            funded
+                .balance
+                .parse::<u128>()
+                .expect("funded balance should parse"),
+            AIRDROP_BASE_UNITS
         );
 
         remove_test_keystore(app_handle);

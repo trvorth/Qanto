@@ -24,7 +24,7 @@
 
 ## System Overview
 
-Qanto is a heterogeneous, post-quantum Layer-0 blockchain protocol built in Rust. It uses a Directed Acyclic Graph (DAG) for ledger structure with hybrid Proof-of-Work (PoW) and Proof-of-Stake (PoS) consensus, secured by both classical (Ed25519) and post-quantum (ML-DSA, ML-KEM) cryptography.
+Qanto is a heterogeneous, post-quantum Layer-0 blockchain protocol built in Rust. It uses a Directed Acyclic Graph (DAG) for ledger structure with hybrid Proof-of-Work (PoW) and Proof-of-Stake (PoS) consensus, with post-quantum ML-DSA-65 authorization for all ledger objects (Ed25519 is used only for libp2p transport identity).
 
 ### Design Goals
 
@@ -525,11 +525,11 @@ Qanto uses a UTXO (Unspent Transaction Output) model:
 
 | Primitive | Use Case | Status |
 |-----------|----------|--------|
-| Ed25519 | Transaction signing | Active |
-| ML-DSA (Dilithium) | Post-quantum signatures | Active |
-| ML-KEM (Kyber) | Key encapsulation | Active |
+| ML-DSA-65 | Transaction/block/finality signatures | Active |
+| Ed25519 | libp2p transport identity (no spending authority) | Active |
+| ML-KEM (Kyber) | Key encapsulation | Implemented + KAT-tested, not yet wired into transport |
 | QanHash | Proof-of-Work | Active |
-| SHA3-256 | Block hashing | Active |
+| QanHash32x | Block hashing + txids/identities (custom) | Active |
 | BIP-39/44 | Wallet derivation | Active |
 | Noise XX | P2P handshake | Active |
 

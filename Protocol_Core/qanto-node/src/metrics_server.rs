@@ -86,10 +86,16 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .layer(CorsLayer::permissive())
         .with_state(state);
 
-    // Bind to address
-    let listener = TcpListener::bind("0.0.0.0:9090").await?;
+    // Loopback by default: metrics endpoints expose operational detail and
+    // have no authentication. Override with QANTO_METRICS_BIND to expose
+    // them deliberately (e.g. "0.0.0.0:9090" inside a private network).
+    let bind_addr = std::env::var("QANTO_METRICS_BIND")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "127.0.0.1:9090".to_string());
+    let listener = TcpListener::bind(&bind_addr).await?;
 
-    println!("Metrics server running on http://0.0.0.0:9090");
+    println!("Metrics server running on http://{bind_addr}");
     println!("Available endpoints:");
     println!("  - /metrics (Prometheus format)");
     println!("  - /performance (JSON summary)");

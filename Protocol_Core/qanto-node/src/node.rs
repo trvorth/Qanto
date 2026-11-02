@@ -856,10 +856,20 @@ impl Node {
         >::new());
         let sync_backlog_cell_for_miner = sync_backlog_cell.clone();
         // Fork-strike counter (same OnceLock pattern): the block processor
-        // counts consecutive "not current tip" rejections of inbound P2P
-        // blocks — fork evidence — and re-gates the block creator at the
-        // threshold so a node that mined solo before peers existed re-syncs
-        // onto the peer chain instead of extending its own fork forever.
+        // counts CONSECUTIVE structural refusals of inbound P2P blocks
+        // (multi-tip states, containment parent-count violations — genuine
+        // divergence evidence) and re-gates the block creator at the
+        // threshold so a node in a pathological state re-syncs onto the
+        // peer chain. Benign stale-tip races ("State parent X is not
+        // current tip Y") are NOT struck: fork choice (QCP-022) already
+        // adjudicated those blocks deterministic losers, and counting them
+        // caused a self-sustaining churn loop (live-measured 2026-10-19:
+        // every node ~22 re-gates / 2h17m from benign parallel production,
+        // blocking rate 20-40/min vs the 60/min target). The counter is
+        // reset whenever a peer block is accepted, so it measures true
+        // consecutive refusals. Join-time safety is independently covered
+        // by the startup mine-gate seed, the catch-up lag gate, and the
+        // peer-advanced fork-choice override.
         let fork_strikes_cell = std::sync::Arc::new(
             std::sync::OnceLock::<std::sync::Arc<std::sync::atomic::AtomicU64>>::new(),
         );
@@ -945,6 +955,12 @@ impl Node {
                                             "✅ Block {} successfully added to DAG via P2P",
                                             block.id
                                         );
+                                        // Accepted a peer block — this node is on the peer
+                                        // chain. Reset the fork-strike counter so it measures
+                                        // strictly consecutive refusals (its comment's intent).
+                                        if let Some(strikes) = fork_strikes_cell.get() {
+                                            strikes.store(0, std::sync::atomic::Ordering::Relaxed);
+                                        }
                                         // Relay newly accepted remote blocks through the canonical
                                         // P2P server so bootstrap-only topologies can fan them out
                                         // beyond the first receiving peer.
@@ -1094,21 +1110,45 @@ impl Node {
                                             Self::collect_missing_parent_ids(&block, &dag_clone)
                                                 .await;
                                         if missing_parents.is_empty() {
-                                            // Parent already known but NOT the current
-                                            // tip ("State parent X is not current tip Y")
-                                            // — fork evidence: the peer is mining a
-                                            // different branch. Count strikes; at the
-                                            // threshold, re-gate the block creator so
-                                            // mining pauses while the sync rounds pull
-                                            // the peer's chain (a node that mined solo
-                                            // before peers existed otherwise keeps
-                                            // extending its own fork forever —
-                                            // observed live in the 3-node run).
+                                            // Parent already known but the block was refused.
+                                            // Distinguish the two refusal classes:
+                                            //
+                                            // 1. "State parent X is not current tip Y" — the
+                                            //    block's parent exists locally but the tip
+                                            //    moved before the block arrived, and fork
+                                            //    choice (QCP-022) adjudicated the arriving
+                                            //    block a deterministic loser. This is
+                                            //    NORMAL parallel production in a symmetric
+                                            //    fleet (1s tick, propagation latency), not
+                                            //    fork evidence. Striking on it caused the
+                                            //    synchronized re-gate churn loop
+                                            //    (live-measured 2026-10-19); the real
+                                            //    solo-fork scenarios are covered by the
+                                            //    startup mine-gate seed, the catch-up lag
+                                            //    gate, and the peer-advanced override.
+                                            //    No strike; clear residual strikes so the
+                                            //    counter stays consecutive.
+                                            //
+                                            // 2. Structural refusals (multi-tip state,
+                                            //    containment parent-count violations, …) —
+                                            //    genuine divergence evidence: strike as
+                                            //    before, re-gating at the threshold.
                                             if details.contains("not current tip") {
-                                                let strikes = fork_strikes_cell
-                                                    .get_or_init(|| {
-                                                        Arc::new(std::sync::atomic::AtomicU64::new(0))
-                                                    });
+                                                if let Some(strikes) = fork_strikes_cell.get() {
+                                                    strikes.store(
+                                                        0,
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                    );
+                                                }
+                                                warn!(
+                                                    "Stale-tip race lost (fork choice adjudicated, \
+                                                     no strike): block {} — {}",
+                                                    block.id, details
+                                                );
+                                            } else {
+                                                let strikes = fork_strikes_cell.get_or_init(|| {
+                                                    Arc::new(std::sync::atomic::AtomicU64::new(0))
+                                                });
                                                 let n = strikes.fetch_add(
                                                     1,
                                                     std::sync::atomic::Ordering::Relaxed,
@@ -1126,9 +1166,9 @@ impl Node {
                                                         std::sync::atomic::Ordering::Relaxed,
                                                     );
                                                     error!(
-                                                        "Fork detected: {} consecutive \
-                                                         tip-mismatch rejections — mining \
-                                                         re-gated, waiting for peer-chain sync",
+                                                        "Fork detected: {} consecutive structural \
+                                                         rejections — mining re-gated, waiting for \
+                                                         peer-chain sync",
                                                         n
                                                     );
                                                 } else {
@@ -2301,6 +2341,12 @@ impl Node {
                 .await?;
         }
 
+        // Live producer-pipeline metrics, read by the /mining endpoint.
+        // Created unconditionally so the route reports honestly ("disabled")
+        // on nodes that never spawn a producer; the producer task receives
+        // another Arc of the same registry below.
+        let mining_status = Arc::new(crate::decoupled_producer::MiningStatus::new(4));
+
         if self.config.mining_enabled {
             if self.config.adaptive_mining_enabled {
                 info!("Spawning adaptive miner task...");
@@ -2396,6 +2442,10 @@ impl Node {
                 let shutdown_token = shutdown_token.clone();
                 let logging_config = self.config.logging.clone();
                 let mempool_batch_size = self.config.mempool_batch_size.unwrap_or(40000);
+                // Live pipeline metrics for the /mining endpoint. Created on
+                // the control plane so the route can read it; the producer
+                // task holds another Arc of the same registry.
+                let mining_status_for_producer = Arc::clone(&mining_status);
 
                 let _solo_miner_task_handle = join_set.spawn(async move {
                     debug!("[DEBUG] Spawning mining task");
@@ -2466,6 +2516,7 @@ impl Node {
                         shutdown_token,
                         Some(external_block_rx),
                         Some(sync_backlog),
+                        mining_status_for_producer,
                     );
                     let result = decoupled_producer.run().await;
                     // Convert to a simple error type that doesn't capture self
@@ -2499,6 +2550,7 @@ impl Node {
             transactions_rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             peak_mempool_size: peak_mempool_size.clone(),
             local_wallet_selection: Arc::new(tokio::sync::Mutex::new(())),
+            mining_status: Arc::clone(&mining_status),
         };
 
         // Create GraphQL context outside the async block
@@ -2578,6 +2630,8 @@ impl Node {
                     .route("/staking", get(handle_staking_stats))
                     .route("/governance", get(handle_governance_proposals))
                     .route("/stats", get(handle_network_stats))
+                    .route("/explorer/stats", get(handle_explorer_stats))
+                    .route("/mining", get(mining_status_handler))
                     .route("/airdrop", get(handle_airdrop_status))
                     .route("/bridge", get(handle_bridge_status))
                     .route("/tx/{hash}", get(get_tx_details))
@@ -3071,6 +3125,10 @@ struct AppState {
     /// rejected "Duplicate transaction"). Selection must be atomic with
     /// mempool insertion so each transfer sees the previous one's inputs.
     local_wallet_selection: Arc<tokio::sync::Mutex<()>>,
+    /// Live producer-pipeline metrics (candidates created, blocks mined,
+    /// last block age, sync backlog) exposed by `GET /mining`. Owned by the
+    /// control plane; the DecoupledProducer task bumps the same Arc.
+    mining_status: Arc<crate::decoupled_producer::MiningStatus>,
 }
 
 // --- API Error Handling ---
@@ -3538,7 +3596,7 @@ async fn transfer(
     let state_bytes_estimate: usize = (64 + 4) + 2 * (64 + 16 + 32) + 8;
     let fee = req
         .fee
-        .max(crate::transaction::MIN_TX_FLOOR_TOTAL(state_bytes_estimate));
+        .max(crate::transaction::min_tx_floor_total(state_bytes_estimate));
 
     // Serialize local-wallet UTXO selection against concurrent /transfer
     // calls: the read of pending mempool inputs and the mempool insert must
@@ -3739,7 +3797,7 @@ async fn delegate(
     let state_bytes_estimate: usize = (64 + 4) + 2 * (64 + 16 + 32) + 8;
     let fee = req
         .fee
-        .max(crate::transaction::MIN_TX_FLOOR_TOTAL(state_bytes_estimate));
+        .max(crate::transaction::min_tx_floor_total(state_bytes_estimate));
 
     let _selection_guard = state.local_wallet_selection.lock().await;
     let utxos_guard = state.utxos.read().await;
@@ -4631,6 +4689,72 @@ async fn handle_governance_proposals(
 
 /// Live network health and telemetry statistics from the metrics system and DAG
 /// state.
+/// GET /mining — live producer-pipeline phase for this node. Answers
+/// "is this node mining, and where in the pipeline is it?" without log
+/// grepping. Counters are per-process (reset on restart); `phase` is derived
+/// in the producer registry (sync-gated > producing > pending > stalled).
+async fn mining_status_handler(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let interval_ms = state
+        .config
+        .block_target_ms
+        .unwrap_or(state.config.target_block_time)
+        .max(1);
+    let (started, candidates, mined, last_block, backlog, workers) =
+        state.mining_status.snapshot();
+    let (last_reward, rewards_mined) = state.mining_status.reward_totals();
+    let current_height = crate::telemetry::get_consensus_health(&state.dag).latest_block_height;
+    let adaptive = state.config.adaptive_mining_enabled;
+    let phase = if !state.config.mining_enabled {
+        "disabled"
+    } else if adaptive {
+        "adaptive"
+    } else {
+        state.mining_status.phase(interval_ms, now)
+    };
+    let last_block_json = if last_block == 0 {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::from(last_block)
+    };
+    let last_age_json = if last_block == 0 {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::from(now.saturating_sub(last_block))
+    };
+    Ok(Json(serde_json::json!({
+        "validator_id": state.config.genesis_validator,
+        "producer_type": state.config.producer_type.clone().unwrap_or_else(|| "solo".to_string()),
+        "mining_enabled": state.config.mining_enabled,
+        "adaptive": adaptive,
+        "phase": phase,
+        "workers": workers,
+        "candidates_created": candidates,
+        "blocks_mined": mined,
+        "last_block_unix": last_block_json,
+        "last_block_age_secs": last_age_json,
+        "sync_backlog": backlog,
+        "process_start_unix": started,
+        "uptime_secs": now.saturating_sub(started),
+        "block_interval_ms": interval_ms,
+        "now_unix": now,
+        // Reward transparency: the coinbase pays the node's validator
+        // account (derived from its ML-DSA public key), not whichever
+        // desktop wallet happens to be viewing this endpoint.
+        "reward_address": state.wallet.address(),
+        "last_reward_base_units": last_reward.to_string(),
+        "rewards_mined_base_units": rewards_mined.to_string(),
+        "treasury_active": crate::treasury::treasury_active_at(current_height),
+        "treasury_activation_height": crate::treasury::TREASURY_ACTIVATION_HEIGHT,
+        "treasury_percent": crate::treasury::TREASURY_PERCENTAGE as u64,
+    })))
+}
+
 async fn handle_network_stats(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
@@ -4900,6 +5024,337 @@ async fn handle_network_stats(
         "peer_disconnects_24h": metrics.peer_disconnects_24h.load(std::sync::atomic::Ordering::Relaxed),
         "tip_count": metrics.tip_count.load(std::sync::atomic::Ordering::Relaxed),
         "tip_count_max_24h": metrics.tip_count_max_24h.load(std::sync::atomic::Ordering::Relaxed),
+    })))
+}
+
+/// Real explorer telemetry computed from the live DAG.
+///
+/// Every value is derived from persisted blocks, the live mempool, or node
+/// metrics — there are no synthetic placeholders. Coinbase transactions are
+/// reported separately from user transfers so "transaction" counts reflect
+/// actual value transfers rather than block rewards.
+#[derive(Default)]
+struct ExplorerWindowAcc {
+    blocks: u64,
+    transfers: u64,
+    coinbase_transactions: u64,
+    volume: u128,
+    senders: HashSet<String>,
+    difficulty_sum: u128,
+    difficulty_peak: u64,
+    inclusion_ms: Vec<u64>,
+    producers: HashMap<String, u64>,
+}
+
+fn explorer_latency_stats(mut samples: Vec<u64>) -> (Option<f64>, Option<f64>) {
+    if samples.is_empty() {
+        return (None, None);
+    }
+    samples.sort_unstable();
+    let sum: u128 = samples.iter().map(|v| *v as u128).sum();
+    let avg = sum as f64 / samples.len() as f64;
+    let mid = samples.len() / 2;
+    let median = if samples.len() % 2 == 0 {
+        (samples[mid - 1] as f64 + samples[mid] as f64) / 2.0
+    } else {
+        samples[mid] as f64
+    };
+    (Some(avg), Some(median))
+}
+
+async fn current_peer_count(state: &AppState) -> u64 {
+    if let Some(native) = &state.native_network {
+        return native.get_connected_peers().await.len() as u64;
+    }
+    let (response_sender, response_receiver) = oneshot::channel();
+    if state
+        .p2p_command_sender
+        .try_send(P2PCommand::GetConnectedPeers { response_sender })
+        .is_ok()
+    {
+        match timeout(
+            Duration::from_secs(1),
+            async { response_receiver.await.map(|peers| peers.len()) },
+        )
+        .await
+        {
+            Ok(count) => count.unwrap_or(0) as u64,
+            Err(_) => 0,
+        }
+    } else {
+        0
+    }
+}
+
+async fn handle_explorer_stats(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    const WINDOWS: [(&str, u64); 6] = [
+        ("1h", 3_600),
+        ("4h", 14_400),
+        ("24h", 86_400),
+        ("1W", 604_800),
+        ("1M", 2_592_000),
+        ("1Y", 31_536_000),
+    ];
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    let pending_map = {
+        let mempool = state.mempool.read().await;
+        mempool.get_transactions().await
+    };
+    let mempool_size = pending_map.len() as u64;
+    let mut pending: Vec<serde_json::Value> = pending_map
+        .values()
+        .filter(|tx| !tx.is_coinbase())
+        .map(|tx| {
+            serde_json::json!({
+                "id": &tx.id,
+                "sender": &tx.sender,
+                "receiver": &tx.receiver,
+                "amount": tx.amount.to_string(),
+                "fee": tx.fee.to_string(),
+                "kind": format!("{:?}", tx.transaction_kind).to_uppercase(),
+                "status": "pending",
+                "block_id": serde_json::Value::Null,
+                "block_height": 0,
+                "submitted_unix": tx.timestamp,
+                "included_unix": serde_json::Value::Null,
+                "age_secs": now.saturating_sub(tx.timestamp),
+                "latency_ms": serde_json::Value::Null,
+                "confirmations": 0,
+                "finalized": false,
+            })
+        })
+        .collect();
+    pending.sort_by(|a, b| {
+        let ta = a
+            .get("submitted_unix")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let tb = b
+            .get("submitted_unix")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        tb.cmp(&ta)
+    });
+    pending.truncate(10);
+
+    let mut windows: Vec<(&str, u64, ExplorerWindowAcc)> = WINDOWS
+        .iter()
+        .map(|(key, secs)| (*key, *secs, ExplorerWindowAcc::default()))
+        .collect();
+    let mut recent_confirmed: Vec<serde_json::Value> = Vec::new();
+    let mut difficulty_points: Vec<(u64, u64)> = Vec::new();
+    let mut latest_height = 0u64;
+    let mut latest_timestamp = 0u64;
+    let mut latest_difficulty = 0u64;
+    let mut chain_start: Option<u64> = None;
+
+    for entry in state.dag.blocks.iter() {
+        let block = entry.value();
+        let block_id = entry.key().clone();
+        let finalized = state
+            .dag
+            .finalized_blocks
+            .get(&block_id)
+            .map(|flag| *flag.value())
+            .unwrap_or(false);
+
+        if block.height >= latest_height {
+            latest_height = block.height;
+            latest_timestamp = block.timestamp;
+            latest_difficulty = block.difficulty;
+        }
+        chain_start = Some(match chain_start {
+            Some(start) => start.min(block.timestamp),
+            None => block.timestamp,
+        });
+        difficulty_points.push((block.height, block.difficulty));
+
+        let transfers: Vec<&Transaction> = block
+            .transactions
+            .iter()
+            .filter(|tx| !tx.is_coinbase())
+            .collect();
+        let coinbase_count = (block.transactions.len() - transfers.len()) as u64;
+
+        for (_, secs, acc) in windows.iter_mut() {
+            if block.timestamp < now.saturating_sub(*secs) {
+                continue;
+            }
+            acc.blocks += 1;
+            acc.coinbase_transactions += coinbase_count;
+            acc.difficulty_sum += block.difficulty as u128;
+            acc.difficulty_peak = acc.difficulty_peak.max(block.difficulty);
+            if !block.validator.is_empty() {
+                *acc.producers.entry(block.validator.clone()).or_default() += 1;
+            }
+            for tx in &transfers {
+                acc.transfers += 1;
+                acc.volume = acc.volume.saturating_add(tx.amount);
+                acc.senders.insert(tx.sender.clone());
+                acc.inclusion_ms.push(
+                    block
+                        .timestamp
+                        .saturating_sub(tx.timestamp)
+                        .saturating_mul(1000),
+                );
+            }
+        }
+
+        for tx in &transfers {
+            recent_confirmed.push(serde_json::json!({
+                "id": &tx.id,
+                "sender": &tx.sender,
+                "receiver": &tx.receiver,
+                "amount": tx.amount.to_string(),
+                "fee": tx.fee.to_string(),
+                "kind": format!("{:?}", tx.transaction_kind).to_uppercase(),
+                "status": if finalized { "finalized" } else { "confirmed" },
+                "block_id": &block_id,
+                "block_height": block.height,
+                "submitted_unix": tx.timestamp,
+                "included_unix": block.timestamp,
+                "age_secs": now.saturating_sub(block.timestamp),
+                "latency_ms": block
+                    .timestamp
+                    .saturating_sub(tx.timestamp)
+                    .saturating_mul(1000),
+                "finalized": finalized,
+            }));
+        }
+    }
+
+    for item in &mut recent_confirmed {
+        let height = item
+            .get("block_height")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        item["confirmations"] = serde_json::Value::from(
+            latest_height.saturating_sub(height).saturating_add(1),
+        );
+    }
+    recent_confirmed.sort_by(|a, b| {
+        let ta = a
+            .get("included_unix")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let tb = b
+            .get("included_unix")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        tb.cmp(&ta)
+    });
+    recent_confirmed.truncate(25);
+
+    difficulty_points.sort_by_key(|(height, _)| *height);
+    let difficulty_start = difficulty_points.len().saturating_sub(60);
+    let difficulty_series: Vec<serde_json::Value> = difficulty_points[difficulty_start..]
+        .iter()
+        .map(|(height, difficulty)| {
+            serde_json::json!({ "height": height, "difficulty": difficulty })
+        })
+        .collect();
+
+    let live_difficulty = state.dag.get_current_difficulty().await;
+    let current_difficulty = if live_difficulty > 0 {
+        live_difficulty
+    } else {
+        latest_difficulty
+    };
+
+    let mut windows_json = serde_json::Map::new();
+    for (key, secs, mut acc) in windows {
+        let cutoff = now.saturating_sub(secs);
+        let effective_since = chain_start.map_or(cutoff, |start| start.max(cutoff));
+        let covered_secs = now.saturating_sub(effective_since).max(1);
+        let avg_difficulty = if acc.blocks > 0 {
+            acc.difficulty_sum as f64 / acc.blocks as f64
+        } else {
+            0.0
+        };
+        let (avg_inclusion_ms, median_inclusion_ms) =
+            explorer_latency_stats(std::mem::take(&mut acc.inclusion_ms));
+        let total_transactions = acc.transfers.saturating_add(acc.coinbase_transactions);
+        let unique_senders = acc.senders.len() as u64;
+        let mut producers: Vec<(String, u64)> = acc.producers.into_iter().collect();
+        producers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let top_producers: Vec<serde_json::Value> = producers
+            .into_iter()
+            .take(10)
+            .map(|(validator, blocks)| {
+                serde_json::json!({
+                    "validator": validator,
+                    "blocks": blocks,
+                    "share": if acc.blocks > 0 {
+                        blocks as f64 / acc.blocks as f64
+                    } else {
+                        0.0
+                    },
+                })
+            })
+            .collect();
+
+        windows_json.insert(
+            key.to_string(),
+            serde_json::json!({
+                "seconds": secs,
+                "since_unix": effective_since,
+                "covered_secs": covered_secs,
+                "blocks": acc.blocks,
+                "transfers": acc.transfers,
+                "coinbase_transactions": acc.coinbase_transactions,
+                "total_transactions": total_transactions,
+                "volume_base_units": acc.volume.to_string(),
+                "unique_senders": unique_senders,
+                "avg_transfer_tps": acc.transfers as f64 / covered_secs as f64,
+                "avg_total_tps": total_transactions as f64 / covered_secs as f64,
+                "avg_difficulty": avg_difficulty,
+                "peak_difficulty": acc.difficulty_peak,
+                "avg_inclusion_ms": avg_inclusion_ms,
+                "median_inclusion_ms": median_inclusion_ms,
+                "top_producers": top_producers,
+            }),
+        );
+    }
+
+    let health = crate::telemetry::get_consensus_health(&state.dag);
+    let metrics = crate::metrics::get_global_metrics();
+    let peer_count = current_peer_count(&state).await;
+    let chain_start_unix = chain_start.unwrap_or(latest_timestamp);
+    let chain_age_secs = now.saturating_sub(chain_start_unix);
+    let target_block_ms = state
+        .config
+        .block_target_ms
+        .unwrap_or(state.config.target_block_time)
+        .max(1);
+
+    Ok(Json(serde_json::json!({
+        "now_unix": now,
+        "height": latest_height,
+        "latest_block_unix": latest_timestamp,
+        "latest_block_age_secs": now.saturating_sub(latest_timestamp),
+        "chain_start_unix": chain_start_unix,
+        "chain_age_secs": chain_age_secs,
+        "difficulty": current_difficulty,
+        "target_block_ms": target_block_ms,
+        "avg_block_interval_ms": health.avg_block_interval * 1000.0,
+        "tps_current": metrics.tps_current.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0,
+        "tps_average_1h": metrics.tps_average_1h.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0,
+        "finality_ms": metrics.finality_time_ms.load(std::sync::atomic::Ordering::Relaxed),
+        "hash_rate_hps": metrics.hash_rate_thousandths.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0,
+        "mempool_size": mempool_size,
+        "peer_count": peer_count,
+        "validator_count": state.dag.validators.len() as u64,
+        "difficulty_series": difficulty_series,
+        "pending_transactions": pending,
+        "recent_transactions": recent_confirmed,
+        "windows": windows_json,
     })))
 }
 
@@ -5780,7 +6235,10 @@ async fn jsonrpc_handler(
                             .into_response();
                     }
 
-                    let _claim_amount = 1_000 * crate::Q_SCALE;
+                    // Advertised amount matches what the faucet path mints
+                    // (100 QNTO); the old `_claim_amount` literal said 1,000
+                    // but was never used and misled API consumers.
+                    let _claim_amount = 100 * crate::Q_SCALE;
                     match crate::rpc_backend::handle_request_faucet_funds(
                         &state.wallet,
                         &state.utxos,
@@ -5937,7 +6395,7 @@ async fn jsonrpc_handler(
                 "hash": format!("0x{:064x}", height),
                 "transactions": txs,
                 "gasLimit": "0x1c9c380",
-                "timestamp": format!("0x{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+                "timestamp": format!("0x{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs())
             })
         }
         _ => {
@@ -6141,5 +6599,41 @@ mod rotate_tests {
             2
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod explorer_tests {
+    use super::explorer_latency_stats;
+
+    #[test]
+    fn latency_stats_empty_is_none() {
+        assert_eq!(explorer_latency_stats(Vec::new()), (None, None));
+    }
+
+    #[test]
+    fn latency_stats_single_sample() {
+        assert_eq!(explorer_latency_stats(vec![250]), (Some(250.0), Some(250.0)));
+    }
+
+    #[test]
+    fn latency_stats_odd_count_median_is_middle() {
+        let (avg, median) = explorer_latency_stats(vec![300, 100, 200]);
+        assert_eq!(avg, Some(200.0));
+        assert_eq!(median, Some(200.0));
+    }
+
+    #[test]
+    fn latency_stats_even_count_median_averages_two_middle() {
+        let (avg, median) = explorer_latency_stats(vec![400, 100, 300, 200]);
+        assert_eq!(avg, Some(250.0));
+        assert_eq!(median, Some(250.0));
+    }
+
+    #[test]
+    fn latency_stats_median_is_independent_of_input_order() {
+        let (avg, median) = explorer_latency_stats(vec![900, 100, 500, 300, 700]);
+        assert_eq!(avg, Some(500.0));
+        assert_eq!(median, Some(500.0));
     }
 }

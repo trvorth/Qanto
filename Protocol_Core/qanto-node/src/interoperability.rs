@@ -1043,7 +1043,7 @@ impl InteroperabilityCoordinator {
                 let challenge_key = format!("challenge:{}:{}", bridge_id, proof.data.len());
                 let current_time = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .unwrap_or_default()
                     .as_secs();
 
                 // Store challenge period start time
@@ -1918,7 +1918,7 @@ impl InteroperabilityCoordinator {
         // Timestamp validation (not too old, not too far in future)
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
 
         if message.timestamp < current_time.saturating_sub(3600) {

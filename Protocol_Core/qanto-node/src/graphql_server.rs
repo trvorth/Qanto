@@ -427,9 +427,15 @@ pub async fn start_graphql_server(
     let schema = create_schema(context);
     let app = create_graphql_router(schema);
 
-    let mut addr = String::with_capacity(8 + port.to_string().len());
-    addr.push_str("0.0.0.0:");
-    addr.push_str(&port.to_string());
+    // Loopback by default: the GraphQL API has no authentication layer, so
+    // exposing it on all interfaces must be an explicit operator decision.
+    // Override with QANTO_GRAPHQL_BIND (e.g. "0.0.0.0:8081") when a reverse
+    // proxy with auth fronts it.
+    let bind_host = std::env::var("QANTO_GRAPHQL_BIND")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| format!("127.0.0.1:{port}"));
+    let addr = bind_host;
     info!("Starting GraphQL server on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;

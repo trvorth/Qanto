@@ -112,12 +112,12 @@ impl Transaction {
                 .iter()
                 .map(|o| o.address.len() + std::mem::size_of::<u128>() + 32)
                 .sum::<usize>();
-        MIN_TX_FLOOR_TOTAL(state_bytes)
+        min_tx_floor_total(state_bytes)
     }
 }
 
 /// Pure helper: floor + storage component for a state size in bytes.
-pub fn MIN_TX_FLOOR_TOTAL(state_bytes: usize) -> u128 {
+pub fn min_tx_floor_total(state_bytes: usize) -> u128 {
     MIN_TX_FEE
         .saturating_add(
             (state_bytes as u128).saturating_mul(STORAGE_FEE_RATE_PER_BYTE),
@@ -1285,7 +1285,7 @@ impl Transaction {
                 // nonzero; estimating it keeps the gate a tight lower
                 // bound without over-charging coin-splitting txs).
                 + 2 * (64 + std::mem::size_of::<u128>() + 32);
-            let floor = MIN_TX_FLOOR_TOTAL(state_bytes);
+            let floor = min_tx_floor_total(state_bytes);
             if fee < floor {
                 return Err(TransactionError::InvalidStructure(format!(
                     "Transaction fee {} is below required fee {} (floor + storage for {} state bytes)",

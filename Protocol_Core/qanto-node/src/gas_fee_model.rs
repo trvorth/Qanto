@@ -156,7 +156,7 @@ impl CongestionMetrics {
         self.current_tps.store(tps, Ordering::Relaxed);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         self.last_update.store(now, Ordering::Relaxed);
     }

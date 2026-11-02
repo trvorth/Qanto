@@ -1656,7 +1656,7 @@ impl PrivacyEngine {
             obfuscation_techniques,
             creation_timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
             expiry_timestamp: None,
         })
@@ -1746,7 +1746,7 @@ impl PrivacyEngine {
             anonymity_proof,
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
         };
 

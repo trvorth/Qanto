@@ -134,6 +134,12 @@ pub enum RecordError {
         expected: WireType,
         actual: WireType,
     },
+    /// The operation exists but its implementation is not wired up yet.
+    /// Used instead of panicking (`unimplemented!()`) on paths reachable
+    /// from untrusted input — a decoder must never abort the node.
+    Unimplemented {
+        operation: &'static str,
+    },
 }
 
 impl fmt::Display for RecordError {

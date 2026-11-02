@@ -600,7 +600,7 @@ impl BlockTimingCoordinator {
 
             let now_us = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_micros() as u64;
             self.last_adjustment_time.store(now_us, Ordering::Relaxed);
 
@@ -681,7 +681,7 @@ impl BlockTimingCoordinator {
     pub fn record_block_completion(&self) {
         let now_us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_micros() as u64;
 
         let last_time = self.last_block_time.swap(now_us, Ordering::Relaxed);
@@ -753,7 +753,7 @@ impl BlockTimingCoordinator {
             actual_bps: self.actual_bps.load(Ordering::Relaxed),
             system_timestamp_us: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_micros() as u64,
         }
     }
@@ -886,7 +886,7 @@ pub mod timing_utils {
     pub fn current_time_us() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_micros() as u64
     }
 

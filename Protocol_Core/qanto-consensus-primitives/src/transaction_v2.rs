@@ -194,8 +194,40 @@ impl TransactionEnvelopeV2 {
             });
         }
 
-        // TODO: Actual ML-DSA-65 signature verification would go here
-        // For now, we trust the envelope structure
+        // Signature verification (real ML-DSA-65): the signing record's
+        // field 3 carries the ML-DSA-65 signature over the canonical body
+        // bytes, made with the key whose public half is field 2. Enforce
+        // the exact FIPS 204 ML-DSA-65 parameter sizes, then verify. This
+        // deliberately replaces an earlier stub that trusted the envelope
+        // structure without verifying the signature.
+        const ML_DSA_65_SIGNATURE_LENGTH: usize = 3309;
+        let signing_sig_field = decoded_signing
+            .field(3)
+            .ok_or(crate::record::RecordError::MissingRequiredField { field_id: 3 })?;
+        let signature = signing_sig_field.as_bytes()?;
+        if signature.len() != ML_DSA_65_SIGNATURE_LENGTH {
+            return Err(crate::record::RecordError::InvalidValue {
+                field_id: 3,
+                error: crate::record::ValueError::IncorrectLength {
+                    wire_type: crate::record::WireType::Bytes,
+                    expected: ML_DSA_65_SIGNATURE_LENGTH,
+                    actual: signature.len(),
+                },
+            });
+        }
+        let signature = dilithium::DilithiumSignature::from_slice(signature);
+        if !dilithium::DilithiumKeyPair::verify(
+            &pubkey_array,
+            &signature,
+            &self.body_bytes,
+            b"",
+            dilithium::ML_DSA_65,
+        ) {
+            return Err(crate::record::RecordError::InvalidValue {
+                field_id: 3,
+                error: crate::record::ValueError::VerificationFailed,
+            });
+        }
 
         Ok(TxIdV2::from_hash(body_hash))
     }
@@ -215,9 +247,13 @@ impl TransactionEnvelopeV2 {
             .field(2)
             .ok_or(crate::record::RecordError::MissingRequiredField { field_id: 2 })?;
 
-        // For now, return a placeholder - full decode requires SequenceView iteration
-        // This would reconstruct body_bytes, signing from the envelope
-        unimplemented!("Full decode implementation requires SequenceView iteration")
+        // Full decode requires SequenceView iteration to reconstruct the
+        // body bytes and signing record. Fail closed with a typed error
+        // instead of panicking: this decode is reachable from untrusted
+        // wire input and must never abort the node.
+        Err(crate::record::RecordError::Unimplemented {
+            operation: "TransactionEnvelopeV2::decode (requires SequenceView iteration)",
+        })
     }
 }
 
@@ -233,5 +269,7 @@ pub fn sign_transaction_body_v2(
     _chain_id: u32,
     _schema: SchemaVersion,
 ) -> Result<TransactionSigningV2, crate::record::RecordError> {
+    // Test-only placeholder that is never called; cfg(test) so it cannot
+    // affect production.
     unimplemented!("Tests should use qanto_core::qanto_native_crypto::QantoKeyPair directly")
 }

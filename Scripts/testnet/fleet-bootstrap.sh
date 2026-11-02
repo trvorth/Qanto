@@ -21,11 +21,13 @@ set -euo pipefail
 
 FLEET="${FLEET_DIR:-$HOME/.hermes/testnet-fleet}"
 REPO="${QANTO_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}"
-BIN="$REPO/target/release/qanto"
+# Verified node copy — see fleet-build.sh for why target/release/qanto is not
+# safe to launch directly (the wallet build rewrites it).
+BIN="${QANTO_NODE_BIN:-$FLEET/bin/qanto-node}"
 WALLET_BIN="$REPO/target/release/qantowallet"
 GENESIS_BIN="$REPO/target/release/genesis_manifest"
 
-if [ ! -x "$BIN" ]; then echo "release binary missing: $BIN (cargo build --release --bins)" >&2; exit 1; fi
+if [ ! -x "$BIN" ]; then echo "node binary missing: $BIN (run Scripts/testnet/fleet-build.sh)" >&2; exit 1; fi
 if [ -z "${WALLET_PASSWORD:-}" ]; then echo "WALLET_PASSWORD env required" >&2; exit 1; fi
 
 WIPE=0
@@ -37,13 +39,19 @@ if [ "$WIPE" = "1" ]; then
   for n in nodeA nodeB nodeC; do
     rm -rf "$FLEET/$n/data" "$FLEET/$n/db" "$FLEET/$n/wallet" "$FLEET/$n/config" "$FLEET/$n"/*.key "$FLEET/$n"/wallet_info* 2>/dev/null || true
   done
-  rm -f "$FLEET/genesis.json" 2>/dev/null || true
+  rm -f "$FLEET/genesis.json" "$FLEET/manifest.hash" 2>/dev/null || true
   echo "wiped node state"
 fi
 
-declare -A API_PORT=( [nodeA]=8181 [nodeB]=8183 [nodeC]=8185 )
-declare -A P2P_PORT=( [nodeA]=31303 [nodeB]=31304 [nodeC]=31305 )
-declare -A GRPC_PORT=( [nodeA]=51051 [nodeB]=51052 [nodeC]=51053 )
+# Plain parallel arrays only — macOS ships bash 3.2 (no declare -A), same
+# discipline fleet-launch.sh documents for the launch script.
+API_PORTS="nodeA:8181 nodeB:8183 nodeC:8185"
+P2P_PORTS="nodeA:31303 nodeB:31304 nodeC:31305"
+GRPC_PORTS="nodeA:51051 nodeB:51052 nodeC:51053"
+
+api_port_of() { echo "$API_PORTS" | tr ' ' '\n' | grep "^$1:" | cut -d: -f2; }
+p2p_port_of() { echo "$P2P_PORTS" | tr ' ' '\n' | grep "^$1:" | cut -d: -f2; }
+grpc_port_of() { echo "$GRPC_PORTS" | tr ' ' '\n' | grep "^$1:" | cut -d: -f2; }
 
 # ---- Step 1: wallets (idempotent) -------------------------------------------
 for n in nodeA nodeB nodeC; do
@@ -53,9 +61,11 @@ for n in nodeA nodeB nodeC; do
       && echo "$n: wallet generated"
   fi
   if [ ! -f "$d/wallet_info.txt" ]; then
+    # --validator: build_genesis.py needs the ML-DSA-65 "Validator Public Key"
+    # and chain-scoped "Validator Id" alongside the public address.
     (cd "$d" && WALLET_PASSWORD="$WALLET_PASSWORD" "$WALLET_BIN" show -o wallet_info.txt \
-      -w wallet.key --keys) 2>/dev/null || \
-    (cd "$d" && WALLET_PASSWORD="$WALLET_PASSWORD" "$WALLET_BIN" show -w wallet.key --keys > wallet_info.txt) \
+      -w wallet.key --keys --validator) 2>/dev/null || \
+    (cd "$d" && WALLET_PASSWORD="$WALLET_PASSWORD" "$WALLET_BIN" show -w wallet.key --keys --validator > wallet_info.txt) \
       && echo "$n: wallet info captured"
   fi
 done
@@ -69,9 +79,15 @@ if [ ! -f "$FLEET/genesis.json" ]; then
 fi
 
 # Manifest hash pinned into every config.
+EXPECTED_MANIFEST=$("$GENESIS_BIN" "$FLEET/genesis.json" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1)
+if [ -f "$FLEET/manifest.hash" ] && [ "$(head -1 "$FLEET/manifest.hash")" != "$EXPECTED_MANIFEST" ]; then
+  # Stale manifest pinned to a different (e.g. wiped) genesis — rebuild.
+  echo "manifest.hash mismatch: rebuilding stale manifest"
+  rm -f "$FLEET/manifest.hash"
+fi
 if [ ! -f "$FLEET/manifest.hash" ]; then
-  "$GENESIS_BIN" "$FLEET/genesis.json" > "$FLEET/manifest.hash" 2>/dev/null \
-    || "$GENESIS_BIN" "$FLEET/genesis.json" | grep -oE '[0-9a-f]{64}' | head -1 > "$FLEET/manifest.hash"
+  # genesis_manifest prints a labeled line; config wants the bare hex hash.
+  "$GENESIS_BIN" "$FLEET/genesis.json" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1 > "$FLEET/manifest.hash"
   echo "manifest hash: $(cat "$FLEET/manifest.hash" | head -1)"
 fi
 
@@ -83,10 +99,11 @@ for n in nodeA nodeB nodeC; do
       HMAC_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
     fi
     python3 "$REPO/scripts/testnet/make_config.py" \
-      --genesis "$FLEET/genesis.json" \
-      --manifest "$(cat "$FLEET/manifest.hash" | head -1)" \
-      --api "${API_PORT[$n]}" --p2p "${P2P_PORT[$n]}" --grpc "${GRPC_PORT[$n]}" \
-      --peers "nodeB=${P2P_PORT[nodeB]},nodeC=${P2P_PORT[nodeC]}" \
+    --template "$FLEET/default-config.toml" \
+    --manifest "$(cat "$FLEET/manifest.hash" | head -1)" \
+    --validator-id "$(grep 'Validator Id (chain 1234):' "$d/wallet_info.txt" | awk -F': ' '{print $NF}')" \
+    --api "$(api_port_of "$n")" --p2p "$(p2p_port_of "$n")" --grpc "$(grpc_port_of "$n")" \
+      --peers "nodeB=$(p2p_port_of nodeB),nodeC=$(p2p_port_of nodeC)" \
       --out "$d/config.toml"
     echo "$n: config written"
   fi

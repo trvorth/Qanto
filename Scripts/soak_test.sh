@@ -122,10 +122,10 @@ PIDS=()
 
 log_info "Pre-generating shared wallet for nodes..."
 SHARED_WALLET="${DATA_ROOT}/shared_wallet.key"
-WALLET_PASSWORD="" "$QANTO_BIN" generate-wallet --output "$SHARED_WALLET" >/dev/null
+WALLET_PASSWORD="" QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 "$QANTO_BIN" generate-wallet --output "$SHARED_WALLET" >/dev/null
 
 # Extract the wallet address
-GENESIS_ADDR=$(WALLET_PASSWORD="" "$GET_ADDRESS_BIN" --wallet "$SHARED_WALLET" | awk '{print $3}')
+GENESIS_ADDR=$(WALLET_PASSWORD="" QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 "$GET_ADDRESS_BIN" --wallet "$SHARED_WALLET" | awk '{print $3}')
 log_ok "Shared Wallet Address: ${GENESIS_ADDR}"
 
 for i in $(seq 0 $((NODE_COUNT - 1))); do
@@ -307,7 +307,7 @@ get_current_tps() {
 }
 
 # --- Main soak loop ---
-TOTAL_SECS=$(python3 -c "print(int(float('${DURATION_HOURS}') * 3600))")
+TOTAL_SECS=$(python3 -c "import sys; print(int(float(sys.argv[1]) * 3600))" "$DURATION_HOURS")
 START_TIME=$(date +%s)
 LAST_REPORT=0
 

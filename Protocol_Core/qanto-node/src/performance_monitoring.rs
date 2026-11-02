@@ -171,7 +171,7 @@ impl PerformanceMonitor {
         let initial_snapshot = PerformanceSnapshot {
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
             memory_usage_mb: 0,
             cpu_utilization: 0,
@@ -268,7 +268,7 @@ impl PerformanceMonitor {
 
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
 
         // Collect system metrics

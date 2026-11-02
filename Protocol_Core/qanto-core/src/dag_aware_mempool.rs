@@ -320,7 +320,7 @@ impl DAGAwareMempool {
             tx.calculate_priority(
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .unwrap()
+                    .unwrap_or_default()
                     .as_secs(),
             );
 
@@ -498,7 +498,7 @@ impl DAGAwareMempool {
     ) -> Result<usize, DAGMempoolError> {
         let current_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         let cutoff_time = current_time.saturating_sub(max_age_secs);
 

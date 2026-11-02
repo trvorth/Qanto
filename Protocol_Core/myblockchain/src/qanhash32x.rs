@@ -66,6 +66,25 @@ static KECCAK_ROUND_CONSTANTS: [u64; KECCAK_ROUNDS] = [
 ];
 
 /// A high-performance, quantum-resistant hash function.
+///
+/// # Security note (audited 2026-10)
+///
+/// This is a custom construction: unpadded Keccak-f[1600] absorption
+/// (rate 136 bytes), 16 homebrew folding rounds, then squeeze. Because the
+/// final partial chunk is zero-extended and the input length is never
+/// absorbed, `qanhash32x(M)` collides with `qanhash32x(M || 0x00…)` for any
+/// message whose length is not a multiple of 136 bytes.
+///
+/// Qanto mitigates this at the encoding layer: canonical records are
+/// strictly length-framed and the decoder rejects trailing bytes
+/// (`RecordError::TrailingBytes`), so colliding encodings cannot be
+/// presented as valid canonical messages. The hash remains a custom,
+/// unanalyzed construction, NOT a substitute for a standard sponge.
+///
+/// The migration path is implemented and KAT-tested in
+/// `qanto-consensus-primitives::hash::HashSuiteV2::SHA3_256` (suite code
+/// `0x0002`). Activating it is a genesis/parameter change (QIP-002) and is
+/// deliberately NOT active on the current testnet.
 pub fn qanhash32x(input: &[u8]) -> Hash32 {
     let mut state = [0u64; 25];
     let rate_in_bytes = 136;

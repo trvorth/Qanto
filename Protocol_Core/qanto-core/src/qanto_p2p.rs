@@ -19,9 +19,8 @@ use anyhow::{anyhow, Result};
 use bincode::{deserialize, serialize};
 use bytes::Bytes;
 use dashmap::DashMap;
-use ml_kem::{EncodedSizeUser, KemCore, MlKem768};
 use my_blockchain::{qanto_hash, qanto_standalone::hash::QantoHash};
-use rand::{rngs::OsRng, thread_rng, Rng};
+use rand::{thread_rng, Rng};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{
@@ -55,7 +54,7 @@ const MAX_CONNECTIONS: usize = 2000; // Increased from 1000 for higher throughpu
 const CONNECTION_TIMEOUT: u64 = 15; // Reduced from 30 for faster connection establishment
 const HEARTBEAT_INTERVAL: u64 = 5; // Reduced from 10 for faster peer discovery
 const MAX_MESSAGE_SIZE: usize = 32 * 1024 * 1024; // Increased from 16MB to 32MB for larger blocks
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 
 // New constants for high-throughput optimization
 #[allow(dead_code)]
@@ -260,8 +259,6 @@ pub struct HandshakeMessage {
     pub timestamp: u64,
     /// List of capabilities supported by the peer
     pub capabilities: Vec<String>,
-    /// Kyber768 public key for hybrid encryption
-    pub kyber768_public_key: Vec<u8>,
 }
 
 /// Message for peer discovery and network topology sharing
@@ -497,8 +494,13 @@ impl QantoP2P {
     )> {
         let (mut reader, mut writer) = stream.into_split();
 
-        let (_kyber_dk, kyber_ek) = MlKem768::generate(&mut OsRng);
-
+        // NOTE: this legacy TCP layer is PLAINTEXT and UNAUTHENTICATED.
+        // Earlier versions generated an ML-KEM-768 keypair here and
+        // advertised "encryption:kyber768", but the decapsulation key was
+        // discarded and no ciphertext was ever exchanged — the claim was
+        // false. Removed rather than faked; the consensus node uses the
+        // libp2p transport (Noise + Yamux) in qanto-node/src/p2p.rs for
+        // real encrypted peer connectivity.
         let handshake = HandshakeMessage {
             version: PROTOCOL_VERSION,
             node_id,
@@ -507,10 +509,9 @@ impl QantoP2P {
                 let mut caps = vec!["qanto-v1".to_string()];
                 // Always advertise zstd frame support for Block/Transaction payloads
                 caps.push("compression:zstd".to_string());
-                caps.push("encryption:kyber768".to_string());
+                caps.push("transport:plaintext-tcp-legacy".to_string());
                 caps
             },
-            kyber768_public_key: kyber_ek.as_bytes().to_vec(),
         };
 
         let message = NetworkMessage {

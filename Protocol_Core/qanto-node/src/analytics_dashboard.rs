@@ -341,7 +341,7 @@ impl AnalyticsDashboard {
 
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         let recent_blocks: Vec<_> = dag
             .blocks
@@ -404,7 +404,7 @@ impl AnalyticsDashboard {
         // Calculate current TPS from recent blocks
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         let recent_blocks: Vec<_> = dag
             .blocks
@@ -637,7 +637,7 @@ impl AnalyticsDashboard {
         let _network_data = NetworkDataPoint {
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
             transaction_volume: 1000.0,
             network_congestion: 0.3,
@@ -751,7 +751,7 @@ impl AnalyticsDashboard {
                 let block_time = entry.value().timestamp;
                 let current_time = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .unwrap_or_default()
                     .as_secs();
                 current_time - block_time < 86400 // 24 hours
             })
@@ -773,7 +773,7 @@ impl AnalyticsDashboard {
                 let block_time = entry.value().timestamp;
                 let current_time = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .unwrap_or_default()
                     .as_secs();
                 current_time - block_time < 86400 // 24 hours
             })

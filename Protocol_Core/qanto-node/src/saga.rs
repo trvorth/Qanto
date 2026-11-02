@@ -985,7 +985,7 @@ impl CognitiveAnalyticsEngine {
                     confidence_threshold: SECURITY_CONFIDENCE_THRESHOLD,
                     last_updated: SystemTime::now()
                         .duration_since(UNIX_EPOCH)
-                        .unwrap()
+                        .unwrap_or_default()
                         .as_secs(),
                 },
             );
@@ -2629,7 +2629,7 @@ impl SecurityMonitor {
     fn get_recent_blocks(&self, dag: &QantoDAG) -> Vec<QantoBlock> {
         let cutoff_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs()
             .saturating_sub(1800); // last 30 mins
 

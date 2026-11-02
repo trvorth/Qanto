@@ -28,21 +28,19 @@ impl QantoCsprng {
         }
     }
 
-    /// Create a new CSPRNG from entropy.
+    /// Create a new CSPRNG from OS entropy.
+    ///
+    /// Uses the operating system's entropy source. Previous versions seeded
+    /// exclusively from wall-clock time and PID — an offline-brute-forceable
+    /// seed — while still advertising `CryptoRng`. That marker has been
+    /// removed and this constructor is now OS-backed.
     pub fn from_entropy() -> Self {
+        use rand::RngCore;
         let mut entropy = [0u8; 32];
-        // Gather entropy from system time and other sources
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let nanos = now.as_nanos() as u64;
-        entropy[..8].copy_from_slice(&nanos.to_le_bytes());
-        entropy[8..12].copy_from_slice(&now.subsec_nanos().to_le_bytes());
-        entropy[12..20].copy_from_slice(&now.as_secs().to_le_bytes());
-        entropy[20..24].copy_from_slice(&(std::process::id() as u32).to_le_bytes());
-        entropy[24..32].copy_from_slice(&(now.as_millis() as u64).to_le_bytes());
+        rand::rngs::OsRng.fill_bytes(&mut entropy);
 
-        // Mix with additional entropy
+        // Mix once through the native hash so the internal state is never a
+        // verbatim copy of the OS bytes.
         let mixed = qanhash32x(&entropy);
 
         Self::new(&mixed)
@@ -118,7 +116,11 @@ impl rand::RngCore for QantoCsprng {
     }
 }
 
-impl rand::CryptoRng for QantoCsprng {}
+// NOTE: QantoCsprng deliberately does NOT implement `rand::CryptoRng`.
+// Its construction is deterministic given a seed and it exists for
+// deterministic-mining test paths; the CryptoRng marker previously misled
+// callers into treating it as a cryptographically secure source. Use
+// `rand::rngs::OsRng` for any security-sensitive randomness.
 
 // Thread-local Qanto CSPRNG for convenience.
 // (plain comment: rustdoc does not document macro invocations)

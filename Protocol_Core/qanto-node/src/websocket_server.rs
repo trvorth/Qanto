@@ -222,7 +222,7 @@ impl WebSocketServerState {
     pub async fn broadcast_balance_update(&self, address: String, balance: u128) {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
         let event = BalanceEvent {
             address,
@@ -247,7 +247,7 @@ impl WebSocketServerState {
             block: block.clone(),
             timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
         };
 
@@ -269,7 +269,7 @@ impl WebSocketServerState {
             data: Box::new(data.clone()),
             timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
         };
 
@@ -320,7 +320,7 @@ impl WebSocketServerState {
         let count = clients.len();
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
 
         if count == 0 {
@@ -345,7 +345,7 @@ impl WebSocketServerState {
     pub async fn cleanup_stale_connections(&self, max_age_seconds: u64) -> usize {
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
 
         let mut clients = self.clients.write().await;
@@ -372,7 +372,7 @@ impl WebSocketServerState {
         if let Some(client) = self.clients.write().await.remove(client_id) {
             let current_time = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs();
             let duration = current_time.saturating_sub(client.connected_at);
             info!("Client {} disconnected after {}s", client_id, duration);
@@ -430,7 +430,7 @@ async fn handle_websocket(socket: WebSocket, state: WebSocketServerState) {
         filters: HashMap::new(),
         connected_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs(),
     };
 
@@ -535,7 +535,7 @@ async fn handle_websocket(socket: WebSocket, state: WebSocketServerState) {
                         data: Box::new(analytics_data),
                         timestamp: std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap()
+                            .unwrap_or_default()
                             .as_secs(),
                     };
                     if let Err(e) = send_message(&mut sender, &message).await {
@@ -575,7 +575,7 @@ async fn handle_websocket(socket: WebSocket, state: WebSocketServerState) {
                         alert,
                         timestamp: std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap()
+                            .unwrap_or_default()
                             .as_secs(),
                     };
                     if let Err(e) = send_message(&mut sender, &message).await {
@@ -592,7 +592,7 @@ async fn handle_websocket(socket: WebSocket, state: WebSocketServerState) {
                         block,
                         timestamp: std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap()
+                            .unwrap_or_default()
                             .as_secs(),
                     };
                     if let Err(e) = send_message(&mut sender, &message).await {
@@ -610,7 +610,7 @@ async fn handle_websocket(socket: WebSocket, state: WebSocketServerState) {
                         status: "confirmed".to_string(),
                         timestamp: std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap()
+                            .unwrap_or_default()
                             .as_secs(),
                     };
                     if let Err(e) = send_message(&mut sender, &message).await {

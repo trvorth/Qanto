@@ -86,3 +86,45 @@ Real-time subscriptions:
 | `/supply/circulating` | GET | Circulating supply |
 | `/supply/total` | GET | Total supply (21B) |
 | `/supply/max` | GET | Max supply (21B) |
+
+## Node Observability API
+
+**Endpoint**: `http://127.0.0.1:8081` (the node's configured `api_address`)
+
+These routes are served by the node's HTTP API at the root (no `/api/v1`
+prefix). Every value is derived from persisted blocks, the live mempool, or
+node metrics — the desktop wallet's Mining and Nodes views consume them.
+
+### `GET /mining`
+
+Live producer-pipeline status for this node.
+
+| Field | Description |
+|-------|-------------|
+| `phase` | `disabled` \| `adaptive` \| `sync-gated` \| `producing` \| `pending` \| `stalled` |
+| `candidates_created` | Block candidates built by this process |
+| `blocks_mined` | Blocks mined by this process |
+| `last_block_unix` / `last_block_age_secs` | Age of the most recent mined block |
+| `sync_backlog` | Parked sync blocks gating production (`0` = clear) |
+| `last_reward_base_units` / `rewards_mined_base_units` | Coinbase reward of the last block / per-process total |
+| `reward_address` | Validator address that receives the coinbase |
+| `treasury_active` / `treasury_activation_height` / `treasury_percent` | Treasury routing state |
+
+### `GET /explorer/stats`
+
+Explorer telemetry. Top-level fields include `height`, `difficulty`,
+`mempool_size`, `peer_count`, `validator_count`, `tps_current`,
+`finality_ms`, `difficulty_series`, `pending_transactions`,
+`recent_transactions`, and `windows`.
+
+`windows` is an object keyed by `1h`, `4h`, `24h`, `1W`, `1M`, `1Y`; each
+window reports `blocks`, `transfers`, `coinbase_transactions`,
+`total_transactions`, `volume_base_units` (string-encoded base units),
+`unique_senders`, `avg_transfer_tps`, `avg_total_tps`, `avg_difficulty`,
+`peak_difficulty`, `avg_inclusion_ms`, `median_inclusion_ms`, and
+`top_producers`.
+
+```bash
+curl -s http://127.0.0.1:8081/mining | jq .phase
+curl -s http://127.0.0.1:8081/explorer/stats | jq '.windows["24h"].transfers'
+```

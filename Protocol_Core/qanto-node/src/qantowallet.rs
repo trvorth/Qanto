@@ -883,7 +883,7 @@ async fn send_transaction_grpc(
     // commitment)) — same state-bytes model as
     // validate_structure_pre_creation, plus slack for fee-digit drift.
     let state_bytes_estimate: usize = (64 + 4) + 2 * (64 + 16 + 32) + 8;
-    let fee = crate::transaction::MIN_TX_FLOOR_TOTAL(state_bytes_estimate);
+    let fee = crate::transaction::min_tx_floor_total(state_bytes_estimate);
 
     // Fetch the sender's UTXOs from the node's HTTP API (same source of truth
     // as the desktop wallet). USER-JOURNEY FIX (2026-10-12): this used to

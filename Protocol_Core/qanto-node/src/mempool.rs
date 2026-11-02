@@ -928,12 +928,16 @@ impl OptimizedMempool {
             let mut best_idx: Option<usize> = None;
             for (i, opt_ptx) in current.iter().enumerate() {
                 if let Some(ptx) = opt_ptx.as_ref() {
-                    if let Some(bi) = best_idx {
-                        if ptx > current[bi].as_ref().unwrap() {
-                            best_idx = Some(i);
-                        }
-                    } else {
-                        best_idx = Some(i);
+                    match best_idx {
+                        // Invariant: best_idx is only ever set to an index
+                        // whose slot is Some. Handle the drift case without
+                        // panicking in the mempool hot path.
+                        Some(bi) => match current[bi].as_ref() {
+                            Some(best) if ptx > best => best_idx = Some(i),
+                            Some(_) => {}
+                            None => best_idx = Some(i),
+                        },
+                        None => best_idx = Some(i),
                     }
                 }
             }
@@ -1852,15 +1856,18 @@ impl Mempool {
             let mut best_idx: Option<usize> = None;
             for (i, candidate) in current.iter().enumerate() {
                 if let Some(ptx) = candidate {
-                    if let Some(bi) = best_idx {
-                        let best = current[bi].as_ref().unwrap();
-                        if ptx.fee_per_byte > best.fee_per_byte
-                            || (ptx.fee_per_byte == best.fee_per_byte
-                                && ptx.timestamp < best.timestamp)
-                        {
-                            best_idx = Some(i);
-                        }
-                    } else {
+                    let better = match best_idx {
+                        Some(bi) => match current[bi].as_ref() {
+                            Some(best) => {
+                                ptx.fee_per_byte > best.fee_per_byte
+                                    || (ptx.fee_per_byte == best.fee_per_byte
+                                        && ptx.timestamp < best.timestamp)
+                            }
+                            None => true,
+                        },
+                        None => true,
+                    };
+                    if better {
                         best_idx = Some(i);
                     }
                 }

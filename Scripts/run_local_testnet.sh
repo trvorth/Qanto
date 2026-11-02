@@ -336,6 +336,7 @@ start_node_process() {
 
   nohup env \
     WALLET_PASSWORD="" \
+    QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 \
     RUST_LOG=info \
     QANTO_OMEGA_DISABLE=true \
     QANTO_GENESIS_FILE="${GENESIS_FILE}" \

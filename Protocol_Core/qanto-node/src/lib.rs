@@ -49,8 +49,6 @@ pub mod timing;
 // --- Added unreferenced modules ---
 pub mod absolute_genesis;
 pub mod config_validation;
-pub mod sharding;
-pub mod zk;
 
 pub mod derive_genesis_key;
 pub mod difficulty_retarget;
@@ -58,7 +56,6 @@ pub mod generate_wallet;
 pub mod get_address;
 pub mod import_wallet;
 pub mod metrics_server;
-pub mod monitor;
 pub mod qanto;
 pub mod qanto_ai_metrics;
 // Re-export core modules from the `qanto-core` crate instead of duplicating

@@ -1166,7 +1166,7 @@ impl DecentralizationEngine {
             voting_power,
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
             #[cfg(feature = "zk")]
             zk_proof,
@@ -1615,7 +1615,7 @@ impl DecentralizationEngine {
             decentralization_score,
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
         }
     }

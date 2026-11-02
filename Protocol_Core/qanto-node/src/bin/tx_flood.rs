@@ -13,7 +13,6 @@ use std::{
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
 use clap::Parser;
 use crossbeam::queue::SegQueue;
-use my_blockchain::qanto_hash;
 use qanto::{
     transaction::{
         calculate_dynamic_fee, Input, Output, Transaction, TransactionConfig, TransactionError,
@@ -293,14 +292,14 @@ async fn build_funding_tx(
     // 1 input + N outputs state bytes drive the storage component.
     let state_bytes_funding: usize = 32 + 4 + outputs_count * (64 + 16 + 32);
     let mut fee =
-        calculate_dynamic_fee(split_amount).max(qanto::transaction::MIN_TX_FLOOR_TOTAL(
+        calculate_dynamic_fee(split_amount).max(qanto::transaction::min_tx_floor_total(
             state_bytes_funding,
         ));
     if fee > split_amount {
         // Degenerate dust coin: fee exceeds value; spend it whole as fee +
         // single tiny output is impossible, so skip (worker already filters
         // spendable==0).
-        fee = qanto::transaction::MIN_TX_FLOOR_TOTAL(32 + 4 + 64 + 16 + 32)
+        fee = qanto::transaction::min_tx_floor_total(32 + 4 + 64 + 16 + 32)
             .min(split_amount);
     }
     let spendable = split_amount.saturating_sub(fee);
@@ -860,7 +859,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let fee = calculate_dynamic_fee(utxo.amount).max({
                                 // required fee for a 1-in/1-out self-churn tx
                                 let state_bytes: usize = 32 + 4 + 64 + 16 + 32;
-                                qanto::transaction::MIN_TX_FLOOR_TOTAL(state_bytes)
+                                qanto::transaction::min_tx_floor_total(state_bytes)
                             });
                             let spendable = utxo.amount.saturating_sub(fee);
 

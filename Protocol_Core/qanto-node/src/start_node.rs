@@ -268,10 +268,28 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Frictionless startup: use environment variable if set, otherwise default to
-    // empty password. Interactive prompts are ONLY used for `--export-key` or
-    // `--show-mnemonic` operations (not during node boot).
+    // Wallet password resolution. Fail closed: an UNSET or EMPTY password is
+    // refused, because the previous default silently booted production nodes
+    // with an empty-password wallet (anyone with file access could decrypt
+    // the key). Ephemeral dev/test networks can opt in explicitly with
+    // QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 (their scripts set this).
     let pass = std::env::var("WALLET_PASSWORD").unwrap_or_default();
+    if pass.trim().is_empty()
+        && std::env::var("QANTO_ALLOW_INSECURE_EMPTY_PASSWORD").as_deref() != Ok("1")
+    {
+        return Err(
+            "WALLET_PASSWORD is unset or empty. Refusing to start the node with an \
+             empty-password wallet. Set WALLET_PASSWORD to a non-empty secret, or set \
+             QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 for an ephemeral dev/test network."
+                .into(),
+        );
+    }
+    if pass.trim().is_empty() {
+        tracing::warn!(
+            "SECURITY: WALLET_PASSWORD is empty and QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 is \
+             set. This is acceptable ONLY for ephemeral local/test networks."
+        );
+    }
 
     let password = SecretString::new(pass);
     let wallet = Wallet::from_file(&config.wallet_path, &password)?;

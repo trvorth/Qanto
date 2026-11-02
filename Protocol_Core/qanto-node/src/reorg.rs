@@ -27,7 +27,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use ahash::AHashMap as HashMap;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::qanto_storage::WriteBatch;
 use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};

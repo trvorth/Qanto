@@ -62,6 +62,133 @@ pub struct DecoupledProducer {
     /// its own at genesis. Shared with the block processor, which increments
     /// on parked sync blocks and decrements when they are applied.
     sync_backlog: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Live pipeline metrics exported to the HTTP API (`GET /mining`).
+    status: Arc<MiningStatus>,
+}
+
+/// Live producer-pipeline metrics shared with the HTTP API (`GET /mining`).
+/// Plain atomics only: the block creator and mining workers bump counters on
+/// the mining hot path — no locks, no allocation.
+#[derive(Debug)]
+pub struct MiningStatus {    process_start_unix: std::sync::atomic::AtomicU64,
+    candidates_created: std::sync::atomic::AtomicU64,
+    blocks_mined: std::sync::atomic::AtomicU64,
+    last_block_unix: std::sync::atomic::AtomicU64,
+    sync_backlog: std::sync::atomic::AtomicU64,
+    workers: std::sync::atomic::AtomicU64,
+    /// Reward (base units) of the most recently mined block, 0 if none yet.
+    last_reward_base_units: std::sync::atomic::AtomicU64,
+    /// Sum of rewards of blocks mined by this node process (base units,
+    /// saturating at u64::MAX). Reset on restart, like `blocks_mined`.
+    rewards_mined_base_units: std::sync::atomic::AtomicU64,
+}
+
+impl MiningStatus {
+    pub fn new(workers: usize) -> Self {
+        Self {
+            process_start_unix: std::sync::atomic::AtomicU64::new(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            ),
+            candidates_created: std::sync::atomic::AtomicU64::new(0),
+            blocks_mined: std::sync::atomic::AtomicU64::new(0),
+            last_block_unix: std::sync::atomic::AtomicU64::new(0),
+            sync_backlog: std::sync::atomic::AtomicU64::new(0),
+            workers: std::sync::atomic::AtomicU64::new(workers as u64),
+            last_reward_base_units: std::sync::atomic::AtomicU64::new(0),
+            rewards_mined_base_units: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Mirror the mine-after-sync gate counter (the block creator samples it
+    /// every creation tick anyway — one relaxed store per tick).
+    pub fn set_backlog(&self, n: u64) {
+        self.sync_backlog
+            .store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn bump_candidate_created(&self) {
+        self.candidates_created
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn bump_block_mined(&self, now_unix: u64, reward_base_units: u128) {
+        self.blocks_mined
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.last_block_unix
+            .store(now_unix, std::sync::atomic::Ordering::Relaxed);
+        let reward = u64::try_from(reward_base_units).unwrap_or(u64::MAX);
+        self.last_reward_base_units
+            .store(reward, std::sync::atomic::Ordering::Relaxed);
+        let _ = self
+            .rewards_mined_base_units
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |current| Some(current.saturating_add(reward)),
+            );
+    }
+
+    /// Reward of the last mined block and the cumulative rewards of this
+    /// node process, both in base units.
+    pub fn reward_totals(&self) -> (u64, u64) {
+        (
+            self.last_reward_base_units
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.rewards_mined_base_units
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Snapshot for the `/mining` endpoint. Ages are resolved by the caller.
+    pub fn snapshot(&self) -> (u64, u64, u64, u64, u64, u64) {
+        (
+            self.process_start_unix
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.candidates_created
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.blocks_mined
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.last_block_unix
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.sync_backlog
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.workers
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Phase label for a producer producing every `interval_ms`:
+    /// `producing` while the last mined block is within 5 intervals, else
+    /// `stalled`; `sync-gated` wins while the backlog is nonzero. Zero-data
+    /// (nothing ever mined) is `pending` for the first 5 intervals after
+    /// process start, then `stalled`.
+    pub fn phase(&self, interval_ms: u64, now_unix: u64) -> &'static str {
+        let (started, _candidates, mined, last, backlog, _workers) = self.snapshot();
+        let window = (interval_ms / 1000).max(1) * 5;
+        if backlog > 0 {
+            "sync-gated"
+        } else if mined > 0 {
+            if now_unix.saturating_sub(last) <= window {
+                "producing"
+            } else {
+                "stalled"
+            }
+        } else if now_unix.saturating_sub(started) <= window {
+            "pending"
+        } else {
+            "stalled"
+        }
+    }
+}
+
+fn now_unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// A candidate block ready for mining
@@ -102,6 +229,7 @@ impl DecoupledProducer {
         shutdown_token: CancellationToken,
         external_block_rx: Option<mpsc::Receiver<()>>,
         sync_backlog: Option<Arc<AtomicU64>>,
+        status: Arc<MiningStatus>,
     ) -> Self {
         let (generation_tx, generation_rx) = watch::channel(0u64);
         let generation_token = Arc::new(RwLock::new(CancellationToken::new()));
@@ -134,6 +262,7 @@ impl DecoupledProducer {
             // block creator skips candidate creation so a joining node
             // extends the peer's chain instead of forking its own.
             sync_backlog,
+            status,
         }
     }
 
@@ -240,6 +369,7 @@ impl DecoupledProducer {
         let generation_token_holder = Arc::clone(&self.generation_token);
         // Mine-after-sync gate counter, cloned into the spawn closure.
         let self_ref_backlog = self.sync_backlog.clone();
+        let status = Arc::clone(&self.status);
 
         tokio::spawn(async move {
             let mut creation_interval = interval(Duration::from_millis(interval_ms));
@@ -330,6 +460,7 @@ impl DecoupledProducer {
                                 }
                             } else {
                                 blocks_created += 1;
+                                status.bump_candidate_created();
                                 debug!("BLOCK CREATOR: Created candidate #{} (total: {})", sequence_id, blocks_created);
                                 last_creation_at = now;
                             }
@@ -347,6 +478,7 @@ impl DecoupledProducer {
                         // containment mode).
                         if let Some(backlog) = &self_ref_backlog {
                             let n = backlog.load(std::sync::atomic::Ordering::Relaxed);
+                            status.set_backlog(n);
                             if n > 0 {
                                 debug!(
                                     "BLOCK CREATOR: sync backlog {} — mining paused until sync drains",
@@ -430,6 +562,7 @@ impl DecoupledProducer {
                         match candidate_tx.try_send(candidate) {
                             Ok(()) => {
                                 blocks_created += 1;
+                                status.bump_candidate_created();
                                 debug!("BLOCK CREATOR: Created candidate #{} (total: {})", sequence_id, blocks_created);
                                 last_creation_at = Instant::now();
                             }
@@ -462,6 +595,7 @@ impl DecoupledProducer {
         let miner = Arc::clone(&self.miner);
         let shutdown_token = self.shutdown_token.clone();
         let worker_count = self.mining_workers;
+        let status = Arc::clone(&self.status);
 
         tokio::spawn(async move {
             info!(
@@ -478,6 +612,7 @@ impl DecoupledProducer {
 
             for worker_id in 0..worker_count {
                 let miner_clone = Arc::clone(&miner);
+                let status_worker = Arc::clone(&status);
                 let mined_tx_clone = mined_tx.clone();
                 let work_rx_clone = Arc::clone(&work_rx);
                 let shutdown_token_clone = shutdown_token.clone();
@@ -506,6 +641,7 @@ impl DecoupledProducer {
                                             Ok(mined_block) => {
                                                 let mining_duration = mining_start.elapsed();
                                                 blocks_mined += 1;
+                                                status_worker.bump_block_mined(now_unix_seconds(), mined_block.reward);
                                                 info!(
                                                     "BLOCK_MINED worker_id={} block_id={} height={} tx_count={} duration_ms={}",
                                                     worker_id,
@@ -800,6 +936,46 @@ impl DecoupledProducer {
                                 // Finalize nonce/effort exactly once, after mining and before
                                 // any validation, persistence, or propagation.
                                 let mut block_to_add = mined_block.block.clone();
+
+                                // PRE-SEAL STALE-TIP RE-CHECK: the candidate's parent was
+                                // selected at creation time, but PoW mining + queueing take
+                                // time comparable to the block interval, so the tip may have
+                                // moved by the time the block is sealed. If the parent is no
+                                // longer the current single tip, this block is born stale:
+                                // attempt_add_block would refuse it (fork choice adjudicates
+                                // it a deterministic loser) and every peer would too. Drop
+                                // it here — before signing or broadcasting — release its
+                                // reservations, and let the next creator tick (or the
+                                // rebuild path) mine a fresh candidate on the current tip.
+                                // Purely local work reduction with zero consensus exposure:
+                                // nothing was signed, persisted, or gossiped yet.
+                                let born_stale = {
+                                    match dag.get_fast_tips(block_to_add.chain_id).await {
+                                        Ok(tips) if tips.len() == 1 => block_to_add
+                                            .parents
+                                            .first()
+                                            .is_some_and(|parent| *parent != tips[0]),
+                                        _ => false, // multi-tip/unknown: let add_block + fork choice decide
+                                    }
+                                };
+                                if born_stale {
+                                    if let Some(miner_id) =
+                                        block_to_add.reservation_miner_id.as_deref()
+                                    {
+                                        let mempool_guard = mempool.read().await;
+                                        mempool_guard
+                                            .release_reserved_transactions(miner_id);
+                                    }
+                                    warn!(
+                                        "BLOCK PROCESSOR: candidate {} parent {:?} is no longer \
+                                         the current tip — dropped stale candidate before seal \
+                                         (fresh candidate on next tick)",
+                                        block_to_add.id,
+                                        block_to_add.parents.first()
+                                    );
+                                    continue;
+                                }
+
                                 let (signing_key, _) = match wallet.get_keypair() {
                                     Ok(keypair) => keypair,
                                     Err(error) => {
@@ -1322,5 +1498,96 @@ impl DecoupledProducer {
 impl BlockProducer for DecoupledProducer {
     async fn run(&self) -> Result<(), QantoDAGError> {
         DecoupledProducer::run(self).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MiningStatus;
+
+    const INTERVAL_MS: u64 = 1_000;
+    /// `phase` treats "producing"/"pending" as five block intervals.
+    const WINDOW_SECS: u64 = 5;
+
+    fn fresh() -> (MiningStatus, u64) {
+        let status = MiningStatus::new(4);
+        let (started, _, _, _, _, _) = status.snapshot();
+        (status, started)
+    }
+
+    #[test]
+    fn phase_pending_until_the_first_block_within_window() {
+        let (status, started) = fresh();
+        assert_eq!(status.phase(INTERVAL_MS, started), "pending");
+        // Still within five intervals of process start.
+        assert_eq!(status.phase(INTERVAL_MS, started + WINDOW_SECS), "pending");
+    }
+
+    #[test]
+    fn phase_stalled_when_nothing_mined_after_window() {
+        let (status, started) = fresh();
+        assert_eq!(
+            status.phase(INTERVAL_MS, started + WINDOW_SECS + 1),
+            "stalled"
+        );
+    }
+
+    #[test]
+    fn phase_producing_within_five_intervals_of_last_block() {
+        let (status, _started) = fresh();
+        status.bump_block_mined(1_000, 42);
+        assert_eq!(
+            status.phase(INTERVAL_MS, 1_000 + WINDOW_SECS),
+            "producing"
+        );
+        // One second past the window means the pipeline went quiet.
+        assert_eq!(
+            status.phase(INTERVAL_MS, 1_000 + WINDOW_SECS + 1),
+            "stalled"
+        );
+    }
+
+    #[test]
+    fn phase_sync_gated_dominates_every_other_state() {
+        let (status, started) = fresh();
+        status.bump_block_mined(1_000, 42);
+        status.set_backlog(3);
+        assert_eq!(status.phase(INTERVAL_MS, 1_000), "sync-gated");
+        assert_eq!(
+            status.phase(INTERVAL_MS, started + 1_000_000),
+            "sync-gated"
+        );
+    }
+
+    #[test]
+    fn counters_track_candidates_blocks_and_workers() {
+        let status = MiningStatus::new(4);
+        status.bump_candidate_created();
+        status.bump_candidate_created();
+        status.bump_block_mined(7, 11);
+        let (_started, candidates, mined, last, _backlog, workers) = status.snapshot();
+        assert_eq!(candidates, 2);
+        assert_eq!(mined, 1);
+        assert_eq!(last, 7);
+        assert_eq!(workers, 4);
+    }
+
+    #[test]
+    fn reward_totals_track_last_and_cumulative() {
+        let status = MiningStatus::new(1);
+        assert_eq!(status.reward_totals(), (0, 0));
+        status.bump_block_mined(1, 10);
+        status.bump_block_mined(2, 32);
+        assert_eq!(status.reward_totals(), (32, 42));
+    }
+
+    #[test]
+    fn reward_totals_saturate_instead_of_wrapping() {
+        let status = MiningStatus::new(1);
+        status.bump_block_mined(1, 10);
+        // A reward above u64::MAX clamps the last-block field, and the
+        // cumulative sum saturates rather than wrapping around.
+        status.bump_block_mined(2, u128::MAX);
+        assert_eq!(status.reward_totals(), (u64::MAX, u64::MAX));
     }
 }
