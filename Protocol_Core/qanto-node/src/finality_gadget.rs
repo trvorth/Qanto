@@ -21,11 +21,10 @@
 //!   slashing-violation
 //! - **Fail-Closed**: Missing or invalid finality proofs REJECT the block
 
-
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-#[cfg(test)]
-use qanto_consensus_primitives::hash::{DomainV2, hash_v2};
 use qanto_consensus_primitives::hash::HashV2;
+#[cfg(test)]
+use qanto_consensus_primitives::hash::{hash_v2, DomainV2};
 use thiserror::Error;
 
 /// First block height at which FSCP BFT finality certificates are ENFORCED
@@ -130,8 +129,7 @@ pub fn verify_finality_vote_signature(
     if signature.is_empty() {
         return Err(FsFinalityError::InvalidSignature);
     }
-    let Ok(pk) = crate::post_quantum_crypto::QantoPQPublicKey::from_bytes(registered_pubkey)
-    else {
+    let Ok(pk) = crate::post_quantum_crypto::QantoPQPublicKey::from_bytes(registered_pubkey) else {
         return Err(FsFinalityError::InvalidSignature);
     };
     // The registered key must BE the claimed validator's identity: derive the
@@ -140,7 +138,8 @@ pub fn verify_finality_vote_signature(
     let Ok(pk_arr): Result<&[u8; 1952], _> = registered_pubkey.try_into() else {
         return Err(FsFinalityError::InvalidSignature);
     };
-    let network_chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let network_chain_id =
+        crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
     let derived_id = qanto_core::protocol_identity::validator_id_v2(
         pk_arr,
         network_chain_id,
@@ -184,18 +183,17 @@ impl FsVoteEnvelope {
         let id_bytes = hex::decode(&self.validator_id).map_err(|_| {
             FsFinalityError::CertificateInvalid("validator_id is not hex".to_string())
         })?;
-        let id_32: [u8; 32] = id_bytes
-            .try_into()
-            .map_err(|_| FsFinalityError::CertificateInvalid("validator_id not 32 bytes".to_string()))?;
-        let block_bytes = hex::decode(&self.block_id).map_err(|_| {
-            FsFinalityError::CertificateInvalid("block_id is not hex".to_string())
+        let id_32: [u8; 32] = id_bytes.try_into().map_err(|_| {
+            FsFinalityError::CertificateInvalid("validator_id not 32 bytes".to_string())
         })?;
-        let block_32: [u8; 32] = block_bytes
-            .try_into()
-            .map_err(|_| FsFinalityError::CertificateInvalid("block_id not 32 bytes".to_string()))?;
-        let round = VoteRound::from_u8(self.round).ok_or(
-            FsFinalityError::CertificateInvalid("invalid vote round on wire".to_string()),
-        )?;
+        let block_bytes = hex::decode(&self.block_id)
+            .map_err(|_| FsFinalityError::CertificateInvalid("block_id is not hex".to_string()))?;
+        let block_32: [u8; 32] = block_bytes.try_into().map_err(|_| {
+            FsFinalityError::CertificateInvalid("block_id not 32 bytes".to_string())
+        })?;
+        let round = VoteRound::from_u8(self.round).ok_or(FsFinalityError::CertificateInvalid(
+            "invalid vote round on wire".to_string(),
+        ))?;
         Ok(FsFinalityVote {
             validator_id: HashV2::from_bytes(id_32),
             round,
@@ -205,7 +203,6 @@ impl FsVoteEnvelope {
         })
     }
 }
-
 
 /// Per-node FSCP vote aggregator (QCP-019 Phase-1 transport).
 ///
@@ -340,8 +337,10 @@ impl FsFinalityAggregator {
             }
             _ => {}
         }
-        self.voted_blocks
-            .insert((vote.height, vote.validator_id, vote.round), vote.block_hash);
+        self.voted_blocks.insert(
+            (vote.height, vote.validator_id, vote.round),
+            vote.block_hash,
+        );
 
         let table = if vote.round == VoteRound::Prevote {
             &mut self.prevotes
@@ -376,16 +375,19 @@ impl FsFinalityAggregator {
 
     /// Whether (height, block) currently has a 2/3 PRECOMMIT supermajority
     /// (i.e. is finalized pending certificate construction).
-    pub fn is_finalized(&self, height: u64, block_hash: &HashV2, validators: &[FsValidator]) -> bool {
+    pub fn is_finalized(
+        &self,
+        height: u64,
+        block_hash: &HashV2,
+        validators: &[FsValidator],
+    ) -> bool {
         Self::supermajority(&self.precommits, validators, height, block_hash)
     }
 
     /// Phase-3: drain pending slashing evidence (both conflicting votes per
     /// equivocator). The consumer (future slashing module / governance)
     /// takes ownership; a second drain returns empty.
-    pub fn take_slashing_evidence(
-        &mut self,
-    ) -> HashMap<HashV2, (FsFinalityVote, FsFinalityVote)> {
+    pub fn take_slashing_evidence(&mut self) -> HashMap<HashV2, (FsFinalityVote, FsFinalityVote)> {
         std::mem::take(&mut self.slashing_evidence)
     }
 
@@ -899,6 +901,23 @@ pub fn verify_block_finality(
     Ok(())
 }
 
+/// Helper to create a test vote (no real signatures in tests)
+#[cfg(test)]
+fn make_vote(
+    round: VoteRound,
+    validator_id: HashV2,
+    block_hash: HashV2,
+    height: u64,
+) -> FsFinalityVote {
+    FsFinalityVote {
+        validator_id,
+        round,
+        height,
+        block_hash,
+        signature: vec![0u8; 64], // Placeholder signature for testing
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,9 +934,13 @@ mod tests {
 
     /// Test validator WITH a registered ML-DSA-65 key, so the validator ID
     /// derives from the real key (chain 1234) exactly as genesis does.
-    fn make_keyed_validator(id: u64, stake: u128) -> (FsValidator, crate::post_quantum_crypto::QantoPQPrivateKey) {
+    fn make_keyed_validator(
+        id: u64,
+        stake: u128,
+    ) -> (FsValidator, crate::post_quantum_crypto::QantoPQPrivateKey) {
         crate::transaction::GLOBAL_CHAIN_ID.store(1234, std::sync::atomic::Ordering::SeqCst);
-        let (pk, sk) = crate::post_quantum_crypto::generate_pq_keypair(Some([id as u8; 32])).unwrap();
+        let (pk, sk) =
+            crate::post_quantum_crypto::generate_pq_keypair(Some([id as u8; 32])).unwrap();
         let validator_id = qanto_core::protocol_identity::validator_id_v2(
             pk.as_bytes().try_into().unwrap(),
             1234,
@@ -979,14 +1002,24 @@ mod tests {
 
         // Only 1 vote (100/300) — not enough
         gadget
-            .submit_vote(make_vote(VoteRound::Prevote, validators[0].id, block_hash, 1))
+            .submit_vote(make_vote(
+                VoteRound::Prevote,
+                validators[0].id,
+                block_hash,
+                1,
+            ))
             .unwrap();
         assert!(!gadget.try_finalize(1, block_hash).unwrap());
         assert_eq!(gadget.finalized_height(), 0);
 
         // 2 votes (200/300 = 2/3) — enough
         gadget
-            .submit_vote(make_vote(VoteRound::Prevote, validators[1].id, block_hash, 1))
+            .submit_vote(make_vote(
+                VoteRound::Prevote,
+                validators[1].id,
+                block_hash,
+                1,
+            ))
             .unwrap();
         assert!(gadget.try_finalize(1, block_hash).unwrap());
         assert_eq!(gadget.finalized_height(), 1);
@@ -1001,7 +1034,9 @@ mod tests {
         let bh1 = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
         let bh2 = hash_v2(DomainV2::BlockCore, 0, 0, b"block-2");
 
-        gadget.submit_vote(make_vote(VoteRound::Prevote, v0_id, bh1, 1)).unwrap();
+        gadget
+            .submit_vote(make_vote(VoteRound::Prevote, v0_id, bh1, 1))
+            .unwrap();
         assert_eq!(
             gadget.submit_vote(make_vote(VoteRound::Prevote, v0_id, bh2, 1)),
             Err(FsFinalityError::EquivocationDetected)
@@ -1016,16 +1051,28 @@ mod tests {
         // defect was fixed).
         let (v0, sk0) = make_keyed_validator(1, 100);
         let (v1, sk1) = make_keyed_validator(2, 100);
-        let v0_id = v0.id;
-        let v1_id = v1.id;
+        let _v0_id = v0.id;
+        let _v1_id = v1.id;
         let mut gadget = FsFinalityGadget::new(vec![v0, v1]);
 
         let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
         gadget
-            .submit_vote(make_signed_vote(&gadget.validators()[0].clone(), &sk0, VoteRound::Precommit, block_hash, 1))
+            .submit_vote(make_signed_vote(
+                &gadget.validators()[0].clone(),
+                &sk0,
+                VoteRound::Precommit,
+                block_hash,
+                1,
+            ))
             .unwrap();
         gadget
-            .submit_vote(make_signed_vote(&gadget.validators()[1].clone(), &sk1, VoteRound::Precommit, block_hash, 1))
+            .submit_vote(make_signed_vote(
+                &gadget.validators()[1].clone(),
+                &sk1,
+                VoteRound::Precommit,
+                block_hash,
+                1,
+            ))
             .unwrap();
         gadget.try_finalize(1, block_hash).unwrap();
 
@@ -1046,8 +1093,10 @@ mod tests {
         // would have accepted it).
         let mut forged = decoded.clone();
         forged.votes[0].signature[10] ^= 1;
-        assert!(gadget.verify_certificate(&forged).is_err(),
-            "a corrupted vote signature must reject the certificate");
+        assert!(
+            gadget.verify_certificate(&forged).is_err(),
+            "a corrupted vote signature must reject the certificate"
+        );
 
         // UNKNOWN-KEY REJECTED: a validator identity with no registered key
         // cannot be authenticated, even with 2/3 "stake".
@@ -1057,8 +1106,10 @@ mod tests {
             b[0] = 0xEE;
             HashV2::from_bytes(b)
         };
-        assert!(gadget.verify_certificate(&nokey).is_err(),
-            "an unregistered validator identity must reject the certificate");
+        assert!(
+            gadget.verify_certificate(&nokey).is_err(),
+            "an unregistered validator identity must reject the certificate"
+        );
     }
 
     #[test]
@@ -1130,19 +1181,60 @@ mod tests {
 
         // Valid signature by the registered key verifies.
         let sig = sign_finality_vote(&sk, VoteRound::Precommit, 42, &block_hash);
-        assert!(verify_finality_vote_signature(&validator_id, VoteRound::Precommit, 42, &block_hash, &sig, pk.as_bytes()).is_ok());
+        assert!(verify_finality_vote_signature(
+            &validator_id,
+            VoteRound::Precommit,
+            42,
+            &block_hash,
+            &sig,
+            pk.as_bytes()
+        )
+        .is_ok());
 
         // Wrong height does NOT verify (signature binds the height).
-        assert!(verify_finality_vote_signature(&validator_id, VoteRound::Precommit, 43, &block_hash, &sig, pk.as_bytes()).is_err());
+        assert!(verify_finality_vote_signature(
+            &validator_id,
+            VoteRound::Precommit,
+            43,
+            &block_hash,
+            &sig,
+            pk.as_bytes()
+        )
+        .is_err());
         // Wrong block does NOT verify.
         let other = hash_v2(DomainV2::BlockCore, 0, 0, b"other-block");
-        assert!(verify_finality_vote_signature(&validator_id, VoteRound::Precommit, 42, &other, &sig, pk.as_bytes()).is_err());
+        assert!(verify_finality_vote_signature(
+            &validator_id,
+            VoteRound::Precommit,
+            42,
+            &other,
+            &sig,
+            pk.as_bytes()
+        )
+        .is_err());
         // A DIFFERENT validator's claimed identity does NOT verify against
         // this key — identity forgery is rejected.
-        let (other_pk, _other_sk) = crate::post_quantum_crypto::generate_pq_keypair(Some([9u8; 32])).unwrap();
-        assert!(verify_finality_vote_signature(&validator_id, VoteRound::Precommit, 42, &block_hash, &sig, other_pk.as_bytes()).is_err());
+        let (other_pk, _other_sk) =
+            crate::post_quantum_crypto::generate_pq_keypair(Some([9u8; 32])).unwrap();
+        assert!(verify_finality_vote_signature(
+            &validator_id,
+            VoteRound::Precommit,
+            42,
+            &block_hash,
+            &sig,
+            other_pk.as_bytes()
+        )
+        .is_err());
         // Empty signature rejected.
-        assert!(verify_finality_vote_signature(&validator_id, VoteRound::Precommit, 42, &block_hash, &[], pk.as_bytes()).is_err());
+        assert!(verify_finality_vote_signature(
+            &validator_id,
+            VoteRound::Precommit,
+            42,
+            &block_hash,
+            &[],
+            pk.as_bytes()
+        )
+        .is_err());
     }
 
     #[test]
@@ -1212,25 +1304,40 @@ mod tests {
             Err(FsFinalityError::CertificateInvalid(_))
         ));
         // 2/3 prevotes for block_a (v1+v2).
-        agg.ingest_verified(make_vote(VoteRound::Prevote, v1.id, block_a, 5), &validators)
-            .unwrap();
-        agg.ingest_verified(make_vote(VoteRound::Prevote, v2.id, block_a, 5), &validators)
-            .unwrap();
+        agg.ingest_verified(
+            make_vote(VoteRound::Prevote, v1.id, block_a, 5),
+            &validators,
+        )
+        .unwrap();
+        agg.ingest_verified(
+            make_vote(VoteRound::Prevote, v2.id, block_a, 5),
+            &validators,
+        )
+        .unwrap();
         // Precommit gate now open; 1/3 precommit is not finality.
         assert!(!agg
-            .ingest_verified(make_vote(VoteRound::Precommit, v1.id, block_a, 5), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Precommit, v1.id, block_a, 5),
+                &validators
+            )
             .unwrap());
         assert!(!agg.is_finalized(5, &block_a, &validators));
         // 2/3 precommits: finality.
         assert!(agg
-            .ingest_verified(make_vote(VoteRound::Precommit, v2.id, block_a, 5), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Precommit, v2.id, block_a, 5),
+                &validators
+            )
             .unwrap());
         assert!(agg.is_finalized(5, &block_a, &validators));
 
         // EQUIVOCATION EVIDENCE (Phase-3): v1 precommits a conflicting
         // block at the same height -> both votes recorded, drainable once.
         assert!(matches!(
-            agg.ingest_verified(make_vote(VoteRound::Precommit, v1.id, block_b, 5), &validators),
+            agg.ingest_verified(
+                make_vote(VoteRound::Precommit, v1.id, block_b, 5),
+                &validators
+            ),
             Err(FsFinalityError::EquivocationDetected)
         ));
         assert!(agg.equivocators.contains(&v1.id));
@@ -1261,34 +1368,55 @@ mod tests {
         // finalizes, and a PRECOMMIT without a 2/3 prevote supermajority is
         // inadmissible.
         assert!(!agg
-            .ingest_verified(make_vote(VoteRound::Prevote, v1.id, block_a, 7), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Prevote, v1.id, block_a, 7),
+                &validators
+            )
             .unwrap());
         assert!(matches!(
-            agg.ingest_verified(make_vote(VoteRound::Precommit, v1.id, block_a, 7), &validators),
+            agg.ingest_verified(
+                make_vote(VoteRound::Precommit, v1.id, block_a, 7),
+                &validators
+            ),
             Err(FsFinalityError::CertificateInvalid(_))
         ));
         // Second prevote completes the 2/3 PREVOTE supermajority...
         assert!(!agg
-            .ingest_verified(make_vote(VoteRound::Prevote, v2.id, block_a, 7), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Prevote, v2.id, block_a, 7),
+                &validators
+            )
             .unwrap());
         // ...so precommits are now admissible. One precommit = 1/3 of
         // stake: NOT finality yet.
         assert!(!agg
-            .ingest_verified(make_vote(VoteRound::Precommit, v1.id, block_a, 7), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Precommit, v1.id, block_a, 7),
+                &validators
+            )
             .unwrap());
         // Second precommit completes the 2/3 PRECOMMIT supermajority:
         // FINALITY.
         assert!(agg
-            .ingest_verified(make_vote(VoteRound::Precommit, v2.id, block_a, 7), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Precommit, v2.id, block_a, 7),
+                &validators
+            )
             .unwrap());
         // Duplicate vote is idempotent (no panic, no double count).
         assert!(!agg
-            .ingest_verified(make_vote(VoteRound::Precommit, v2.id, block_a, 7), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Precommit, v2.id, block_a, 7),
+                &validators
+            )
             .unwrap());
         // Same validator voting a DIFFERENT block at the same height:
         // equivocation detected and recorded.
         assert!(matches!(
-            agg.ingest_verified(make_vote(VoteRound::Precommit, v2.id, block_b, 7), &validators),
+            agg.ingest_verified(
+                make_vote(VoteRound::Precommit, v2.id, block_b, 7),
+                &validators
+            ),
             Err(FsFinalityError::EquivocationDetected)
         ));
         assert!(agg.equivocators.contains(&v2.id));
@@ -1298,24 +1426,10 @@ mod tests {
         // After finalization the height is closed: late votes ignored.
         agg.mark_finalized(7);
         assert!(!agg
-            .ingest_verified(make_vote(VoteRound::Precommit, v3.id, block_a, 7), &validators)
+            .ingest_verified(
+                make_vote(VoteRound::Precommit, v3.id, block_a, 7),
+                &validators
+            )
             .unwrap());
-    }
-}
-
-/// Helper to create a test vote (no real signatures in tests)
-#[cfg(test)]
-fn make_vote(
-    round: VoteRound,
-    validator_id: HashV2,
-    block_hash: HashV2,
-    height: u64,
-) -> FsFinalityVote {
-    FsFinalityVote {
-        validator_id,
-        round,
-        height,
-        block_hash,
-        signature: vec![0u8; 64], // Placeholder signature for testing
     }
 }

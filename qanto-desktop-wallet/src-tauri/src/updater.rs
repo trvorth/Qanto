@@ -4,9 +4,7 @@
 //! the node + wallet, reinstalls the app bundle, and the frontend offers a
 //! relaunch. Local uncommitted work is never stashed or discarded.
 
-use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
+use std::{path::Path, process::Stdio, time::Duration};
 
 use serde::Serialize;
 use tauri::Emitter;
@@ -107,8 +105,11 @@ pub async fn check_for_updates(window: tauri::Window) -> Result<UpdateCheck, Str
     let root = repo_root()?;
 
     let branch = git_output(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    let upstream = git_output(&root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-        .unwrap_or_else(|_| format!("origin/{branch}"));
+    let upstream = git_output(
+        &root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .unwrap_or_else(|_| format!("origin/{branch}"));
 
     let mut fetch_error = None;
     let remote = upstream.split('/').next().unwrap_or("origin");
@@ -151,7 +152,13 @@ pub async fn check_for_updates(window: tauri::Window) -> Result<UpdateCheck, Str
     if behind > 0 {
         if let Ok(log) = git_output(
             &root,
-            &["log", "--oneline", "--no-decorate", "-8", &format!("HEAD..{upstream}")],
+            &[
+                "log",
+                "--oneline",
+                "--no-decorate",
+                "-8",
+                &format!("HEAD..{upstream}"),
+            ],
         ) {
             for line in log.lines() {
                 if let Some((hash, subject)) = line.split_once(' ') {
@@ -194,7 +201,9 @@ pub async fn apply_update(window: tauri::Window, mode: String) -> Result<UpdateR
         return Err("unauthorized caller".to_string());
     }
     if mode != "pull" && mode != "rebuild" {
-        return Err(format!("unknown update mode {mode:?}: expected pull or rebuild"));
+        return Err(format!(
+            "unknown update mode {mode:?}: expected pull or rebuild"
+        ));
     }
 
     let root = repo_root()?;
@@ -221,7 +230,10 @@ pub async fn apply_update(window: tauri::Window, mode: String) -> Result<UpdateR
 
     let waited = tokio::time::timeout(Duration::from_secs(3600), child.wait()).await;
     let (exit_code, timed_out) = match waited {
-        Ok(status) => (status.map_err(|e| format!("wait failed: {e}"))?.code(), false),
+        Ok(status) => (
+            status.map_err(|e| format!("wait failed: {e}"))?.code(),
+            false,
+        ),
         Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;

@@ -5,7 +5,6 @@
 //! with OMEGA integration, quantum verification, and comprehensive metrics.
 #![allow(clippy::incompatible_msrv)]
 
-
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -1174,8 +1173,8 @@ mod tests {
         }
         assert!(
             ok,
-            "packet processing never succeeded in 20 attempts (last error: {:?}) \
-             — a deterministic step regressed, not the simulated failure rates",
+            "packet processing never succeeded in 20 attempts (last error: {:?}) — a \
+             deterministic step regressed, not the simulated failure rates",
             last_err
         );
     }

@@ -3,7 +3,6 @@
 //! claim payloads.
 #![allow(clippy::incompatible_msrv)]
 
-
 use std::{collections::HashSet, env, time::Duration};
 
 use k256::ecdsa::{

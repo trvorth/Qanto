@@ -1,5 +1,7 @@
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use serde::Serialize;
 use sysinfo::System;
@@ -127,7 +129,12 @@ fn next_high_seconds(previous: u64, cpu_usage_pct: f32, threshold_pct: f32) -> u
     }
 }
 
-fn should_pause(policy: &WatchdogPolicy, high_cpu_secs: u64, active_workers: usize, already_paused: bool) -> bool {
+fn should_pause(
+    policy: &WatchdogPolicy,
+    high_cpu_secs: u64,
+    active_workers: usize,
+    already_paused: bool,
+) -> bool {
     policy.enabled
         && policy.auto_pause
         && !already_paused
@@ -157,14 +164,14 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: WatchdogState) 
                 let mut inner = state.lock();
                 inner.cpu_usage_pct = cpu;
                 inner.active_workers = workers;
-                inner.high_cpu_secs = next_high_seconds(inner.high_cpu_secs, cpu, policy.threshold_pct);
+                inner.high_cpu_secs =
+                    next_high_seconds(inner.high_cpu_secs, cpu, policy.threshold_pct);
                 if inner.paused_worker.is_some() && worker3_up {
                     inner.paused_worker = None;
                     inner.message.clear();
                 }
                 let was_paused = inner.paused_worker.is_some();
-                let pause_now =
-                    should_pause(&policy, inner.high_cpu_secs, workers, was_paused);
+                let pause_now = should_pause(&policy, inner.high_cpu_secs, workers, was_paused);
                 (pause_now, inner.high_cpu_secs, was_paused)
             };
 

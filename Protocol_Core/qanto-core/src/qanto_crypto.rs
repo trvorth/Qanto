@@ -22,10 +22,7 @@ impl QantoCsprng {
     /// Create a new CSPRNG from a seed.
     pub fn new(seed: &[u8]) -> Self {
         let state = qanhash32x(seed);
-        Self {
-            state,
-            counter: 0,
-        }
+        Self { state, counter: 0 }
     }
 
     /// Create a new CSPRNG from OS entropy.
@@ -62,7 +59,7 @@ impl QantoCsprng {
             offset += len;
             self.counter += 1;
         }
-        
+
         // Update state for forward secrecy
         self.state = qanhash32x(&self.state);
     }
@@ -156,13 +153,7 @@ pub fn qanto_random_range(max: u64) -> u64 {
 ///
 /// Uses qanhash32x as the compression function in a Blake2b-like
 /// construction, with memory-hard properties similar to Argon2.
-pub fn qanto_kdf(
-    password: &[u8],
-    salt: &[u8],
-    memory_kb: u32,
-    iterations: u32,
-    output: &mut [u8],
-) {
+pub fn qanto_kdf(password: &[u8], salt: &[u8], memory_kb: u32, iterations: u32, output: &mut [u8]) {
     let memory_blocks = (memory_kb as usize * 1024) / 64; // 64-byte blocks
     if memory_blocks < 2 {
         panic!("qanto_kdf: memory too small");
@@ -195,8 +186,9 @@ pub fn qanto_kdf(
     for _ in 0..iterations {
         for j in 0..memory_blocks {
             // Reference block (data-dependent indexing)
-            let ref_idx = u32::from_le_bytes(memory[j][..4].try_into().unwrap()) as usize % memory_blocks;
-            
+            let ref_idx =
+                u32::from_le_bytes(memory[j][..4].try_into().unwrap()) as usize % memory_blocks;
+
             // Mix blocks
             let mixed: Vec<u8> = memory[j]
                 .iter()
@@ -259,12 +251,7 @@ impl QantoAead {
     ///
     /// # Returns
     /// (ciphertext, tag) tuple
-    pub fn encrypt(
-        &self,
-        nonce: &[u8; 12],
-        plaintext: &[u8],
-        aad: &[u8],
-    ) -> (Vec<u8>, [u8; 32]) {
+    pub fn encrypt(&self, nonce: &[u8; 12], plaintext: &[u8], aad: &[u8]) -> (Vec<u8>, [u8; 32]) {
         // Derive encryption and MAC keys
         let mut enc_key_input = Vec::with_capacity(32 + 12 + 1);
         enc_key_input.extend_from_slice(&self.key);
@@ -481,7 +468,9 @@ mod tests {
         let aad = b"additional data";
 
         let (ciphertext, tag) = aead.encrypt(&nonce, plaintext, aad);
-        assert!(aead.decrypt(&nonce, &ciphertext, b"wrong aad", &tag).is_none());
+        assert!(aead
+            .decrypt(&nonce, &ciphertext, b"wrong aad", &tag)
+            .is_none());
     }
 
     #[test]

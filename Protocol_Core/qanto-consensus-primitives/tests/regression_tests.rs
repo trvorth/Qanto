@@ -18,11 +18,10 @@ use qanto_consensus_primitives::{
     hash::{hash_v2, AccountIdV2, DomainV2, HashV2, TxIdV2},
     identity_v2::account_id_v2,
     merkle::{self, MerkleError},
-    record::{CanonicalRecord, DecodedRecord, RecordError, ValueError, WireType},
+    record::{CanonicalRecord, DecodedRecord, WireType},
     state::{StateError, StateTrie},
     transaction::{Transaction, TransactionError},
-    transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
-    v2_records::transaction_body_v2,
+    transaction_v2::TransactionBodyV2,
 };
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 use rand::SeedableRng;
@@ -861,7 +860,8 @@ mod consensus_state_machine_tests {
 
     #[test]
     fn test_v2_activation_inactive_by_default() {
-        // With ACTIVATION_HEIGHT = 1, V2 is active at height >= 1 for testnet candidate.
+        // With ACTIVATION_HEIGHT = 1, V2 is active at height >= 1 for testnet
+        // candidate.
         let params = ConsensusParametersV2::for_testnet_candidate();
         assert!(!is_v2_active(0, &params));
         assert!(is_v2_active(ACTIVATION_HEIGHT, &params));
@@ -888,7 +888,6 @@ mod consensus_state_machine_tests {
 
 #[cfg(test)]
 mod emission_schedule_tests {
-    use super::*;
 
     #[test]
     fn test_fee_calculation_zero_amount_produces_zero_fee() {
@@ -1022,7 +1021,6 @@ mod emission_schedule_tests {
 
 #[cfg(test)]
 mod fee_model_tests {
-    use super::*;
 
     #[test]
     fn test_zero_gas_produces_zero_gas_fee() {

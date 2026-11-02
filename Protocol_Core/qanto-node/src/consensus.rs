@@ -40,7 +40,7 @@ use std::sync::Arc;
 use ahash::AHashMap as HashMap;
 use futures::future;
 use hex;
-use qanto_consensus_primitives::{ConsensusParametersV2, is_v2_active};
+use qanto_consensus_primitives::{is_v2_active, ConsensusParametersV2};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
@@ -387,9 +387,10 @@ impl Consensus {
     }
 
     /// Optional finality proof validation.
-    /// Note: FSCP finality verification (QCP-019) is handled in `validate_block`.
-    /// This legacy method is retained for backward compatibility but delegates
-    /// to the FSCP gadget for proper BFT finality checks.
+    /// Note: FSCP finality verification (QCP-019) is handled in
+    /// `validate_block`. This legacy method is retained for backward
+    /// compatibility but delegates to the FSCP gadget for proper BFT
+    /// finality checks.
     fn validate_finality_proof_optional(&self, _block: &QantoBlock) -> Result<(), ConsensusError> {
         // FSCP finality is now verified in validate_block via the finality gadget.
         // This legacy placeholder always returns Ok since the FSCP path handles it.

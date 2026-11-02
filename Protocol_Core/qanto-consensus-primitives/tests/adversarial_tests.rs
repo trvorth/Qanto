@@ -13,12 +13,9 @@ use qanto_consensus_primitives::{
     consensus_parameters::{is_v2_active, ConsensusParametersV2, SchemaVersion, ACTIVATION_HEIGHT},
     hash::{hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2, TxIdV2, HASH_V2_MAGIC},
     identity_v2::account_id_v2,
-    merkle::{self, MerkleError},
-    pow::{work_meets_difficulty_v2, work_target_v2, PowError},
-    record::{
-        CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-        ValueError, WireType,
-    },
+    merkle::{self},
+    pow::{work_target_v2, PowError},
+    record::{CanonicalRecord, DecodedRecord, RecordError},
     state::{StateError, StateTrie},
     transaction::{Transaction, TransactionError},
     transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
@@ -59,30 +56,6 @@ fn make_valid_transaction() -> Transaction {
     tx.signature = vec![0xAB; 65];
     tx.is_coinbase = false;
     tx
-}
-
-fn make_valid_block() -> qanto_consensus_primitives::Block {
-    use qanto_consensus_primitives::Block;
-    let mut block = Block::new();
-    block.version = 1;
-    block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-        DomainV2::BlockId,
-        CHAIN_ID,
-        SCHEMA,
-        &[0x01; 32],
-    ));
-    block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-        DomainV2::StateRoot,
-        CHAIN_ID,
-        SCHEMA,
-        &[0x02; 32],
-    ));
-    block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
-    block.timestamp = 1_700_000_000;
-    block.difficulty = 1_000_000;
-    block.nonce = 42;
-    block.transactions = vec![];
-    block
 }
 
 // ============================================================================
@@ -162,7 +135,10 @@ mod adversarial_transaction_tests {
         tx.nonce = 0; // Already used nonce
 
         let result = tx.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(result.is_ok(), "Past nonce is structurally valid at primitives level");
+        assert!(
+            result.is_ok(),
+            "Past nonce is structurally valid at primitives level"
+        );
     }
 
     #[test]
@@ -178,7 +154,8 @@ mod adversarial_transaction_tests {
         assert_eq!(
             r1.finish(),
             r2.finish(),
-            "Identical transactions should produce identical encodings (replay detection at node level)"
+            "Identical transactions should produce identical encodings (replay detection at node \
+             level)"
         );
     }
 
@@ -233,10 +210,17 @@ mod adversarial_transaction_tests {
 
         // Create and sign first body
         let body1 = TransactionBodyV2::new(
-            0, 1, 21_000, 1, 0,
+            0,
+            1,
+            21_000,
+            1,
+            0,
             *sender_hash.as_hash(),
             HashV2::ZERO,
-            1000, &[], CHAIN_ID, SchemaVersion::Initial,
+            1000,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
 
         let sig = kp.sign(body1.canonical_bytes()).expect("signing failed");
@@ -249,10 +233,17 @@ mod adversarial_transaction_tests {
 
         // Create second body (different nonce)
         let body2 = TransactionBodyV2::new(
-            0, 2, 21_000, 1, 0, // nonce=2 (different!)
+            0,
+            2,
+            21_000,
+            1,
+            0, // nonce=2 (different!)
             *sender_hash.as_hash(),
             HashV2::ZERO,
-            1000, &[], CHAIN_ID, SchemaVersion::Initial,
+            1000,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
 
         // Build envelope with body2 but signature for body1
@@ -332,11 +323,13 @@ mod adversarial_transaction_tests {
         use qanto_consensus_primitives::Block;
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = u64::MAX; // Far future
@@ -354,11 +347,13 @@ mod adversarial_transaction_tests {
         use qanto_consensus_primitives::Block;
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 0; // Before genesis
@@ -398,7 +393,10 @@ mod adversarial_transaction_tests {
         tx.data = vec![0xFF; 16]; // Looks like u128::MAX but in data field
 
         let result = tx.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(result.is_ok(), "Data field overflow doesn't affect value field");
+        assert!(
+            result.is_ok(),
+            "Data field overflow doesn't affect value field"
+        );
 
         // Verify value field is still 0
         let record = tx.to_canonical_record(CHAIN_ID, SCHEMA).unwrap();
@@ -411,7 +409,8 @@ mod adversarial_transaction_tests {
 
     #[test]
     fn test_signature_all_zeros_rejected_cryptographically() {
-        // All-zeros signature passes structural validation but would fail crypto verification
+        // All-zeros signature passes structural validation but would fail crypto
+        // verification
         let mut tx = make_valid_transaction();
         tx.signature = vec![0; 65];
 
@@ -512,9 +511,17 @@ mod adversarial_transaction_tests {
         // V2 body with u128::MAX gas limit
         let sender = HashV2::from_bytes([0x42; 32]);
         let body = TransactionBodyV2::new(
-            0, 0, u128::MAX, u128::MAX, u128::MAX,
-            sender, HashV2::ZERO, u128::MAX,
-            &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            u128::MAX,
+            u128::MAX,
+            u128::MAX,
+            sender,
+            HashV2::ZERO,
+            u128::MAX,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
 
         assert!(!body.canonical_bytes().is_empty());
@@ -525,9 +532,17 @@ mod adversarial_transaction_tests {
     fn test_v2_body_all_fields_zero() {
         // Edge case: all zero fields
         let body = TransactionBodyV2::new(
-            0, 0, 0, 0, 0,
-            HashV2::ZERO, HashV2::ZERO, 0,
-            &[], 0, SchemaVersion::Initial,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            0,
+            &[],
+            0,
+            SchemaVersion::Initial,
         );
 
         assert!(!body.canonical_bytes().is_empty());
@@ -538,9 +553,17 @@ mod adversarial_transaction_tests {
     fn test_envelope_sender_mismatch_detected() {
         // Create envelope with one sender, verify against different sender
         let body = TransactionBodyV2::new(
-            0, 0, 21_000, 1, 0,
-            HashV2::ZERO, HashV2::ZERO, 1000,
-            &[], CHAIN_ID, SchemaVersion::Initial,
+            0,
+            0,
+            21_000,
+            1,
+            0,
+            HashV2::ZERO,
+            HashV2::ZERO,
+            1000,
+            &[],
+            CHAIN_ID,
+            SchemaVersion::Initial,
         );
 
         let wrong_sender = AccountIdV2::from_bytes([0xFF; 32]);
@@ -554,10 +577,7 @@ mod adversarial_transaction_tests {
         );
 
         let result = envelope.verify(wrong_sender, CHAIN_ID, SchemaVersion::Initial);
-        assert!(
-            result.is_err(),
-            "Sender mismatch must be detected"
-        );
+        assert!(result.is_err(), "Sender mismatch must be detected");
     }
 }
 
@@ -566,19 +586,22 @@ mod adversarial_transaction_tests {
 // ============================================================================
 
 mod adversarial_block_tests {
-    use super::*;
     use qanto_consensus_primitives::Block;
+
+    use super::*;
 
     #[test]
     fn test_block_invalid_merkle_root_empty_tx() {
         // Block with transactions but zero merkle root (invalid)
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO); // Zero merkle root
         block.timestamp = 1_700_000_000;
@@ -586,12 +609,16 @@ mod adversarial_block_tests {
         block.nonce = 0;
         // Add a transaction but keep merkle root zero - this is invalid
         block.transactions = vec![TxIdV2::from_hash(hash_v2(
-            DomainV2::TxBody, CHAIN_ID, SCHEMA, &[0x01],
+            DomainV2::TxBody,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x01],
         ))];
 
         let result = block.validate_consensus(CHAIN_ID, SCHEMA);
-        // Empty block with zero merkle is valid, but non-empty block with zero merkle is not
-        // The current implementation only validates that empty blocks have zero merkle root
+        // Empty block with zero merkle is valid, but non-empty block with zero merkle
+        // is not The current implementation only validates that empty blocks
+        // have zero merkle root
         assert!(
             result.is_ok() || matches!(result, Err(BlockError::MerkleMismatch)),
             "Invalid merkle root must be detected or pass at primitives level"
@@ -604,11 +631,13 @@ mod adversarial_block_tests {
         // primitives level - full node would compute and verify the merkle root.
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1_700_000_000;
@@ -632,11 +661,13 @@ mod adversarial_block_tests {
         // Block with timestamp before its parent (should be rejected by consensus)
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1; // Very old timestamp
@@ -647,23 +678,26 @@ mod adversarial_block_tests {
         // At primitives level, this is structurally valid.
         // Full consensus would reject timestamp before parent.
         let result = block.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(result.is_ok(), "Timestamp before parent is structurally valid");
+        assert!(
+            result.is_ok(),
+            "Timestamp before parent is structurally valid"
+        );
     }
 
     #[test]
     fn test_block_with_duplicate_transactions() {
         // Block containing the same transaction twice
-        let tx_id = TxIdV2::from_hash(hash_v2(
-            DomainV2::TxBody, CHAIN_ID, SCHEMA, &[0x01],
-        ));
+        let tx_id = TxIdV2::from_hash(hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &[0x01]));
 
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1_700_000_000;
@@ -673,7 +707,8 @@ mod adversarial_block_tests {
         block.transactions = vec![tx_id, tx_id];
 
         // This is detectable because the merkle tree will have duplicate leaves
-        // The primitives level doesn't catch this directly, but the merkle proof would fail
+        // The primitives level doesn't catch this directly, but the merkle proof would
+        // fail
         let result = block.validate_consensus(CHAIN_ID, SCHEMA);
         // The block encodes - a full node would reject duplicate txs
         assert!(result.is_ok() || result.is_err());
@@ -684,11 +719,13 @@ mod adversarial_block_tests {
         // Block with zero difficulty - should fail PoW validation
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1_700_000_000;
@@ -709,14 +746,19 @@ mod adversarial_block_tests {
         // Empty block with non-zero merkle root (inconsistency)
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(hash_v2(
-            DomainV2::TxMerkleRoot, CHAIN_ID, SCHEMA, &[0xFF; 32],
+            DomainV2::TxMerkleRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0xFF; 32],
         ));
         block.timestamp = 1_700_000_000;
         block.difficulty = 1;
@@ -743,9 +785,8 @@ mod adversarial_block_tests {
         // Non-genesis block with zero state root should be rejected
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         // state_root is zero - invalid for non-genesis block
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1_700_000_000;
@@ -765,11 +806,13 @@ mod adversarial_block_tests {
         // Block with version 0 (invalid)
         let mut block = Block::new();
         block.version = 0;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1_700_000_000;
@@ -778,7 +821,10 @@ mod adversarial_block_tests {
         block.transactions = vec![];
 
         let result = block.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(result.is_ok(), "Version 0 is structurally valid at primitives level");
+        assert!(
+            result.is_ok(),
+            "Version 0 is structurally valid at primitives level"
+        );
     }
 
     #[test]
@@ -786,11 +832,13 @@ mod adversarial_block_tests {
         // Block with u64::MAX difficulty
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1_700_000_000;
@@ -807,11 +855,13 @@ mod adversarial_block_tests {
         // Block with many transactions (stress test)
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 1_700_000_000;
@@ -820,7 +870,14 @@ mod adversarial_block_tests {
 
         // Add 1000 transactions
         block.transactions = (0..1000u32)
-            .map(|i| TxIdV2::from_hash(hash_v2(DomainV2::TxBody, CHAIN_ID, SCHEMA, &i.to_be_bytes())))
+            .map(|i| {
+                TxIdV2::from_hash(hash_v2(
+                    DomainV2::TxBody,
+                    CHAIN_ID,
+                    SCHEMA,
+                    &i.to_be_bytes(),
+                ))
+            })
             .collect();
 
         let result = block.validate_consensus(CHAIN_ID, SCHEMA);
@@ -832,11 +889,13 @@ mod adversarial_block_tests {
         // Block timestamp equals parent (edge case)
         let mut block = Block::new();
         block.version = 1;
-        block.prev_block_id = BlockIdV2::from_hash(hash_v2(
-            DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32],
-        ));
+        block.prev_block_id =
+            BlockIdV2::from_hash(hash_v2(DomainV2::BlockId, CHAIN_ID, SCHEMA, &[0x01; 32]));
         block.state_root = qanto_consensus_primitives::hash::StateRootV2::from_hash(hash_v2(
-            DomainV2::StateRoot, CHAIN_ID, SCHEMA, &[0x02; 32],
+            DomainV2::StateRoot,
+            CHAIN_ID,
+            SCHEMA,
+            &[0x02; 32],
         ));
         block.tx_merkle_root = TxIdV2::from_hash(HashV2::ZERO);
         block.timestamp = 0; // Same as parent (edge case)
@@ -845,7 +904,10 @@ mod adversarial_block_tests {
         block.transactions = vec![];
 
         let result = block.validate_consensus(CHAIN_ID, SCHEMA);
-        assert!(result.is_ok(), "Timestamp equal to parent is structurally valid");
+        assert!(
+            result.is_ok(),
+            "Timestamp equal to parent is structurally valid"
+        );
     }
 }
 
@@ -976,10 +1038,7 @@ mod network_adversarial_tests {
         ];
 
         let result = DecodedRecord::decode(&invalid_record);
-        assert!(
-            result.is_err(),
-            "Unknown wire type must be rejected"
-        );
+        assert!(result.is_err(), "Unknown wire type must be rejected");
     }
 
     #[test]
@@ -994,10 +1053,7 @@ mod network_adversarial_tests {
         ];
 
         let result = DecodedRecord::decode(&truncated);
-        assert!(
-            result.is_err(),
-            "Truncated record must be rejected"
-        );
+        assert!(result.is_err(), "Truncated record must be rejected");
     }
 
     #[test]
@@ -1055,19 +1111,24 @@ mod network_adversarial_tests {
 
         for _ in 0..100 {
             let body = TransactionBodyV2::new(
-                0, 0, 21_000, 1, 0,
-                HashV2::ZERO, HashV2::ZERO,
-                rng.r#gen(), &[], CHAIN_ID, SchemaVersion::Initial,
+                0,
+                0,
+                21_000,
+                1,
+                0,
+                HashV2::ZERO,
+                HashV2::ZERO,
+                rng.r#gen(),
+                &[],
+                CHAIN_ID,
+                SchemaVersion::Initial,
             );
 
             let sig = vec![0xAB; 65];
             let pubkey = vec![0xCD; 1952];
 
-            let envelope = TransactionEnvelopeV2::from_parts(
-                body.canonical_bytes().to_vec(),
-                sig,
-                pubkey,
-            );
+            let envelope =
+                TransactionEnvelopeV2::from_parts(body.canonical_bytes().to_vec(), sig, pubkey);
 
             assert!(!envelope.canonical_bytes().is_empty());
         }
@@ -1108,7 +1169,7 @@ mod state_adversarial_tests {
     fn test_state_root_unauthorized_modification() {
         // Attempt to modify state without proper key
         let mut trie = StateTrie::new();
-        let key = [0x42u8; 32];
+        let _key = [0x42u8; 32];
         let value = hash_v2(DomainV2::StateLeaf, CHAIN_ID, SCHEMA, &[0x01]);
 
         // Unauthorized: key length != 32
@@ -1203,7 +1264,12 @@ mod state_adversarial_tests {
             let mut key = [0x00u8; 32];
             key[0] = i << 4;
             let expected = hash_v2(DomainV2::StateLeaf, CHAIN_ID, SCHEMA, &[i]);
-            assert_eq!(trie.get(&key), Some(&expected), "Key {} must be retrievable", i);
+            assert_eq!(
+                trie.get(&key),
+                Some(&expected),
+                "Key {} must be retrievable",
+                i
+            );
         }
 
         // The root must have changed after insertions
@@ -1227,7 +1293,12 @@ mod state_adversarial_tests {
             let val = hash_v2(DomainV2::StateLeaf, CHAIN_ID, SCHEMA, &[i]);
 
             trie.insert(&key, val).unwrap();
-            assert_eq!(trie.get(&key), Some(&val), "Key {} must be retrievable after insert", i);
+            assert_eq!(
+                trie.get(&key),
+                Some(&val),
+                "Key {} must be retrievable after insert",
+                i
+            );
         }
 
         // Verify all 16 values are independently retrievable
@@ -1235,7 +1306,12 @@ mod state_adversarial_tests {
             let mut key = [0x00u8; 32];
             key[0] = i << 4;
             let expected = hash_v2(DomainV2::StateLeaf, CHAIN_ID, SCHEMA, &[i]);
-            assert_eq!(trie.get(&key), Some(&expected), "Key {} must be retrievable", i);
+            assert_eq!(
+                trie.get(&key),
+                Some(&expected),
+                "Key {} must be retrievable",
+                i
+            );
         }
 
         // Update all values
@@ -1251,7 +1327,12 @@ mod state_adversarial_tests {
             let mut key = [0x00u8; 32];
             key[0] = i << 4;
             let expected = hash_v2(DomainV2::StateLeaf, CHAIN_ID, SCHEMA, &[i + 100]);
-            assert_eq!(trie.get(&key), Some(&expected), "Updated key {} must be retrievable", i);
+            assert_eq!(
+                trie.get(&key),
+                Some(&expected),
+                "Updated key {} must be retrievable",
+                i
+            );
         }
     }
 
@@ -1282,7 +1363,10 @@ mod state_adversarial_tests {
 
         trie.insert(&key, val).unwrap();
         let populated_root = trie.root_hash();
-        assert_ne!(populated_root, qanto_consensus_primitives::hash::StateRootV2::from_hash(HashV2::ZERO));
+        assert_ne!(
+            populated_root,
+            qanto_consensus_primitives::hash::StateRootV2::from_hash(HashV2::ZERO)
+        );
 
         trie.clear();
         assert_eq!(
@@ -1360,7 +1444,7 @@ mod state_adversarial_tests {
     fn test_state_trie_isolation_between_instances() {
         // State tries are isolated (no cross-contamination)
         let mut trie1 = StateTrie::new();
-        let mut trie2 = StateTrie::new();
+        let trie2 = StateTrie::new();
 
         let key = [0x42u8; 32];
         let val = hash_v2(DomainV2::StateLeaf, CHAIN_ID, SCHEMA, &[0x01]);
@@ -1461,7 +1545,8 @@ mod state_adversarial_tests {
         // Verify the magic bytes are included in hashes
         assert_eq!(&HASH_V2_MAGIC, b"QANTO-V2");
 
-        // Hash with different magic would be different (simulated by different chain_id)
+        // Hash with different magic would be different (simulated by different
+        // chain_id)
         let payload = vec![0x01u8; 32];
         let hash1 = hash_v2(DomainV2::TxBody, 0x5141_4E54, 1, &payload);
         let hash2 = hash_v2(DomainV2::TxBody, 0x0000_0001, 1, &payload);
@@ -1508,11 +1593,19 @@ mod state_adversarial_tests {
 
 // Helper function for tests that need canonical record access
 trait TransactionCanonical {
-    fn to_canonical_record(&self, chain_id: u32, schema: u16) -> Result<CanonicalRecord, RecordError>;
+    fn to_canonical_record(
+        &self,
+        chain_id: u32,
+        schema: u16,
+    ) -> Result<CanonicalRecord, RecordError>;
 }
 
 impl TransactionCanonical for Transaction {
-    fn to_canonical_record(&self, chain_id: u32, schema: u16) -> Result<CanonicalRecord, RecordError> {
+    fn to_canonical_record(
+        &self,
+        _chain_id: u32,
+        _schema: u16,
+    ) -> Result<CanonicalRecord, RecordError> {
         let mut record = CanonicalRecord::new();
         record.push_u32(1, self.version)?;
         record.push_u64(2, self.nonce)?;

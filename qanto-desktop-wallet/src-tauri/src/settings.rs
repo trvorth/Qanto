@@ -34,7 +34,9 @@ pub struct WalletSettings {
     pub linked_accounts: Vec<LinkedAccount>,
 }
 
-fn settings_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<std::path::PathBuf, String> {
+fn settings_path<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<std::path::PathBuf, String> {
     let keystore = crate::keystore::keystore_path(app)?;
     let dir = keystore
         .parent()
@@ -124,8 +126,7 @@ pub fn save_settings<R: tauri::Runtime>(
     }
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| format!("cannot serialize settings: {e}"))?;
-    std::fs::write(&path, json)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    std::fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(normalized)
 }
 

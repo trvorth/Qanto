@@ -2342,7 +2342,6 @@ impl QantoDAG {
         Ok(())
     }
 
-
     /// QCP-016 (dormant): sweep every persisted storage-bond record once per
     /// wall-clock rent epoch. The watermark key makes the O(bonds) prefix
     /// scan run once per EPOCH, not per block. Deducted rent routes to the
@@ -2374,8 +2373,7 @@ impl QantoDAG {
         // Prefix scan over all bond records.
         // The treasury address is a PURE function of the chain id (QCP-015)
         // — no runtime cache needed.
-        let treasury_addr =
-            crate::treasury::treasury_address_v2(block.chain_id);
+        let treasury_addr = crate::treasury::treasury_address_v2(block.chain_id);
         let prefix = crate::state_rent::BOND_DB_PREFIX.as_bytes().to_vec();
         let mut collected: u128 = 0;
         let Ok(keys) = self.db.keys_with_prefix(&prefix) else {
@@ -2388,10 +2386,10 @@ impl QantoDAG {
             let Ok(value_bytes) = self.db.get(&key_bytes) else {
                 continue;
             };
-            let Some(value_bytes) = value_bytes else { continue };
-            let Ok(mut record) =
-                serde_json::from_slice::<StorageBondRecord>(&value_bytes)
-            else {
+            let Some(value_bytes) = value_bytes else {
+                continue;
+            };
+            let Ok(mut record) = serde_json::from_slice::<StorageBondRecord>(&value_bytes) else {
                 continue;
             };
             let before = record.remaining;
@@ -2409,10 +2407,7 @@ impl QantoDAG {
         if collected > 0 {
             // Route collected rent to the treasury as a balance delta in
             // the SAME atomic batch (no double-spend window).
-            if let Some(current) = self
-                .account_state_cache
-                .get_balance(&treasury_addr)
-            {
+            if let Some(current) = self.account_state_cache.get_balance(&treasury_addr) {
                 let next = current.saturating_add(collected);
                 self.account_state_cache.set_balance(&treasury_addr, next);
                 durable_batch.put(
@@ -2436,24 +2431,21 @@ impl QantoDAG {
         durable_batch: &mut crate::qanto_storage::WriteBatch,
         block: &QantoBlock,
     ) {
-        use crate::state_rent::{StorageBondRecord, bond_db_key, epoch_at};
+        use crate::state_rent::{bond_db_key, epoch_at, StorageBondRecord};
 
         for tx in &block.transactions {
             if tx.metadata.get("bond").map(|v| v == "true") != Some(true) {
                 continue;
             }
             let owner = &tx.sender;
-            let mut record = match self
+            let mut record = self
                 .db
                 .get(&bond_db_key(owner))
                 .ok()
                 .flatten()
                 .and_then(|bytes| serde_json::from_slice::<StorageBondRecord>(&bytes).ok())
-            {
-                Some(r) => r,
                 // Fresh bond: owes from the CURRENT epoch (not retroactive).
-                None => StorageBondRecord::default(),
-            };
+                .unwrap_or_default();
             record.remaining = record.remaining.saturating_add(tx.amount);
             record.last_charged_epoch = record.last_charged_epoch.max(epoch_at(block.timestamp));
             record.exhausted_at_epoch = None; // a topped-up bond is servable again
@@ -2962,8 +2954,8 @@ impl QantoDAG {
                 // validator counts, but consensus scheduling must never
                 // panic: truncate the schedule deterministically instead.
                 warn!(
-                    "Leader rotation: no validator with remaining slots at step {} — \
-                     truncating schedule",
+                    "Leader rotation: no validator with remaining slots at step {} — truncating \
+                     schedule",
                     step
                 );
                 break;
@@ -3518,7 +3510,6 @@ impl QantoDAG {
             self.rebuild_validator_schedule();
         }
 
-
         self.blocks
             .insert(block_for_db.id.clone(), block_for_db.clone());
         self.index_block_internal(&block_for_db);
@@ -3851,6 +3842,9 @@ impl QantoDAG {
         .await
     }
 
+    // Internal builder: the parameter list mirrors create_candidate_block's
+    // public surface, so splitting it would only move the plumbing around.
+    #[allow(clippy::too_many_arguments)]
     async fn create_candidate_block_inner(
         &self,
         qr_signing_key: &QantoPQPrivateKey,
@@ -9335,7 +9329,7 @@ mod determinism_tests {
         )
         .to_string();
 
-        let mut block = QantoBlock::new(QantoBlockCreationData {
+        let block = QantoBlock::new(QantoBlockCreationData {
             validator_private_key: sk,
             chain_id: 0,
             parents: vec![parent.0.id.clone()],
@@ -9483,7 +9477,7 @@ mod determinism_tests {
                 .map(|(i, _)| i)
                 .collect();
             let count = positions.len();
-            let max_gap = ((total + count - 1) / count) + 1; // ideal spacing + 1
+            let max_gap = total.div_ceil(count) + 1; // ideal spacing + 1
             for w in positions.windows(2) {
                 assert!(
                     w[1] - w[0] <= max_gap,

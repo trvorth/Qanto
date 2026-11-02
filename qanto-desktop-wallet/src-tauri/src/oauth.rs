@@ -2,13 +2,14 @@
 //! identity. Linking is an *identity* association only: it never stores or
 //! transports wallet key material, so it can never unlock the keystore.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use base64::Engine;
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -207,15 +208,26 @@ pub async fn link_provider_impl(
             code.ok_or_else(|| "OAuth callback did not include an authorization code".to_string())
         };
         let (title, message) = if outcome.is_ok() {
-            ("Account linked", "You can close this tab and return to the wallet.")
+            (
+                "Account linked",
+                "You can close this tab and return to the wallet.",
+            )
         } else {
-            ("Link failed", "Return to the wallet for details, then try again.")
+            (
+                "Link failed",
+                "Return to the wallet for details, then try again.",
+            )
         };
         let body = format!(
-            "<html><body style=\"font-family:system-ui;background:#05070f;color:#e6ecff;display:flex;align-items:center;justify-content:center;height:100vh\"><div style=\"text-align:center\"><h2>Qanto</h2><p><strong>{title}.</strong> {message}</p></div></body></html>"
+            "<html><body \
+             style=\"font-family:system-ui;background:#05070f;color:#e6ecff;display:flex;\
+             align-items:center;justify-content:center;height:100vh\"><div \
+             style=\"text-align:center\"><h2>Qanto</h2><p><strong>{title}.</strong> \
+             {message}</p></div></body></html>"
         );
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \
+             {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         );

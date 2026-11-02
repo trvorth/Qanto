@@ -275,7 +275,8 @@ typed_hash!(WorkHashV2);
 typed_hash!(AccountIdV2);
 typed_hash!(ValidatorIdV2);
 
-/// Build the byte-exact input to the V2 hash frame (suite-selected; default `QH_256`).
+/// Build the byte-exact input to the V2 hash frame (suite-selected; default
+/// `QH_256`).
 ///
 /// Layout: `QANTO-V2 || suite:u16 || domain:u16 || chain:u32 || schema:u16 ||
 /// payload_length:u64 || payload`. Every integer is big-endian.

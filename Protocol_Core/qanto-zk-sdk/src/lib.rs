@@ -2,12 +2,11 @@
 //! High-throughput SNARK/STARK verification for the 10M TPS Layer-0.
 #![allow(clippy::incompatible_msrv)]
 
-
 use ed25519_dalek::SigningKey;
+use my_blockchain::qanto_hash::QantoHasher;
 use num_bigint::BigUint;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
-use my_blockchain::qanto_hash::QantoHasher;
 use thiserror::Error;
 
 pub struct ZKProof {

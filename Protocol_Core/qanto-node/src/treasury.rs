@@ -38,7 +38,6 @@ pub fn treasury_active_at(height: u64) -> bool {
     height >= TREASURY_ACTIVATION_HEIGHT
 }
 
-
 /// Governance parameters
 pub const PROPOSAL_VOTING_BLOCKS: u64 = 1000; // ~1 week at 1 block/min
 pub const PROPOSAL_QUORUM_PERCENT: u128 = 10; // 10% of total stake must vote
@@ -439,7 +438,9 @@ mod tests {
         // 64-char lowercase hex, exactly like every other V2 account address.
         let a = treasury_address_v2(1234);
         assert_eq!(a.len(), 64);
-        assert!(a.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert!(a
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
         // Stable across calls.
         assert_eq!(a, treasury_address_v2(1234));
         // Bound to the network chain id.

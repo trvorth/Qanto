@@ -7,7 +7,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
     sync::{
-        atomic::{AtomicUsize, AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -1428,7 +1428,7 @@ impl Mempool {
         if residents.is_empty() {
             return None;
         }
-        residents.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
+        residents.sort_by_key(|a| (a.1, a.2));
 
         // Walk the cheapest residents until we free enough bytes or hit a
         // resident at least as expensive as the newcomer (no eviction of
@@ -1459,8 +1459,9 @@ impl Mempool {
         if removed.len() != evict_ids.len() {
             // Concurrent mutation raced us: abort this attempt cleanly.
             for tx in &removed {
-                self.transactions
-                    .insert(tx.id.clone(), PrioritizedTransaction {
+                self.transactions.insert(
+                    tx.id.clone(),
+                    PrioritizedTransaction {
                         tx: tx.clone(),
                         fee_per_byte: if Self::calculate_transaction_size(tx) > 0 {
                             tx.fee / Self::calculate_transaction_size(tx) as u128
@@ -1468,7 +1469,8 @@ impl Mempool {
                             0
                         },
                         timestamp: 0,
-                    });
+                    },
+                );
             }
             return None;
         }
@@ -1477,23 +1479,18 @@ impl Mempool {
             let mut priority_heap = self.priority_heap.write();
             let mut shard_heap_guards: Vec<_> =
                 self.sharded_heaps.iter().map(|h| h.write()).collect();
-            let evict_set: std::collections::HashSet<&String> =
-                evict_ids.iter().collect();
-            for (_, ptx) in priority_queue.iter_mut() {
+            let evict_set: std::collections::HashSet<&String> = evict_ids.iter().collect();
+            for ptx in priority_queue.values_mut() {
                 let mut ids = std::mem::take(ptx);
                 ids.retain(|id| !evict_set.contains(id));
                 *ptx = ids;
             }
-            priority_heap
-                .retain(|ptx| !evict_set.contains(&ptx.tx.id));
+            priority_heap.retain(|ptx| !evict_set.contains(&ptx.tx.id));
             for guard in &mut shard_heap_guards {
                 guard.retain(|ptx| !evict_set.contains(&ptx.tx.id));
             }
         }
-        let freed_actual: usize = removed
-            .iter()
-            .map(|tx| Self::calculate_transaction_size(tx))
-            .sum();
+        let freed_actual: usize = removed.iter().map(Self::calculate_transaction_size).sum();
         self.current_size_bytes
             .fetch_sub(freed_actual, Ordering::Relaxed);
         Some(removed.len())
@@ -1629,8 +1626,8 @@ impl Mempool {
             }
             let n = evicted.unwrap();
             warn!(
-                "Mempool at capacity: evicted {} lowest-fee resident(s) (fee/byte <= {}) \
-                 to admit tx {} (fee/byte {})",
+                "Mempool at capacity: evicted {} lowest-fee resident(s) (fee/byte <= {}) to admit \
+                 tx {} (fee/byte {})",
                 n, incoming_fee_per_byte, tx_id, incoming_fee_per_byte
             );
         }
@@ -1945,11 +1942,7 @@ impl Mempool {
         let mut priority_queue = self.priority_queue.write().await;
         let mut priority_heap = self.priority_heap.write();
         // Lock all shard heaps to clean stale entries
-        let mut shard_heap_guards: Vec<_> = self
-            .sharded_heaps
-            .iter()
-            .map(|h| h.write())
-            .collect();
+        let mut shard_heap_guards: Vec<_> = self.sharded_heaps.iter().map(|h| h.write()).collect();
 
         for tx in txs_to_remove {
             if let Some((_, removed_ptx)) = self.transactions.remove(&tx.id) {
@@ -1967,7 +1960,8 @@ impl Mempool {
             }
         }
 
-        // Clean up priority_heap: remove stale entries that were removed from transactions map
+        // Clean up priority_heap: remove stale entries that were removed from
+        // transactions map
         priority_heap.retain(|ptx| self.transactions.contains_key(&ptx.tx.id));
 
         // Clean up each shard heap similarly

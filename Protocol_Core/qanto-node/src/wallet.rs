@@ -22,16 +22,13 @@ use aes_gcm::{
     Aes256Gcm, Key, KeyInit, Nonce,
 };
 use anyhow::Result;
-use argon2::{
-    password_hash::SaltString,
-    Algorithm, Argon2, Params, Version,
-};
+use argon2::{password_hash::SaltString, Algorithm, Argon2, Params, Version};
 
 /// Argon2id parameters for NEW wallet files. Matches the desktop keystore
 /// baseline (OWASP-recommended): 64 MiB memory, 3 iterations, 1 lane.
 fn argon2_for_new_wallets() -> Argon2<'static> {
-    let params = Params::new(64 * 1024, 3, 1, Some(32))
-        .expect("static Argon2id parameters are valid");
+    let params =
+        Params::new(64 * 1024, 3, 1, Some(32)).expect("static Argon2id parameters are valid");
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
@@ -477,9 +474,7 @@ impl Wallet {
                 salt_string.as_str().as_bytes(),
                 &mut key_bytes,
             )
-            .map_err(|_| {
-                WalletError::Passphrase("Password verification failed.".to_string())
-            })?;
+            .map_err(|_| WalletError::Passphrase("Password verification failed.".to_string()))?;
 
             let key: &Key<Aes256Gcm> = (&key_bytes).into();
             let cipher = Aes256Gcm::new(key);

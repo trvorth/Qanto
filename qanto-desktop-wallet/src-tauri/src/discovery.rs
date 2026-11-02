@@ -1,5 +1,7 @@
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -157,7 +159,8 @@ fn read_cache(path: &PathBuf) -> Option<PeerCache> {
 
 fn write_cache(path: &PathBuf, peers: &[String]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let cache = PeerCache {
         saved_at: now_unix(),
@@ -252,16 +255,14 @@ pub async fn find_peers<R: tauri::Runtime>(
         });
     }
 
-    let url = remote_url
-        .filter(|u| !u.trim().is_empty())
-        .or_else(|| {
-            let configured = DEFAULT_REMOTE_LIST_URL.trim();
-            if configured.is_empty() {
-                None
-            } else {
-                Some(configured.to_string())
-            }
-        });
+    let url = remote_url.filter(|u| !u.trim().is_empty()).or_else(|| {
+        let configured = DEFAULT_REMOTE_LIST_URL.trim();
+        if configured.is_empty() {
+            None
+        } else {
+            Some(configured.to_string())
+        }
+    });
     match fetch_remote(url.as_deref().unwrap_or("")).await {
         Ok(peers) => {
             let _ = write_cache(&path, &peers);
@@ -365,7 +366,8 @@ pub async fn discover_peers<R: tauri::Runtime>(
 mod tests {
     use super::*;
 
-    const VALID: &str = "/ip4/203.0.113.5/tcp/30303/ws/p2p/12D3KooWAbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+    const VALID: &str =
+        "/ip4/203.0.113.5/tcp/30303/ws/p2p/12D3KooWAbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
 
     #[test]
     fn sanitize_keeps_only_multiaddrs() {

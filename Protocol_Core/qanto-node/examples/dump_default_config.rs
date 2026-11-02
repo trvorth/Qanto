@@ -5,5 +5,8 @@ use qanto::config::Config;
 
 fn main() {
     let cfg = Config::default();
-    println!("{}", toml::to_string_pretty(&cfg).expect("serialize Config::default()"));
+    println!(
+        "{}",
+        toml::to_string_pretty(&cfg).expect("serialize Config::default()")
+    );
 }

@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tauri::Manager;
-
 use tokio::time::timeout;
 
 use crate::{
@@ -142,15 +141,13 @@ pub async fn export_transactions_csv(
     }
     let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
     let dir = std::path::PathBuf::from(home).join("Downloads");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let path = dir.join(format!("qanto-transactions-{stamp}.csv"));
-    std::fs::write(&path, contents)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    std::fs::write(&path, contents).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path.display().to_string())
 }
 
@@ -316,9 +313,7 @@ pub async fn get_wallet_balance(address: String) -> Result<WalletBalanceResponse
 }
 
 #[tauri::command]
-pub async fn get_mining_status(
-    window: tauri::Window,
-) -> Result<MiningStatusResponse, String> {
+pub async fn get_mining_status(window: tauri::Window) -> Result<MiningStatusResponse, String> {
     ensure_main_window(&window)?;
     get_mining_status_impl()
 }
@@ -757,8 +752,9 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io::Write;
+
+    use super::*;
 
     #[test]
     fn api_path_validation_accepts_and_rejects() {

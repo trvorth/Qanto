@@ -21,18 +21,19 @@
 //!    deterministic on every node). When the arriving branch wins, the local
 //!    minority blocks are undone newest-first and the arriving branch applies.
 
-use serde::{Deserialize, Serialize};
-use std::time::Duration;
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::{sync::Arc, time::Duration};
 
 use ahash::AHashMap as HashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-use crate::qanto_storage::WriteBatch;
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
-use crate::types::UTXO;
-use crate::websocket_server::BalanceEvent;
+use crate::{
+    qanto_storage::WriteBatch,
+    qantodag::{QantoBlock, QantoDAG, QantoDAGError},
+    types::UTXO,
+    websocket_server::BalanceEvent,
+};
 
 /// DB key for a block's undo record: `UNDO:<block_id>`.
 pub fn undo_key(block_id: &str) -> Vec<u8> {
@@ -111,6 +112,9 @@ mod tests {
         assert_eq!(back.parents, rec.parents);
     }
 
+    // The asserts are deliberately on a compile-time constant: they fail the
+    // test if the cap is ever changed beyond the live-observed fork range.
+    #[allow(clippy::assertions_on_constants)]
     #[test]
     fn reorg_depth_cap_is_conservative() {
         // Every live-observed fork was depth 1-6; the cap must bound undo work
@@ -119,7 +123,6 @@ mod tests {
         assert!(MAX_REORG_DEPTH <= 100);
     }
 }
-
 
 impl QantoDAG {
     /// Reverse ONE applied block's state transitions exactly, using its
@@ -131,9 +134,7 @@ impl QantoDAG {
         block_id: &str,
         utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
     ) -> Result<(), QantoDAGError> {
-        use crate::persistence::{
-            balance_key, encode_balance, encode_utxo, tip_key, utxo_key,
-        };
+        use crate::persistence::{balance_key, encode_balance, encode_utxo, tip_key, utxo_key};
 
         let record_bytes = self
             .db
@@ -145,9 +146,7 @@ impl QantoDAG {
                 ))
             })?;
         let record: BlockUndoRecord = serde_json::from_slice(&record_bytes).map_err(|e| {
-            QantoDAGError::DatabaseError(format!(
-                "Undo record for {block_id} is corrupt: {e}"
-            ))
+            QantoDAGError::DatabaseError(format!("Undo record for {block_id} is corrupt: {e}"))
         })?;
 
         let block = self
@@ -155,9 +154,7 @@ impl QantoDAG {
             .get(block_id)
             .map(|b| b.value().clone())
             .ok_or_else(|| {
-                QantoDAGError::InvalidBlock(format!(
-                    "Undo target block {block_id} not in the DAG"
-                ))
+                QantoDAGError::InvalidBlock(format!("Undo target block {block_id} not in the DAG"))
             })?;
 
         // FSCP FINALITY (QCP-022 §4.3 / QCP-019 activation checklist): a
@@ -170,7 +167,8 @@ impl QantoDAG {
             .load(std::sync::atomic::Ordering::Relaxed);
         if block.height <= finalized_height {
             return Err(QantoDAGError::InvalidBlock(format!(
-                "REORG REFUSED: block {block_id} at height {} is finalized                  (finalized height {finalized_height}) — finality is irreversible",
+                "REORG REFUSED: block {block_id} at height {} is finalized                  \
+                 (finalized height {finalized_height}) — finality is irreversible",
                 block.height
             )));
         }
@@ -184,8 +182,7 @@ impl QantoDAG {
             batch.put(tip_key(block.chain_id, parent_id), b"1".to_vec());
         }
         for (utxo_id, utxo) in &record.removed_utxos {
-            let bytes = encode_utxo(utxo)
-                .map_err(QantoDAGError::DatabaseError)?;
+            let bytes = encode_utxo(utxo).map_err(QantoDAGError::DatabaseError)?;
             batch.put(utxo_key(utxo_id), bytes);
         }
         for utxo_id in &record.added_utxo_ids {
@@ -278,7 +275,6 @@ impl QantoDAG {
     }
 }
 
-
 impl QantoDAG {
     /// The deterministic branch comparison (QCP-022 §4.2 step 3): deeper
     /// wins; at equal depth the fork-height block with the LOWER VIEW wins
@@ -299,8 +295,7 @@ impl QantoDAG {
                 .and_then(|pid| self.blocks.get(pid))
                 .map(|p| p.value().timestamp)
                 .unwrap_or(b.timestamp);
-            b.timestamp.saturating_sub(parent_ts)
-                / crate::qantodag::LEADER_ROUND_TIMEOUT_SECS
+            b.timestamp.saturating_sub(parent_ts) / crate::qantodag::LEADER_ROUND_TIMEOUT_SECS
         };
         let local_view = proven_view(local_fork_block);
         let remote_view = proven_view(remote_fork_block);
@@ -321,7 +316,8 @@ impl QantoDAG {
         utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
     ) -> Result<bool, QantoDAGError> {
         // Direct invocations see only the arriving block (no parked context).
-        self.try_fork_choice_with_parked_depth(block, utxos_arc, 0).await
+        self.try_fork_choice_with_parked_depth(block, utxos_arc, 0)
+            .await
     }
 
     /// Fork choice with PARKED-SUBTREE AWARENESS (sibling-tiebreak blindness
@@ -448,8 +444,7 @@ impl QantoDAG {
         // fork). When a RECENT peer tip is far above our own tip, our local
         // branch is dead and the arriving branch (which still must pass
         // FULL validation on re-apply) wins regardless of relative depth.
-        let peer_advanced =
-            matches!(recent_peer_tip, Some(t) if t > local_tip_height + 2);
+        let peer_advanced = matches!(recent_peer_tip, Some(t) if t > local_tip_height + 2);
         let wins = if remote_depth != local_depth {
             remote_depth > local_depth || peer_advanced
         } else if remote_depth == 0 {
@@ -508,7 +503,8 @@ impl QantoDAG {
             .unwrap_or(0);
         if lowest_undo_height <= finalized_height {
             warn!(
-                "FORK_CHOICE refused reorg into finalized territory: lowest undo                  height {} <= finalized height {}",
+                "FORK_CHOICE refused reorg into finalized territory: lowest undo                  \
+                 height {} <= finalized height {}",
                 lowest_undo_height, finalized_height
             );
             return Ok(false);
@@ -516,7 +512,8 @@ impl QantoDAG {
 
         // Undo our minority branch newest-first (tip -> just above ancestor).
         warn!(
-            "FORK_CHOICE adopting the arriving branch: local_depth={} remote_depth={} undoing {} block(s) from tip {}",
+            "FORK_CHOICE adopting the arriving branch: local_depth={} remote_depth={} undoing {} \
+             block(s) from tip {}",
             local_depth, remote_depth, local_depth, current_tip
         );
         for id in &local_chain[..local_depth as usize] {
@@ -530,20 +527,22 @@ impl QantoDAG {
     }
 }
 
-
 #[cfg(test)]
 mod reorg_e2e_tests {
-    use super::*;
-    use crate::persistence::{balance_key, encode_balance, tip_key, utxo_key};
-    use crate::performance_optimizations::QantoDAGOptimizations;
-    use crate::qantodag::QantoDAG;
-    use crate::types::{HomomorphicEncrypted, QuantumResistantSignature, UTXO};
-    use ahash::AHashMap as HashMap;
     use std::sync::Arc;
+
+    use ahash::AHashMap as HashMap;
     use tokio::sync::RwLock;
 
+    use super::*;
+    use crate::{
+        performance_optimizations::QantoDAGOptimizations,
+        persistence::{balance_key, encode_balance, tip_key, utxo_key},
+        qantodag::QantoDAG,
+        types::{QuantumResistantSignature, UTXO},
+    };
+
     const SENDER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-    const RECEIVER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
     fn utxo(tx: &str, idx: u32, to: &str, amount: u128) -> UTXO {
         UTXO {
@@ -556,8 +555,7 @@ mod reorg_e2e_tests {
     }
 
     fn block(id: &str, parents: Vec<String>, height: u64, ts: u64) -> crate::qantodag::QantoBlock {
-        use crate::qantodag::QantoBlock;
-        use crate::miner::U256;
+        use crate::{miner::U256, qantodag::QantoBlock};
         QantoBlock {
             protocol_version: 2,
             chain_id: 1,
@@ -594,10 +592,7 @@ mod reorg_e2e_tests {
     /// Build the DAG exactly as the apply path leaves it after committing a
     /// one-transfer block: block + tip + undo record in the same WAL batch,
     /// UTXO set swapped, balance cache updated, indexes populated.
-    async fn setup_committed_block(
-        dag: &QantoDAG,
-        utxos: &Arc<RwLock<HashMap<String, UTXO>>>,
-    ) {
+    async fn setup_committed_block(dag: &QantoDAG, utxos: &Arc<RwLock<HashMap<String, UTXO>>>) {
         let genesis = block("g0", Vec::new(), 0, 1_000_000);
         dag.blocks.insert("g0".to_string(), genesis);
         dag.tips.insert(1, {
@@ -607,7 +602,10 @@ mod reorg_e2e_tests {
         });
         // pre-state: SENDER holds one UTXO of 1,000 and balance 1,000.
         let original = utxo("g0", 0, SENDER, 1_000);
-        utxos.write().await.insert("g0_0".to_string(), original.clone());
+        utxos
+            .write()
+            .await
+            .insert("g0_0".to_string(), original.clone());
         dag.account_state_cache.set_balance(SENDER, 1_000);
 
         // "Apply" block A: spend g0_0, create a_0 (990 back to SENDER), fee 10.
@@ -705,10 +703,7 @@ mod reorg_e2e_tests {
         assert!(dag.db.get(&undo_key("aaa1")).unwrap().is_none());
         assert!(dag.db.get(b"aaa1").unwrap().is_none());
         assert_eq!(dag.db.get(&tip_key(1, "aaa1")).unwrap(), None);
-        assert_eq!(
-            dag.db.get(&tip_key(1, "g0")).unwrap(),
-            Some(b"1".to_vec())
-        );
+        assert_eq!(dag.db.get(&tip_key(1, "g0")).unwrap(), Some(b"1".to_vec()));
         let restored = dag.db.get(&utxo_key("g0_0")).unwrap().unwrap();
         let decoded = crate::persistence::decode_utxo(&restored).unwrap();
         assert_eq!(decoded.amount, 1_000);
@@ -826,17 +821,19 @@ mod reorg_e2e_tests {
             }
             parent = id;
         }
-        assert_eq!(
-            dag.tips.get(&1).unwrap().iter().next().unwrap(),
-            "deep0200"
-        );
+        assert_eq!(dag.tips.get(&1).unwrap().iter().next().unwrap(), "deep0200");
 
         // No recent peer tip: the same-height race falls to the id tiebreak.
         *dag.max_seen_peer_tip.write().unwrap() = (0, None);
 
         // The network's fork-height block (parent = our tip, LOWER id so the
         // geometric tiebreak adopts it: "aaaa..." < "deep0200").
-        let arriving = block("aaaa0000", vec!["deep0200".to_string()], 201, 1_000_000 + 201 * 30);
+        let arriving = block(
+            "aaaa0000",
+            vec!["deep0200".to_string()],
+            201,
+            1_000_000 + 201 * 30,
+        );
         // Without a persisted undo record for deep0200 the adoption's undo
         // FAILS CLOSED: the fork choice must surface that as an Err (never
         // silently keep a branch it decided against, never panic) — and it
@@ -858,7 +855,9 @@ mod reorg_e2e_tests {
         setup_committed_block(&dag, &utxos).await;
 
         // Dormant FSCP (height 0): undoing block "aaa1" at height 1 is fine.
-        dag.undo_block("aaa1", &utxos).await.expect("dormant: undo ok");
+        dag.undo_block("aaa1", &utxos)
+            .await
+            .expect("dormant: undo ok");
         // ...and re-apply it for the finalized cases below.
         let mut u = utxos.write().await;
         u.remove("g0_0");
@@ -883,7 +882,10 @@ mod reorg_e2e_tests {
         // finalized height: the local tip (aaa1, height 1) is finalized.
         *dag.max_seen_peer_tip.write().unwrap() = (4, Some(std::time::Instant::now()));
         let arriving = block("bbb1", vec!["g0".to_string()], 1, 1_000_031);
-        let adopted = dag.try_fork_choice(&arriving, &utxos).await.expect("choice");
+        let adopted = dag
+            .try_fork_choice(&arriving, &utxos)
+            .await
+            .expect("choice");
         assert!(!adopted, "reorg over a finalized block must be refused");
 
         // State intact: the finalized block is still the tip.
@@ -968,7 +970,10 @@ mod reorg_e2e_tests {
         assert!(deep, "parked subtree depth must make the remote branch win");
         assert!(!dag.blocks.contains_key("aaa1"), "minority sibling undone");
         let tips = dag.tips.get(&1).unwrap();
-        assert!(tips.contains("g0"), "arriving branch adopted at the fork point");
+        assert!(
+            tips.contains("g0"),
+            "arriving branch adopted at the fork point"
+        );
         drop(tips);
     }
 }

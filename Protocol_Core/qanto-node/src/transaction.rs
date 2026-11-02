@@ -118,10 +118,7 @@ impl Transaction {
 
 /// Pure helper: floor + storage component for a state size in bytes.
 pub fn min_tx_floor_total(state_bytes: usize) -> u128 {
-    MIN_TX_FEE
-        .saturating_add(
-            (state_bytes as u128).saturating_mul(STORAGE_FEE_RATE_PER_BYTE),
-        )
+    MIN_TX_FEE.saturating_add((state_bytes as u128).saturating_mul(STORAGE_FEE_RATE_PER_BYTE))
 }
 /// The maximum number of key-value pairs allowed in a transaction's metadata.
 const MAX_METADATA_PAIRS: usize = 16;
@@ -704,11 +701,8 @@ impl Transaction {
         // ML-DSA-65 from genesis, the KAT-verified alternates sleep at their
         // sentinels). The wrapper below still verifies with the ML-DSA-65
         // code — wiring the alternate wrappers is the activation checklist.
-        crate::pq_agility::validate_suite_at(
-            self.signature.signer_public_key.len(),
-            height,
-        )
-        .map_err(|e| TransactionError::InvalidStructure(format!("{e}")))?;
+        crate::pq_agility::validate_suite_at(self.signature.signer_public_key.len(), height)
+            .map_err(|e| TransactionError::InvalidStructure(format!("{e}")))?;
 
         // Check if V2 is active
         let is_v2 = is_v2_active(height, consensus_params);
@@ -960,7 +954,9 @@ impl Transaction {
                 .and_then(|m| m.get("validator"))
                 .ok_or_else(|| {
                     TransactionError::InvalidStructure(
-                        "Delegate transaction requires metadata \"validator\" (64-hex account address)".to_string(),
+                        "Delegate transaction requires metadata \"validator\" (64-hex account \
+                         address)"
+                            .to_string(),
                     )
                 })?;
             let validator_bytes = hex::decode(validator).map_err(|_| {
@@ -1288,7 +1284,8 @@ impl Transaction {
             let floor = min_tx_floor_total(state_bytes);
             if fee < floor {
                 return Err(TransactionError::InvalidStructure(format!(
-                    "Transaction fee {} is below required fee {} (floor + storage for {} state bytes)",
+                    "Transaction fee {} is below required fee {} (floor + storage for {} state \
+                     bytes)",
                     fee, floor, state_bytes
                 )));
             }
@@ -1450,8 +1447,7 @@ impl Transaction {
                 {
                     let validator = self.metadata.get("validator").ok_or_else(|| {
                         TransactionError::InvalidStructure(
-                            "Undelegate transaction requires metadata \"validator\""
-                                .to_string(),
+                            "Undelegate transaction requires metadata \"validator\"".to_string(),
                         )
                     })?;
                     &crate::delegation::delegation_escrow_address_v2(
@@ -1548,8 +1544,7 @@ impl Transaction {
                 {
                     let validator = self.metadata.get("validator").ok_or_else(|| {
                         TransactionError::InvalidStructure(
-                            "Undelegate transaction requires metadata \"validator\""
-                                .to_string(),
+                            "Undelegate transaction requires metadata \"validator\"".to_string(),
                         )
                     })?;
                     &crate::delegation::delegation_escrow_address_v2(
@@ -1633,10 +1628,7 @@ impl Transaction {
         // `internal_transfer = true`) are exempt from the fee floor — the
         // same exemption granted in validate_for_mempool and the
         // pre-creation check. User transactions still pay the floor.
-        let internal_transfer = tx
-            .metadata
-            .get("internal_transfer")
-            == Some(&"true".to_string());
+        let internal_transfer = tx.metadata.get("internal_transfer") == Some(&"true".to_string());
         if !tx.is_coinbase() && !internal_transfer {
             // STORAGE FEE (user-approved 2026-10-11): same requirement as
             // the mempool — fee >= floor + storage for the tx's serialized
@@ -1707,8 +1699,7 @@ impl Transaction {
                 {
                     let validator = tx.metadata.get("validator").ok_or_else(|| {
                         TransactionError::InvalidStructure(
-                            "Undelegate transaction requires metadata \"validator\""
-                                .to_string(),
+                            "Undelegate transaction requires metadata \"validator\"".to_string(),
                         )
                     })?;
                     &crate::delegation::delegation_escrow_address_v2(
@@ -1769,8 +1760,8 @@ impl Transaction {
             // frozen (branch-scoped atomic state).
             if self.transaction_kind != TransactionKind::Delegate {
                 return Err(TransactionError::InvalidStructure(
-                    "Non-transfer transaction kinds are disabled until branch-scoped atomic state is \
-                     activated"
+                    "Non-transfer transaction kinds are disabled until branch-scoped atomic state \
+                     is activated"
                         .to_string(),
                 ));
             }
@@ -1888,7 +1879,8 @@ impl Transaction {
             let required = self.required_fee();
             if self.fee < required {
                 return Err(TransactionError::InvalidStructure(format!(
-                    "Transaction fee {} is below the required fee {} (floor + storage for its serialized size)",
+                    "Transaction fee {} is below the required fee {} (floor + storage for its \
+                     serialized size)",
                     self.fee, required
                 )));
             }
@@ -2217,8 +2209,8 @@ mod fee_floor_tests {
             .expect("canonical sender");
 
         // Properly signed transfer with a REAL covering UTXO, fee=0.
-        let mut internal = Transaction::new_dummy_signed(&signing_key, &public_key)
-            .expect("signed tx");
+        let mut internal =
+            Transaction::new_dummy_signed(&signing_key, &public_key).expect("signed tx");
         internal.sender = sender.clone();
         internal.receiver = "c".repeat(64);
         internal.amount = 100;
@@ -2260,8 +2252,7 @@ mod fee_floor_tests {
         user.metadata.remove("internal_transfer");
         user.rebuild_canonical_signature(&signing_key)
             .expect("canonical signature");
-        let err =
-            Transaction::verify_single_transaction(&user, &utxos, &consensus, 0).unwrap_err();
+        let err = Transaction::verify_single_transaction(&user, &utxos, &consensus, 0).unwrap_err();
         let msg = format!("{err}");
         assert!(
             msg.contains("below required fee"),
@@ -2275,7 +2266,6 @@ mod tests {
     use std::sync::Arc;
 
     use ahash::AHashMap as HashMap;
-    use qanto_core::qanto_hash::QantoHasher;
     use tokio::sync::RwLock;
 
     use super::*;
@@ -2621,8 +2611,9 @@ impl Transaction {
 
 #[cfg(test)]
 mod nonce_tests {
-    use super::*;
     use qanto_core::qanto_hash::QantoHasher;
+
+    use super::*;
 
     #[test]
     fn nonce_field_serialization_roundtrip() {
@@ -2641,8 +2632,8 @@ mod nonce_tests {
         let mut hasher = QantoHasher::new();
         hasher.update(id.as_bytes());
         hasher.update(recipient.as_bytes());
-        hasher.update(&42u128.to_be_bytes());
-        hasher.update(&0u64.to_be_bytes()); // nonce
+        hasher.update(42u128.to_be_bytes());
+        hasher.update(0u64.to_be_bytes()); // nonce
         let result = hasher.finalize();
         assert!(!result.is_empty());
     }
@@ -2755,8 +2746,7 @@ mod bridge_kind_tests {
     /// sign/verify inconsistent (every V2 tx would fail at activation).
     #[tokio::test]
     async fn test_v2_signature_covers_fee_inputs_outputs() {
-        use crate::post_quantum_crypto::generate_pq_keypair;
-        use crate::transaction::TransactionConfig;
+        use crate::{post_quantum_crypto::generate_pq_keypair, transaction::TransactionConfig};
 
         let (_pk, sk) = generate_pq_keypair(None).expect("keypair");
         let sender_addr = "aa".repeat(32);
@@ -2832,16 +2822,14 @@ mod bridge_kind_tests {
     /// refactor can silently narrow the signed payload.
     #[tokio::test]
     async fn test_v1_signature_covers_fee_inputs_outputs() {
-        use crate::post_quantum_crypto::generate_pq_keypair;
-        use crate::transaction::TransactionConfig;
+        use crate::{post_quantum_crypto::generate_pq_keypair, transaction::TransactionConfig};
 
         let (pk, sk) = generate_pq_keypair(None).expect("keypair");
         let params = ConsensusParametersV2::for_private_engineering();
         // The V1 path validates the sender as the canonical PQ-derived
         // address (validate_account_address_v2) — derive it, don't invent it.
-        let sender_addr =
-            Transaction::pq_address_from_public_key_for_chain(pk.as_bytes(), 1234)
-                .expect("canonical sender");
+        let sender_addr = Transaction::pq_address_from_public_key_for_chain(pk.as_bytes(), 1234)
+            .expect("canonical sender");
 
         let config = TransactionConfig {
             sender: sender_addr.clone(),

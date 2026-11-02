@@ -11,7 +11,7 @@ use crate::{
     miner::U256,
     performance_optimizations::QantoDAGOptimizations,
     post_quantum_crypto::{generate_pq_keypair, QantoPQPrivateKey, QantoPQPublicKey},
-    qantodag::{QantoBlock, QantoDAG, QantoDAGError, QantoDagConfig},
+    qantodag::{QantoBlock, QantoDAG, QantoDagConfig},
     saga::{GovernanceProposal, ProposalStatus, ProposalType},
     transaction::{
         Input, Output, Transaction, TransactionConfig, TransactionError, TransactionKind,
@@ -105,6 +105,9 @@ pub(crate) fn get_storage_config(
 }
 
 // Helper to create QantoDAG with a custom DB directory
+// Kept as the storage-path variant of `new_dummy_for_verification` for tests
+// that need an isolated database; currently unused by the checked-in tests.
+#[allow(dead_code)]
 pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoDAG {
     use std::{num::NonZeroUsize, sync::Arc as StdArc};
 
@@ -146,7 +149,7 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         fscp_finalized_height: StdArc::new(std::sync::atomic::AtomicU64::new(0)),
         fscp_finalized_blocks: StdArc::new(dashmap::DashMap::new()),
         delegations: StdArc::new(DashMap::new()),
-            max_seen_peer_tip: Arc::new(std::sync::RwLock::new((0, None))),
+        max_seen_peer_tip: Arc::new(std::sync::RwLock::new((0, None))),
         target_block_time: 1000,
         emission: StdArc::new(tokio::sync::RwLock::new(
             crate::emission::Emission::default_with_timestamp(0, 1),
@@ -236,8 +239,7 @@ async fn test_security_duplicate_tx_mempool() {
         homomorphic_encrypted: HomomorphicEncrypted::default(),
     };
 
-    let tx =
-        create_valid_signed_tx(&sk, &pk, 1234, vec![input], vec![output], 1_000_000).await;
+    let tx = create_valid_signed_tx(&sk, &pk, 1234, vec![input], vec![output], 1_000_000).await;
     let sender = tx.sender.clone();
 
     let mut utxos = HashMap::new();
@@ -378,8 +380,12 @@ async fn test_security_bridge_claim_insufficient_quorum() {
     // Bridge verifier is active. Test claim with invalid source chain is rejected.
     let dag = QantoDAG::new_dummy_for_verification();
     let mut tx = Transaction::new_dummy();
-    tx.metadata.insert("bridge_source_chain".to_string(), "InvalidChain".to_string());
-    tx.metadata.insert("bridge_nonce".to_string(), "1".to_string());
+    tx.metadata.insert(
+        "bridge_source_chain".to_string(),
+        "InvalidChain".to_string(),
+    );
+    tx.metadata
+        .insert("bridge_nonce".to_string(), "1".to_string());
     let utxos = Arc::new(RwLock::new(HashMap::new()));
     // Fail-closed with the live verifier: an invalid (non-numeric) source
     // chain is rejected before any chain tracking or signature work. (The
@@ -400,11 +406,16 @@ async fn test_security_bridge_double_claim() {
     // Test replay protection: same nonce rejected twice by verifier
     let dag = QantoDAG::new_dummy_for_verification();
     let mut tx = Transaction::new_dummy();
-    tx.metadata.insert("bridge_source_tx_hash".to_string(), "0xDOUBLE".to_string());
-    tx.metadata.insert("bridge_recipient".to_string(), "0xabc".to_string());
-    tx.metadata.insert("bridge_amount".to_string(), "50".to_string());
-    tx.metadata.insert("bridge_source_chain".to_string(), "Ethereum".to_string());
-    tx.metadata.insert("bridge_nonce".to_string(), "10".to_string());
+    tx.metadata
+        .insert("bridge_source_tx_hash".to_string(), "0xDOUBLE".to_string());
+    tx.metadata
+        .insert("bridge_recipient".to_string(), "0xabc".to_string());
+    tx.metadata
+        .insert("bridge_amount".to_string(), "50".to_string());
+    tx.metadata
+        .insert("bridge_source_chain".to_string(), "Ethereum".to_string());
+    tx.metadata
+        .insert("bridge_nonce".to_string(), "10".to_string());
     *dag.total_bridge_locked.write().await = 10000;
     let utxos = Arc::new(RwLock::new(HashMap::new()));
     // Fail-closed with the live verifier: neither the first nor a duplicate
@@ -637,13 +648,19 @@ async fn test_security_node_restart_claim_replay() {
     // Test replay protection after restart
     let dag = QantoDAG::new_dummy_for_verification();
     let mut tx = Transaction::new_dummy();
-    tx.metadata.insert("bridge_source_tx_hash".to_string(), "0xRESTART".to_string());
-    tx.metadata.insert("bridge_recipient".to_string(), "0xabc".to_string());
-    tx.metadata.insert("bridge_amount".to_string(), "50".to_string());
-    tx.metadata.insert("bridge_source_chain".to_string(), "Ethereum".to_string());
-    tx.metadata.insert("bridge_nonce".to_string(), "20".to_string());
+    tx.metadata
+        .insert("bridge_source_tx_hash".to_string(), "0xRESTART".to_string());
+    tx.metadata
+        .insert("bridge_recipient".to_string(), "0xabc".to_string());
+    tx.metadata
+        .insert("bridge_amount".to_string(), "50".to_string());
+    tx.metadata
+        .insert("bridge_source_chain".to_string(), "Ethereum".to_string());
+    tx.metadata
+        .insert("bridge_nonce".to_string(), "20".to_string());
     *dag.total_bridge_locked.write().await = 10000;
-    dag.processed_bridge_claims.insert("Ethereum:0xRESTART".to_string(), true);
+    dag.processed_bridge_claims
+        .insert("Ethereum:0xRESTART".to_string(), true);
     let utxos = Arc::new(RwLock::new(HashMap::new()));
     // Fail-closed with the live verifier: the claim lacks an inclusion proof,
     // so rejection comes from the inclusion-proof check (and the dedup map
@@ -728,9 +745,9 @@ async fn test_security_tampered_genesis_load() {
             initial_validator: "0x0000000000000000000000000000000000000001".to_string(),
             genesis_timestamp,
             dev_fee_rate: 100_000_000,
-        additional_validators: Vec::new(),
-        genesis_validator_public_keys: Vec::new(),
-        genesis_validator_id: None,
+            additional_validators: Vec::new(),
+            genesis_validator_public_keys: Vec::new(),
+            genesis_validator_id: None,
         };
         let logging_config = crate::config::LoggingConfig::default();
 
@@ -773,9 +790,9 @@ async fn test_security_tampered_genesis_load() {
             initial_validator: "0x0000000000000000000000000000000000000001".to_string(),
             genesis_timestamp: 1_717_250_400,
             dev_fee_rate: 100_000_000,
-        additional_validators: Vec::new(),
-        genesis_validator_public_keys: Vec::new(),
-        genesis_validator_id: None,
+            additional_validators: Vec::new(),
+            genesis_validator_public_keys: Vec::new(),
+            genesis_validator_id: None,
         };
         let logging_config = crate::config::LoggingConfig::default();
 
@@ -941,8 +958,8 @@ async fn test_security_signature_malleability_low_s_enforced() {
     // Qanto uses ML-DSA-65/Ed25519 natively. recover_evm_sender now always
     // returns Err regardless of signature canonicality. Both a canonical low-S
     // and a malleable high-S constructed transaction must therefore be rejected.
-    use num_bigint::BigUint;
     use my_blockchain::qanto_hash::QantoHasher;
+    use num_bigint::BigUint;
 
     // Legacy EIP-155 transaction construction fields
     let nonce = 1u64;
@@ -972,9 +989,9 @@ async fn test_security_signature_malleability_low_s_enforced() {
     hasher.update(&tx_to_hash);
     let _msg_hash = hasher.finalize();
 
-    // 3. Construct a Legacy transaction with a dummy low-S signature
-    //    (r=1..32, s=2..32, v=chain_id*2+35+0). No ECDSA signing needed — we
-    //    just need plausible-looking RLP bytes to pass to recover_evm_sender.
+    // 3. Construct a Legacy transaction with a dummy low-S signature (r=1..32,
+    //    s=2..32, v=chain_id*2+35+0). No ECDSA signing needed — we just need
+    //    plausible-looking RLP bytes to pass to recover_evm_sender.
     let rec_id: u8 = 0;
     let sig_r = vec![1u8; 32];
     let sig_s = vec![2u8; 32];

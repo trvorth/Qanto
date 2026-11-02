@@ -96,7 +96,8 @@ pub fn validate_delegate_tx_shape(
     // Activation height gate: below it the V2 freeze holds unchanged.
     if !delegation_active_at(height) {
         return Err(format!(
-            "Delegate tx {} is invalid below the delegation activation height {} (block height {height})",
+            "Delegate tx {} is invalid below the delegation activation height {} (block height \
+             {height})",
             tx.id, DELEGATION_ACTIVATION_HEIGHT
         ));
     }
@@ -140,8 +141,8 @@ pub fn validate_delegate_tx_shape(
         for (i, o) in tx.outputs.iter().enumerate().skip(1) {
             if o.address != escrow {
                 return Err(format!(
-                    "Undelegate tx {} output {i} must return change to the escrow {escrow}, \
-                     got {} -> {}",
+                    "Undelegate tx {} output {i} must return change to the escrow {escrow}, got \
+                     {} -> {}",
                     tx.id, o.amount, o.address
                 ));
             }
@@ -168,6 +169,9 @@ pub fn validate_delegate_tx_shape(
     Ok(())
 }
 
+/// Persisted delegation totals: `((delegator, validator), amount)`.
+pub type PersistedDelegationTotals = Vec<((String, String), u128)>;
+
 /// Load all persisted delegation totals into a map (QCP-021 §2.6).
 ///
 /// Mirrors `load_persisted_utxos`: scans `DELEGATION:` keys and decodes the
@@ -176,7 +180,7 @@ pub fn validate_delegate_tx_shape(
 /// silently-wrong schedule).
 pub fn load_persisted_delegations(
     db: &qanto_core::qanto_storage::QantoStorage,
-) -> Result<Vec<((String, String), u128)>, String> {
+) -> Result<PersistedDelegationTotals, String> {
     let prefix = DELEGATION_DB_PREFIX.as_bytes().to_vec();
     let keys = db
         .keys_with_prefix(&prefix)
@@ -250,11 +254,13 @@ mod tests {
         assert!(delegation_escrow_address_v2(1234, &"11".repeat(31), &"22".repeat(32)).is_err());
     }
 
-    fn sample_delegate_tx(undelegate: bool, escrow_amount: u128) -> crate::transaction::Transaction {
+    fn sample_delegate_tx(
+        undelegate: bool,
+        escrow_amount: u128,
+    ) -> crate::transaction::Transaction {
         let delegator = "ab".repeat(32);
         let validator = "cd".repeat(32);
-        let escrow =
-            delegation_escrow_address_v2(1234, &delegator, &validator).unwrap();
+        let escrow = delegation_escrow_address_v2(1234, &delegator, &validator).unwrap();
         let first = if undelegate {
             // coins back to the delegator
             crate::transaction::Output {
@@ -384,9 +390,12 @@ mod tests {
         // than its own must fail: rebuild the fixture's escrow for 9999.
         let mut wrong_chain = sample_delegate_tx(false, 500);
         wrong_chain.chain_id = 9999; // escrow output still 1234-derived
-        let err = validate_delegate_tx_shape(&wrong_chain, DELEGATION_ACTIVATION_HEIGHT)
-            .unwrap_err();
-        assert!(err.contains("pays no output to the canonical escrow"), "{err}");
+        let err =
+            validate_delegate_tx_shape(&wrong_chain, DELEGATION_ACTIVATION_HEIGHT).unwrap_err();
+        assert!(
+            err.contains("pays no output to the canonical escrow"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -416,8 +425,14 @@ mod tests {
         let db = qanto_core::qanto_storage::QantoStorage::new(storage_config)
             .expect("open test storage");
         let mut batch = qanto_core::qanto_storage::WriteBatch::new();
-        batch.put(delegation_db_key(&"ab".repeat(32), &"cd".repeat(32)), 500u128.to_be_bytes().to_vec());
-        batch.put(delegation_db_key(&"ab".repeat(32), &"ef".repeat(32)), 7u128.to_be_bytes().to_vec());
+        batch.put(
+            delegation_db_key(&"ab".repeat(32), &"cd".repeat(32)),
+            500u128.to_be_bytes().to_vec(),
+        );
+        batch.put(
+            delegation_db_key(&"ab".repeat(32), &"ef".repeat(32)),
+            7u128.to_be_bytes().to_vec(),
+        );
         batch.delete(delegation_db_key(&"ab".repeat(32), &"00".repeat(32)));
         db.write_batch(batch).expect("write delegation batch");
         let loaded = load_persisted_delegations(&db).expect("load persisted delegations");

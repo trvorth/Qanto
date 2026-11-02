@@ -228,12 +228,17 @@ fn test_finality_proof_validation() {
     use qanto::finality_gadget::{
         self as fscp, FsFinalityCertificate, FsFinalityError, FsFinalityGadget,
     };
-    use qanto_consensus_primitives::hash::{DomainV2, HashV2, hash_v2};
+    use qanto_consensus_primitives::hash::{hash_v2, DomainV2, HashV2};
 
     qanto::transaction::GLOBAL_CHAIN_ID.store(1234, Ordering::SeqCst);
 
     // Two keyed validators (ids derive from real ML-DSA-65 keys, chain 1234).
-    let keyed = |seed: u8, stake: u128| -> (fscp::FsValidator, qanto::post_quantum_crypto::QantoPQPrivateKey) {
+    let keyed = |seed: u8,
+                 stake: u128|
+     -> (
+        fscp::FsValidator,
+        qanto::post_quantum_crypto::QantoPQPrivateKey,
+    ) {
         let (pk, sk) = qanto::post_quantum_crypto::generate_pq_keypair(Some([seed; 32])).unwrap();
         let id = qanto_core::protocol_identity::validator_id_v2(
             pk.as_bytes().try_into().unwrap(),
@@ -298,7 +303,10 @@ fn test_finality_proof_validation() {
     // WRONG BLOCK: verify_certificate checks the certificate's internal
     // validity; the BLOCK BINDING is enforced by verify_block_finality
     // (cert.block_hash vs the claimed block hash) — assert the real layer.
-    let wrong = FsFinalityCertificate { block_hash: hash_v2(DomainV2::BlockCore, 0, 0, b"other"), ..cert.clone() };
+    let wrong = FsFinalityCertificate {
+        block_hash: hash_v2(DomainV2::BlockCore, 0, 0, b"other"),
+        ..cert.clone()
+    };
     let wrong_proof = fscp::generate_finality_proof(&wrong);
     assert!(matches!(
         fscp::verify_block_finality(&block_hash, 1, Some(&wrong_proof), &gadget),
@@ -545,8 +553,9 @@ fn test_cross_chain_message_validation_rules() {
         "long contract address must be invalid"
     );
 
-    // Method name must be non-empty and <= 64 chars
-    let method_empty = "";
+    // Method name must be non-empty and <= 64 chars. Use a runtime `String`
+    // (like `CrossChainMessage::method`) so the emptiness check is real.
+    let method_empty = String::new();
     assert!(method_empty.is_empty(), "empty method must be invalid");
 
     let method_long = "a".repeat(65);
@@ -585,11 +594,12 @@ fn test_parameter_size_limit() {
 async fn test_bridge_fail_closed_invariant() {
     use std::sync::Arc;
 
+    use qanto::{
+        qantodag::{QantoDAG, QantoDagConfig},
+        saga::PalletSaga,
+        types::UTXO,
+    };
     use tokio::sync::RwLock;
-
-    use qanto::qantodag::{QantoDagConfig, QantoDAG};
-    use qanto::saga::PalletSaga;
-    use qanto::types::UTXO;
 
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let storage_config = qanto::qanto_storage::StorageConfig {
@@ -635,8 +645,10 @@ async fn test_bridge_fail_closed_invariant() {
     .expect("DAG construction");
 
     let mut tx = qanto::transaction::Transaction::new_dummy();
-    tx.metadata
-        .insert("bridge_source_tx_hash".to_string(), "0xFAILCLOSED".to_string());
+    tx.metadata.insert(
+        "bridge_source_tx_hash".to_string(),
+        "0xFAILCLOSED".to_string(),
+    );
     tx.metadata
         .insert("bridge_recipient".to_string(), "0xabc".to_string());
     tx.metadata

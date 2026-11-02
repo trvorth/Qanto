@@ -15,9 +15,9 @@ use std::{collections::HashSet, sync::Arc};
 
 use ahash::AHashMap as HashMap;
 use async_trait::async_trait;
+use my_blockchain::qanto_hash::QantoHasher;
 use qanto_rpc::server::generated as proto;
 use serde::Deserialize;
-use my_blockchain::qanto_hash::QantoHasher;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tracing::warn;
 
@@ -424,9 +424,7 @@ pub(crate) async fn ingest_transaction_locally_and_broadcast(
     // do not fail the submit; the next broadcast batch or mesh flush relays
     // it. try_send (never blocking) so the submit RPC can never wedge.
     if let Err(e) = p2p_sender.try_send(P2PCommand::BroadcastTransaction(tx)) {
-        warn!(
-            "P2P tx broadcast deferred (channel full/closed, tx stays in local mempool): {e}"
-        );
+        warn!("P2P tx broadcast deferred (channel full/closed, tx stays in local mempool): {e}");
     }
 
     Ok(())
@@ -586,12 +584,7 @@ impl qanto_rpc::RpcBackend for NodeRpcBackend {
             match self.p2p_sender.try_send(P2PCommand::GetConnectedPeers {
                 response_sender: tx,
             }) {
-                Ok(()) => match tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    rx,
-                )
-                .await
-                {
+                Ok(()) => match tokio::time::timeout(std::time::Duration::from_secs(2), rx).await {
                     Ok(Ok(peers)) => peers.len() as u64,
                     _ => 0,
                 },

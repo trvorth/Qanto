@@ -283,7 +283,7 @@ fn bench_transaction_validation(c: &mut Criterion) {
 
     group.bench_function("verify_single_tx_signature", |b| {
         b.iter(|| {
-            let results = verify_signatures_batch(&[tx.clone()]);
+            let results = verify_signatures_batch(std::slice::from_ref(&tx));
             black_box(results);
         });
     });

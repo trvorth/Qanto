@@ -12,15 +12,12 @@
 #![allow(clippy::unusual_byte_groupings)]
 
 use qanto_consensus_primitives::{
-    consensus_parameters::{
-        is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
-    },
-    hash::{hash_v2, AccountIdV2, DomainV2, HashV2, TxIdV2},
+    consensus_parameters::{is_v2_active, ConsensusParametersV2, SchemaVersion, ACTIVATION_HEIGHT},
+    hash::{hash_v2, DomainV2, HashV2, TxIdV2},
     identity_v2::account_id_v2,
-    record::{CanonicalRecord, DecodedRecord, RecordError, ValueError, WireType},
+    record::{CanonicalRecord, DecodedRecord, WireType},
     transaction::{Transaction, TransactionError},
     transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
-    v2_records::transaction_body_v2,
 };
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 use rand::SeedableRng;
@@ -36,7 +33,6 @@ const SCHEMA: u16 = TESTNET_SCHEMA;
 
 #[cfg(test)]
 mod integer_overflow_tests {
-    use super::*;
 
     #[test]
     fn test_fee_calculation_does_not_overflow_u128_max() {
@@ -1062,7 +1058,7 @@ mod signature_malleability_tests {
         );
 
         // Verify that the signing record's canonical bytes start with the body hash
-        let _body_hash = hash_v2(DomainV2::TxBody, 0, 0, &body.canonical_bytes());
+        let _body_hash = hash_v2(DomainV2::TxBody, 0, 0, body.canonical_bytes());
 
         // The signing record should contain the body hash
         // Just verify it's a valid non-zero hash

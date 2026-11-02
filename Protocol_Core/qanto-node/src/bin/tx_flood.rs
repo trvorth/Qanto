@@ -138,15 +138,15 @@ async fn get_utxos_for_address(
     for (key, v) in raw_map {
         let amount = match v.get("amount").and_then(|a| a.as_str()) {
             Some(s) => s.parse::<u128>().unwrap_or(0),
-            None => v
-                .get("amount")
-                .and_then(|a| a.as_u64())
-                .unwrap_or(0) as u128,
+            None => v.get("amount").and_then(|a| a.as_u64()).unwrap_or(0) as u128,
         };
         let (tx_id, output_index) = match key.rsplit_once('_') {
             Some((t, idx)) => (t.to_string(), idx.parse().unwrap_or(0)),
             None => (
-                v.get("tx_id").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                v.get("tx_id")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 v.get("output_index").and_then(|t| t.as_u64()).unwrap_or(0) as u32,
             ),
         };
@@ -291,16 +291,13 @@ async fn build_funding_tx(
     // "Transaction fee 0 is below minimum required fee 1" (observed live).
     // 1 input + N outputs state bytes drive the storage component.
     let state_bytes_funding: usize = 32 + 4 + outputs_count * (64 + 16 + 32);
-    let mut fee =
-        calculate_dynamic_fee(split_amount).max(qanto::transaction::min_tx_floor_total(
-            state_bytes_funding,
-        ));
+    let mut fee = calculate_dynamic_fee(split_amount)
+        .max(qanto::transaction::min_tx_floor_total(state_bytes_funding));
     if fee > split_amount {
         // Degenerate dust coin: fee exceeds value; spend it whole as fee +
         // single tiny output is impossible, so skip (worker already filters
         // spendable==0).
-        fee = qanto::transaction::min_tx_floor_total(32 + 4 + 64 + 16 + 32)
-            .min(split_amount);
+        fee = qanto::transaction::min_tx_floor_total(32 + 4 + 64 + 16 + 32).min(split_amount);
     }
     let spendable = split_amount.saturating_sub(fee);
 
@@ -732,13 +729,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // recycle-on-accept model submitted unconfirmed coins and was rejected
     // "UTXO not found" (30,742 of 31,000 live). Self-churn outputs re-enter
     // via the refiller below once the node confirms them.
-    let pushed_coins: Arc<std::sync::Mutex<HashSet<String>>> =
-        Arc::new(std::sync::Mutex::new(
-            current_utxos
-                .iter()
-                .map(|u| format!("{}_{}", u.tx_id, u.output_index))
-                .collect(),
-        ));
+    let pushed_coins: Arc<std::sync::Mutex<HashSet<String>>> = Arc::new(std::sync::Mutex::new(
+        current_utxos
+            .iter()
+            .map(|u| format!("{}_{}", u.tx_id, u.output_index))
+            .collect(),
+    ));
     let spent_coins: Arc<std::sync::Mutex<HashSet<String>>> =
         Arc::new(std::sync::Mutex::new(HashSet::new()));
 
@@ -761,9 +757,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if Instant::now() > stop_at {
                     break;
                 }
-                let Ok(confirmed) =
-                    get_utxos_for_address(&client, &endpoint, &master).await
-                else {
+                let Ok(confirmed) = get_utxos_for_address(&client, &endpoint, &master).await else {
                     continue;
                 };
                 let mut to_push = Vec::new();

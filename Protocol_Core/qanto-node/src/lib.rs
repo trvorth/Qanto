@@ -29,7 +29,6 @@ pub mod node;
 pub mod omega;
 pub mod optimized_qdag;
 pub mod p2p;
-pub mod pq_agility;
 pub mod p2p_mesh;
 pub mod password_utils;
 pub mod performance_monitoring;
@@ -38,6 +37,7 @@ pub mod performance_validation;
 pub mod persistence;
 pub mod pipeline;
 pub mod post_quantum_crypto;
+pub mod pq_agility;
 pub mod privacy;
 pub mod protocol;
 pub mod resource_cleanup;
@@ -94,8 +94,8 @@ pub mod delegation;
 pub mod qantowallet;
 pub mod qds;
 pub mod reorg;
-pub mod state_rent;
 pub mod signature_verification;
+pub mod state_rent;
 pub mod treasury;
 
 #[cfg(test)]

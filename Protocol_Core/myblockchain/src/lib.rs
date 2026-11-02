@@ -18,7 +18,6 @@
 //!   `qanto_standalone` module for portability and security.
 #![allow(clippy::incompatible_msrv)]
 
-
 // --- Module Declarations ---
 pub mod cuda_gpu;
 pub mod error;
@@ -208,7 +207,7 @@ pub mod qanto_standalone {
     pub mod parallel {
         use std::{sync::Arc, thread};
 
-        use crossbeam_channel::{Sender, bounded};
+        use crossbeam_channel::{bounded, Sender};
 
         type Job = Box<dyn FnOnce() + Send + 'static>;
         pub struct ThreadPool {
@@ -220,7 +219,7 @@ pub mod qanto_standalone {
             pub fn new(size: usize) -> Self {
                 // Optimize thread pool size for resource efficiency
                 let optimal_size = size.min(num_cpus::get()).max(2); // Cap at CPU cores, minimum 2
-                // Bounded channel to prevent unbounded job queue growth
+                                                                     // Bounded channel to prevent unbounded job queue growth
                 let (sender, receiver) = bounded::<Job>(8192);
                 let receiver = Arc::new(std::sync::Mutex::new(receiver));
 

@@ -3,8 +3,8 @@ use std::sync::{
     Arc,
 };
 
-use rand::Rng;
 use qanto_core::qanto_crypto::QantoCsprng;
+use rand::Rng;
 
 /// Deterministic nonce generator for testing purposes
 pub struct DeterministicNonceGenerator {
@@ -26,7 +26,12 @@ impl DeterministicNonceGenerator {
         let counter = self.counter.fetch_add(1, Ordering::SeqCst);
         // Combine seed-based randomness with counter for deterministic but varied
         // nonces
-        { let mut buf = [0u8; 8]; self.rng.fill_bytes(&mut buf); u64::from_le_bytes(buf) }.wrapping_add(counter)
+        {
+            let mut buf = [0u8; 8];
+            self.rng.fill_bytes(&mut buf);
+            u64::from_le_bytes(buf)
+        }
+        .wrapping_add(counter)
     }
 
     /// Get a thread-safe clone that shares the same counter

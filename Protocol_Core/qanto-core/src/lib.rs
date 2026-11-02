@@ -22,8 +22,6 @@
 //! - [`qanto_p2p`]: Native peer-to-peer networking implementation
 //! - [`mining_celebration`]: Mining and consensus celebration utilities
 #![allow(clippy::incompatible_msrv)]
-
-
 #![allow(missing_docs)]
 #![warn(clippy::all)]
 #![allow(unsafe_code)]

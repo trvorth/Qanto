@@ -14,10 +14,7 @@
 
 #![cfg(test)]
 
-use qanto_consensus_primitives::{
-    consensus_parameters::SchemaVersion,
-    hash::{hash_v2, DomainV2, HashV2},
-};
+use qanto_consensus_primitives::hash::{hash_v2, DomainV2, HashV2};
 
 /// Represents a bridge verifier (multi-sig participant)
 #[derive(Clone, Debug)]
@@ -58,13 +55,6 @@ struct MultiSigApproval {
     verifier_id: HashV2,
     operation_hash: HashV2,
     signature: Vec<u8>,
-}
-
-/// Bridge operation types
-#[derive(Clone, Debug)]
-enum BridgeOperation {
-    Deposit(BridgeDeposit),
-    Withdrawal(BridgeWithdrawal),
 }
 
 /// Error types for bridge operations

@@ -436,9 +436,10 @@ pub fn compute_genesis_commitments(
     let v2_prefund_total = crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC;
     if total != crate::MAX_TOTAL_SUPPLY && total != v2_prefund_total {
         return Err(GenesisLoaderError::Validation(format!(
-            "canonical allocation total {total} does not equal sealed maximum {} (V1 full \
-             supply) or the V2 20% prefund {}",
-            crate::MAX_TOTAL_SUPPLY, v2_prefund_total
+            "canonical allocation total {total} does not equal sealed maximum {} (V1 full supply) \
+             or the V2 20% prefund {}",
+            crate::MAX_TOTAL_SUPPLY,
+            v2_prefund_total
         )));
     }
 
@@ -703,18 +704,14 @@ fn validate_genesis_document(
             "additionalValidators.publicKey",
             QANTO_PQ_PUBLIC_KEY_LENGTH,
         )?;
-        let entry_pubkey_bytes: &[u8; 1952] =
-            entry_pubkey.as_slice().try_into().map_err(|_| {
-                GenesisLoaderError::Validation(
-                    "additionalValidators public key must be 1952 bytes".to_string(),
-                )
-            })?;
-        let derived_entry_validator = validator_id_v2(
-            entry_pubkey_bytes,
-            network_chain_id,
-            SchemaVersion::Initial,
-        )
-        .to_string();
+        let entry_pubkey_bytes: &[u8; 1952] = entry_pubkey.as_slice().try_into().map_err(|_| {
+            GenesisLoaderError::Validation(
+                "additionalValidators public key must be 1952 bytes".to_string(),
+            )
+        })?;
+        let derived_entry_validator =
+            validator_id_v2(entry_pubkey_bytes, network_chain_id, SchemaVersion::Initial)
+                .to_string();
         if derived_entry_validator != entry.validator_id {
             return Err(GenesisLoaderError::Validation(format!(
                 "additionalValidators entry '{}' is not derived from its publicKey for this chain",
@@ -859,8 +856,7 @@ fn build_state_from_document(
     }
 
     if total_allocated_base_units != max_supply_base_units
-        && total_allocated_base_units
-            != crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC
+        && total_allocated_base_units != crate::ECO_DEV_ALLOC + crate::LIQUIDITY_ALLOC
     {
         return Err(GenesisLoaderError::Validation(format!(
             "fee-only V1 genesis must allocate exactly tokenomics.maxSupplyBaseUnits and V2 \

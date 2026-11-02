@@ -52,7 +52,7 @@ fn bench_tx_validation_single(c: &mut Criterion) {
 
     group.bench_function("single_tx_verify", |b| {
         b.iter(|| {
-            let results = verify_signatures_batch(&[tx.clone()]);
+            let results = verify_signatures_batch(std::slice::from_ref(&tx));
             black_box(results);
         });
     });
@@ -344,7 +344,7 @@ fn bench_merkle_root(c: &mut Criterion) {
 
     for &size in &[10, 100, 500, 1000, 5000] {
         let leaves: Vec<HashV2> = (0..size).map(gen_leaf).collect();
-        group.throughput(Throughput::Elements(size as u64));
+        group.throughput(Throughput::Elements(size));
 
         group.bench_function(format!("root_{size}_leaves"), |b| {
             b.iter_batched(
@@ -656,14 +656,13 @@ fn bench_congestion_multiplier(c: &mut Criterion) {
                 1_000_000_000u128 // 1.0
             } else {
                 let ramp_range = target_tps as u128 - threshold_normal;
-                if ramp_range == 0 {
-                    1_000_000_000u128
-                } else {
-                    let utilization =
-                        ((current_tps as u128 - threshold_normal) * 1_000_000_000) / ramp_range;
-                    let adjustment = utilization * 500_000_000 / 1_000_000_000;
-                    1_000_000_000 + adjustment
-                }
+                // `checked_div` keeps the zero-divisor guard: a zero range
+                // yields zero utilization and thus the 1.0 multiplier, as before.
+                let utilization = ((current_tps as u128 - threshold_normal) * 1_000_000_000)
+                    .checked_div(ramp_range)
+                    .unwrap_or(0);
+                let adjustment = utilization * 500_000_000 / 1_000_000_000;
+                1_000_000_000 + adjustment
             };
             black_box(multiplier);
         });
@@ -679,14 +678,13 @@ fn bench_congestion_multiplier(c: &mut Criterion) {
                 1_000_000_000u128
             } else {
                 let ramp_range = target_tps as u128 - threshold_normal;
-                if ramp_range == 0 {
-                    1_000_000_000u128
-                } else {
-                    let utilization =
-                        ((current_tps as u128 - threshold_normal) * 1_000_000_000) / ramp_range;
-                    let adjustment = utilization * 500_000_000 / 1_000_000_000;
-                    1_000_000_000 + adjustment
-                }
+                // `checked_div` keeps the zero-divisor guard: a zero range
+                // yields zero utilization and thus the 1.0 multiplier, as before.
+                let utilization = ((current_tps as u128 - threshold_normal) * 1_000_000_000)
+                    .checked_div(ramp_range)
+                    .unwrap_or(0);
+                let adjustment = utilization * 500_000_000 / 1_000_000_000;
+                1_000_000_000 + adjustment
             };
             black_box(multiplier);
         });

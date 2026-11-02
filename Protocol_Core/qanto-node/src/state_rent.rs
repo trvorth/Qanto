@@ -7,24 +7,24 @@
 //!
 //! User-approved design (clarify 2026-10-16, recommended options taken on a
 //! 60m timeout — all conservative):
-//!   * ADDRESS-LEVEL storage bond: an owner posts a bond by sending coins
-//!     to a hash-derived escrow (the delegation/treasury pattern; no wire
-//!     format change — a Transfer with `metadata["bond"] = "true"`).
-//!   * WALL-CLOCK epoch via block timestamps: a pure function of the
-//!     APPLIED BLOCK's timestamp (consensus data — the clock-drift guard
-//!     enforces monotonicity; the sweep is deterministic on every node,
-//!     drift-safe regardless of block pace).
+//!   * ADDRESS-LEVEL storage bond: an owner posts a bond by sending coins to a
+//!     hash-derived escrow (the delegation/treasury pattern; no wire format
+//!     change — a Transfer with `metadata["bond"] = "true"`).
+//!   * WALL-CLOCK epoch via block timestamps: a pure function of the APPLIED
+//!     BLOCK's timestamp (consensus data — the clock-drift guard enforces
+//!     monotonicity; the sweep is deterministic on every node, drift-safe
+//!     regardless of block pace).
 //!   * GRANDFATHER: bonds apply only to state CREATED after activation.
-//!     Pre-existing UTXOs stay rent-free (fair-launch-compatible; legacy
-//!     state is bounded by history).
+//!     Pre-existing UTXOs stay rent-free (fair-launch-compatible; legacy state
+//!     is bounded by history).
 //!
 //! Conservation properties (the delegation/escrow precedent):
-//!   * Rent is deducted from the POSTED BOND — never from a spendable
-//!     balance. No confiscation: an owner who lets a bond lapse loses only
-//!     unclaimed storage capacity, never coins they can still spend.
-//!   * Bond coins live in a keyless hash-derived escrow spendable ONLY by
-//!     the owner (the signature-bound owner is granted exactly that), so
-//!     every UTXO conservation rule holds unchanged.
+//!   * Rent is deducted from the POSTED BOND — never from a spendable balance.
+//!     No confiscation: an owner who lets a bond lapse loses only unclaimed
+//!     storage capacity, never coins they can still spend.
+//!   * Bond coins live in a keyless hash-derived escrow spendable ONLY by the
+//!     owner (the signature-bound owner is granted exactly that), so every UTXO
+//!     conservation rule holds unchanged.
 //!   * The sweep is a pure function of (block timestamp, persisted bond
 //!     records) — no wall-clock reads, no node-local mutable state.
 
@@ -53,6 +53,7 @@ pub const STORAGE_RENT_PER_BYTE_PER_EPOCH: u128 = 100; // 1e-7 QAN/byte/epoch
 pub const RENT_GRACE_EPOCHS: u64 = 100;
 
 /// Is rent active at this block height? Pure function of height.
+#[allow(clippy::absurd_extreme_comparisons)] // sentinel activation height; see above
 pub fn rent_active_at(height: u64) -> bool {
     height >= RENT_ACTIVATION_HEIGHT
 }
@@ -79,9 +80,7 @@ fn decode_account_32(address: &str) -> Result<[u8; 32], String> {
             bytes.len()
         ));
     }
-    let arr: [u8; 32] = bytes
-        .try_into()
-        .expect("length checked above");
+    let arr: [u8; 32] = bytes.try_into().expect("length checked above");
     Ok(arr)
 }
 
@@ -117,7 +116,7 @@ pub fn bond_db_key(owner: &str) -> Vec<u8> {
 
 /// A persisted storage bond: the escrowed rent balance and the sweep
 /// watermark. Absolute values (no delta arithmetic) — restart-safe.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct StorageBondRecord {
     /// Remaining bond (base units) in the escrow.
     pub remaining: u128,
@@ -130,17 +129,6 @@ pub struct StorageBondRecord {
     /// The epoch at which `remaining` first hit zero (grace clock start);
     /// None while the bond is positive.
     pub exhausted_at_epoch: Option<u64>,
-}
-
-impl Default for StorageBondRecord {
-    fn default() -> Self {
-        Self {
-            remaining: 0,
-            state_bytes: 0,
-            last_charged_epoch: 0,
-            exhausted_at_epoch: None,
-        }
-    }
 }
 
 impl StorageBondRecord {
@@ -211,7 +199,10 @@ mod tests {
         let owner = "aa".repeat(32);
         let a = storage_bond_escrow_address_v2(1234, &owner).unwrap();
         assert_eq!(a, storage_bond_escrow_address_v2(1234, &owner).unwrap());
-        assert_ne!(a, storage_bond_escrow_address_v2(1234, &"ab".repeat(32)).unwrap());
+        assert_ne!(
+            a,
+            storage_bond_escrow_address_v2(1234, &"ab".repeat(32)).unwrap()
+        );
         assert_ne!(a, storage_bond_escrow_address_v2(1235, &owner).unwrap());
         assert_eq!(a.len(), 64);
         // Malformed owner addresses fail closed.

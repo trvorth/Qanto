@@ -1256,10 +1256,11 @@ impl Miner {
                                 // The worker is a std thread with no runtime, so the mpsc
                                 // send future must be polled here or it is silently dropped
                                 // and delivery relies only on the atomic reconstruction.
-                                let _ = futures::executor::block_on(sender.send(MiningResult::Found {
-                                    nonce: current_nonce,
-                                    hash,
-                                }));
+                                let _ =
+                                    futures::executor::block_on(sender.send(MiningResult::Found {
+                                        nonce: current_nonce,
+                                        hash,
+                                    }));
 
                                 debug!(
                                     "nonce_found; winning_nonce={} thread_id={}",

@@ -10,6 +10,11 @@ use qanto::{
     treasury::{Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE},
 };
 
+// Compile-time invariant: the treasury share is non-zero and a proper fraction
+// of the denominator in every build configuration.
+const _: () = assert!(TREASURY_PERCENTAGE > 0);
+const _: () = assert!(TREASURY_PERCENTAGE < TREASURY_DENOMINATOR);
+
 // ─── Transaction Lifecycle ────────────────────────────────────────────────
 
 #[test]
@@ -110,8 +115,8 @@ fn test_gas_fee_model_creation() {
 
 #[test]
 fn test_treasury_percentage_bounds() {
-    assert!(TREASURY_PERCENTAGE > 0);
-    assert!(TREASURY_PERCENTAGE < TREASURY_DENOMINATOR);
+    // Bounds are enforced at compile time by the module-level `const _`
+    // assertions above.
 }
 
 #[test]
@@ -123,7 +128,7 @@ fn test_treasury_creation() {
 
 #[test]
 fn test_transaction_kinds_are_distinct() {
-    let kinds = vec![
+    let kinds = [
         TransactionKind::Transfer,
         TransactionKind::Coinbase,
         TransactionKind::Stake,

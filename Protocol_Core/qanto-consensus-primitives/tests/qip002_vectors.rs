@@ -30,6 +30,10 @@ const TESTNET_SCHEMA: u16 = 1; // V2_INITIAL
 const CHAIN_ID: u32 = TESTNET_CHAIN_ID;
 const SCHEMA: u16 = TESTNET_SCHEMA;
 
+// Compile-time invariant: QIP-002 activates V2 at genesis (ACTIVATION_HEIGHT >=
+// 1).
+const _: () = assert!(ACTIVATION_HEIGHT >= 1);
+
 #[test]
 fn empty_record_hash_golden_vectors() {
     let payload = CanonicalRecord::new().finish();
@@ -1019,9 +1023,7 @@ fn state_root_parity_execution_and_verification() {
 
 #[test]
 fn no_v2_activation_in_private_profile() {
-    // ACTIVATION_HEIGHT is now 1 (QIP-002 activated V2 genesis).
     // V2 is still inactive in the private profile because params.version == Legacy.
-    assert!(ACTIVATION_HEIGHT >= 1);
     let params = ConsensusParametersV2::for_private_engineering();
     assert!(!is_v2_active(1_000_000, &params));
     assert!(!is_v2_active(u64::MAX, &params));

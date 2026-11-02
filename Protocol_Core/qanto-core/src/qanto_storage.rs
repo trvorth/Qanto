@@ -1713,7 +1713,9 @@ impl QantoStorage {
 
             // Store index entry (offset points to value length field)
             let value_offset = offset + 4 + key_len as u64 + 4;
-            segment.index.insert(key, (value_offset, effective_value_len));
+            segment
+                .index
+                .insert(key, (value_offset, effective_value_len));
 
             // Update offset for next entry
             offset += 4 + key_len as u64 + 4 + value_len as u64;
@@ -2668,9 +2670,7 @@ mod tests {
                 "compressed tombstone resurrected after reopen"
             );
             // And it must not appear in prefix scans.
-            let keys = reopened
-                .keys_with_prefix(b"utxo:")
-                .expect("prefix scan");
+            let keys = reopened.keys_with_prefix(b"utxo:").expect("prefix scan");
             assert_eq!(keys, vec![b"utxo:live".to_vec()]);
         }
 
@@ -2695,7 +2695,8 @@ mod tests {
             f.write_all(&1u32.to_le_bytes()).expect("count");
             // Entry: key "utxo:legacy", value = QCMP + len(0)
             let key = b"utxo:legacy";
-            f.write_all(&(key.len() as u32).to_le_bytes()).expect("keylen");
+            f.write_all(&(key.len() as u32).to_le_bytes())
+                .expect("keylen");
             f.write_all(key).expect("key");
             f.write_all(&8u32.to_le_bytes()).expect("vallen");
             f.write_all(b"QCMP").expect("qcmp magic");
@@ -2844,10 +2845,16 @@ mod tests {
         let size = std::fs::metadata(&wal_path).unwrap().len();
         {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&wal_path).unwrap();
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&wal_path)
+                .unwrap();
             f.write_all(&5000u32.to_le_bytes()).unwrap();
         }
-        assert!(std::fs::metadata(&wal_path).unwrap().len() > size, "tail appended");
+        assert!(
+            std::fs::metadata(&wal_path).unwrap().len() > size,
+            "tail appended"
+        );
 
         {
             let db = QantoStorage::new(config.clone()).expect("reopen with torn WAL");
@@ -2874,7 +2881,10 @@ mod tests {
         let wal_path = db_dir.join("wal.log");
         {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&wal_path).unwrap();
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&wal_path)
+                .unwrap();
             // A valid-looking length prefix with only a fragment of payload.
             f.write_all(&100u32.to_le_bytes()).unwrap();
             f.write_all(&[0xAB, 0xCD, 0xEF]).unwrap();
@@ -2891,7 +2901,7 @@ mod tests {
     fn test_wal_recovery_garbage_tail_entry_dropped() {
         // A complete-length but corrupt entry (bit rot / garbage after a
         // torn write healed to a full length). Recovery stops at the first
-    // undecodable entry and KEEPS everything replayed before it.
+        // undecodable entry and KEEPS everything replayed before it.
         let db_dir = temp_db_dir();
         let config = durable_test_config(db_dir.clone());
 
@@ -2905,7 +2915,10 @@ mod tests {
         let wal_path = db_dir.join("wal.log");
         {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&wal_path).unwrap();
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&wal_path)
+                .unwrap();
             let garbage = [0x3Au8; 40]; // arbitrary non-serializable bytes
             f.write_all(&(garbage.len() as u32).to_le_bytes()).unwrap();
             f.write_all(&garbage).unwrap();

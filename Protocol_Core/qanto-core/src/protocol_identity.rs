@@ -5,8 +5,8 @@
 //! length are committed so the same key cannot be replayed across domains,
 //! networks, suites, or ambiguous concatenations.
 
-use qanto_consensus_primitives::{consensus_parameters::SchemaVersion, hash_v2, DomainV2, HashV2};
 use my_blockchain::qanto_hash::QantoHasher;
+use qanto_consensus_primitives::{consensus_parameters::SchemaVersion, hash_v2, DomainV2, HashV2};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 

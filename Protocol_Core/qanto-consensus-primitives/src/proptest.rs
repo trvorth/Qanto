@@ -303,7 +303,7 @@ proptest! {
         // For a good hash, diff_bits should be around 64 (out of 256)
         // Allow generous range: 32-224 bits (more than 1/8, less than 7/8)
         prop_assert!(
-            diff_bits >= 32 && diff_bits <= 224,
+            (32..=224).contains(&diff_bits),
             "Avalanche effect: expected 32-224 different bits, got {}",
             diff_bits
         );

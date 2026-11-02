@@ -98,9 +98,8 @@ struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Node HTTP API address (host:port) used for UTXO fetches, \
-                balance lookups and WebSocket subscriptions. Defaults to the \
-                config's api_address."
+        help = "Node HTTP API address (host:port) used for UTXO fetches, balance lookups and \
+                WebSocket subscriptions. Defaults to the config's api_address."
     )]
     api_url: Option<String>,
     #[arg(
@@ -873,8 +872,8 @@ async fn send_transaction_grpc(
         anyhow::bail!("Invalid recipient address format: {to}");
     }
 
-    let chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed)
-        as u32;
+    let chain_id =
+        crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
     // STORAGE FEE (user-journey finding 2026-10-12): the wallet CLI was still
     // charging the pre-storage-fee floor (MIN_FEE_FLOOR), so every `send`
     // died at the node's required-fee check. The built tx spends ONE input
@@ -907,8 +906,8 @@ async fn send_transaction_grpc(
     }
     let (utxo_id, utxo_amount) = covering.ok_or_else(|| {
         anyhow!(
-            "No UTXO owned by {sender_address} covers amount {amount} + fee {fee} \
-             (available: {utxos:?})"
+            "No UTXO owned by {sender_address} covers amount {amount} + fee {fee} (available: \
+             {utxos:?})"
         )
     })?;
     let (tx_input_id, output_index) = match utxo_id.rsplit_once('_') {
@@ -1048,10 +1047,7 @@ async fn send_transaction_grpc(
 }
 
 /// Fetch `{utxo_id: amount}` for an address from the node HTTP API.
-async fn fetch_wallet_utxos(
-    api_addr: &str,
-    address: &str,
-) -> Result<Vec<(String, u128)>> {
+async fn fetch_wallet_utxos(api_addr: &str, address: &str) -> Result<Vec<(String, u128)>> {
     let url = format!("http://{api_addr}/utxos/{address}");
     let body = reqwest::get(&url)
         .await
@@ -1059,8 +1055,8 @@ async fn fetch_wallet_utxos(
         .text()
         .await
         .map_err(|e| anyhow!("UTXO fetch read failed: {e}"))?;
-    let parsed: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|e| anyhow!("UTXO fetch parse failed: {e}"))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| anyhow!("UTXO fetch parse failed: {e}"))?;
     let obj = parsed
         .as_object()
         .ok_or_else(|| anyhow!("UTXO response not an object: {body:.200}"))?;
@@ -1585,14 +1581,7 @@ pub async fn run() -> anyhow::Result<()> {
             // while moving no funds. Real signed submission goes through the
             // node's verified submit_transaction gRPC (the same path the
             // desktop wallet uses, covered by the live wallet E2E).
-            send_transaction_grpc(
-                wallet_path,
-                to,
-                amount,
-                &rpc_addr,
-                &api_addr_for_calls,
-            )
-            .await
+            send_transaction_grpc(wallet_path, to, amount, &rpc_addr, &api_addr_for_calls).await
         }
         Commands::Receive { wallet } => {
             let wallet_path = wallet.unwrap_or_else(|| PathBuf::from(&config.wallet_path));

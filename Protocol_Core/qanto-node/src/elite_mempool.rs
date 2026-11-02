@@ -81,9 +81,8 @@ pub struct ShardedTransactionQueue {
 
 impl ShardedTransactionQueue {
     pub fn new(shard_count: usize, max_queue_size_per_shard: usize) -> Self {
-        let (overflow_tx, _overflow_rx) = crossbeam_channel::bounded::<EliteTransaction>(
-            max_queue_size_per_shard * 2,
-        );
+        let (overflow_tx, _overflow_rx) =
+            crossbeam_channel::bounded::<EliteTransaction>(max_queue_size_per_shard * 2);
 
         let queues = (0..shard_count)
             .map(|_| Arc::new(SegQueue::new()))

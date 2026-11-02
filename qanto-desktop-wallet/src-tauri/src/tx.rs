@@ -8,12 +8,12 @@ use std::{
 
 use bincode::Options;
 use my_blockchain::qanto_hash;
-use qanto_core::qanto_native_crypto::QantoPQPrivateKey;
 // Legacy PQ crypto trait imports retained for the pqcrypto-legacy feature;
 // the native path (QantoPQPrivateKey) does not need them.
 #[cfg(feature = "pqcrypto-legacy")]
 #[allow(unused_imports)]
 use pqcrypto_traits::sign::{DetachedSignature as _, SecretKey as _};
+use qanto_core::qanto_native_crypto::QantoPQPrivateKey;
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 use tokio::time::timeout;
@@ -265,7 +265,7 @@ fn build_transfer_signing_payload(
     timestamp: u64,
     inputs: Vec<CanonicalInput>,
     outputs: Vec<CanonicalOutput>,
-) -> Result<(String, CanonicalTransactionSigningPayload, ), String> {
+) -> Result<(String, CanonicalTransactionSigningPayload), String> {
     let metadata = BTreeMap::new();
     let transaction_kind = CanonicalTransactionKind::Transfer;
 
@@ -404,7 +404,8 @@ pub(crate) fn http_post_json(
         .map_err(|e| format!("API write timeout setup failed ({api_addr}): {e}"))?;
 
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {api_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
+        "POST {path} HTTP/1.1\r\nHost: {api_addr}\r\nContent-Type: \
+         application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
         json_body.len()
     );
     stream
@@ -478,8 +479,7 @@ fn validate_loopback_api_addr(addr: &str) -> Result<(), String> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
         return Err(
-            "node-wallet spending is only allowed against a local node (loopback API)"
-                .to_string(),
+            "node-wallet spending is only allowed against a local node (loopback API)".to_string(),
         );
     }
     Ok(())
@@ -534,8 +534,9 @@ pub struct NodeWithdrawalMax {
 const NODE_TRANSFER_STATE_BYTES_ESTIMATE: u128 = 300;
 
 fn node_transfer_fee() -> u128 {
-    MIN_TX_FEE_FLOOR
-        .saturating_add(NODE_TRANSFER_STATE_BYTES_ESTIMATE.saturating_mul(STORAGE_FEE_RATE_PER_BYTE))
+    MIN_TX_FEE_FLOOR.saturating_add(
+        NODE_TRANSFER_STATE_BYTES_ESTIMATE.saturating_mul(STORAGE_FEE_RATE_PER_BYTE),
+    )
 }
 
 /// Maximum amount the node wallet can move in ONE `/transfer`: the largest
@@ -604,7 +605,8 @@ pub async fn claim_airdrop_impl(address: String) -> Result<ClaimAirdropResponse,
         .map_err(|e| format!("airdrop write timeout setup failed ({api_addr}): {e}"))?;
 
     let request = format!(
-        "POST /rpc HTTP/1.1\r\nHost: {api_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST /rpc HTTP/1.1\r\nHost: {api_addr}\r\nContent-Type: \
+         application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
@@ -913,9 +915,7 @@ pub async fn send_transaction_impl(
 /// minus the fee for a one-output transaction. The send path solves the same
 /// fee fixpoint, so the resulting transfer consumes all inputs and creates no
 /// change output.
-pub async fn max_send_amount_impl(
-    state: &WalletSessionState,
-) -> Result<MaxSendResponse, String> {
+pub async fn max_send_amount_impl(state: &WalletSessionState) -> Result<MaxSendResponse, String> {
     let material = get_key_material(state)
         .await
         .ok_or_else(|| "wallet is locked".to_string())?;
@@ -1524,7 +1524,10 @@ mod tests {
             "fresh test wallet must receive the airdrop"
         );
         assert!(
-            first.tx_hash.as_deref().is_some_and(|h| h.starts_with("0x")),
+            first
+                .tx_hash
+                .as_deref()
+                .is_some_and(|h| h.starts_with("0x")),
             "claimed airdrop must return a tx hash, got {:?}",
             first.tx_hash
         );

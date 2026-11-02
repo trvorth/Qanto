@@ -10,15 +10,15 @@
 //! assertion buried in a wrapper.
 //!
 //! Design properties:
-//!   * The suite is DISCERNIBLE from the public key length (FIPS-204
-//!     parameter sets have distinct encoded sizes) — no extra wire fields.
-//!   * The registry is a PURE FUNCTION of block height: every node derives
-//!     the identical active-suite set from identical block data (the
-//!     change-control rule from the 2026-10-10 chain-halt incident).
-//!   * Identities are SUITE-BOUND: the suite id is in the derivation
-//!     preimage, so the same key material cannot collide across suites,
-//!     and a migrated identity is a NEW identity (an explicit protocol
-//!     event, never a silent alias).
+//!   * The suite is DISCERNIBLE from the public key length (FIPS-204 parameter
+//!     sets have distinct encoded sizes) — no extra wire fields.
+//!   * The registry is a PURE FUNCTION of block height: every node derives the
+//!     identical active-suite set from identical block data (the change-control
+//!     rule from the 2026-10-10 chain-halt incident).
+//!   * Identities are SUITE-BOUND: the suite id is in the derivation preimage,
+//!     so the same key material cannot collide across suites, and a migrated
+//!     identity is a NEW identity (an explicit protocol event, never a silent
+//!     alias).
 //!
 //! ACTIVATION CHECKLIST (binding at the vote): (1) set the suite's height;
 //! (2) wire its wrapper into the block/tx verification paths (the KAT'd
@@ -105,8 +105,8 @@ pub fn validate_suite_at(public_key_len: usize, height: u64) -> Result<PQSuite, 
     })?;
     if !suite_active_at(suite, height) {
         return Err(QantoDAGError::InvalidBlock(format!(
-            "PQ agility: suite {} (wire 0x{:04x}, {}-byte key) is not active at height \
-             {height} — activation is governance-gated (QCP-025)",
+            "PQ agility: suite {} (wire 0x{:04x}, {}-byte key) is not active at height {height} — \
+             activation is governance-gated (QCP-025)",
             suite.name(),
             suite.wire_id(),
             suite.public_key_len()
@@ -135,10 +135,7 @@ mod tests {
     #[test]
     fn acceptance_gate_is_fail_closed() {
         // The live suite passes at any height.
-        assert_eq!(
-            validate_suite_at(1952, 0).unwrap(),
-            PQSuite::MlDsa65
-        );
+        assert_eq!(validate_suite_at(1952, 0).unwrap(), PQSuite::MlDsa65);
         // Registered-but-dormant suites are rejected with the agility reason.
         let err44 = validate_suite_at(1312, 100).unwrap_err();
         assert!(format!("{err44}").contains("governance-gated"));
@@ -170,9 +167,18 @@ mod tests {
             let a = validate_suite_at(1952, h).is_ok();
             let b = validate_suite_at(1312, h).is_ok();
             let c = validate_suite_at(2592, h).is_ok();
-            assert_eq!(a, suite_active_at(PQSuite::from_public_key_len(1952).unwrap(), h));
-            assert_eq!(b, suite_active_at(PQSuite::from_public_key_len(1312).unwrap(), h));
-            assert_eq!(c, suite_active_at(PQSuite::from_public_key_len(2592).unwrap(), h));
+            assert_eq!(
+                a,
+                suite_active_at(PQSuite::from_public_key_len(1952).unwrap(), h)
+            );
+            assert_eq!(
+                b,
+                suite_active_at(PQSuite::from_public_key_len(1312).unwrap(), h)
+            );
+            assert_eq!(
+                c,
+                suite_active_at(PQSuite::from_public_key_len(2592).unwrap(), h)
+            );
         }
     }
 }

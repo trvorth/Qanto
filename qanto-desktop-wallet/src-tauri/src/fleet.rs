@@ -3,9 +3,11 @@
 //! root's `Scripts/testnet/` directory — the frontend can pick a script, never
 //! an arbitrary path, and bootstrap args are restricted to `--wipe`.
 
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use serde::Serialize;
 use tauri::Emitter;
@@ -174,7 +176,10 @@ pub async fn run_fleet_script(
 
     let waited = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
     let (exit_code, timed_out) = match waited {
-        Ok(status) => (status.map_err(|e| format!("wait failed: {e}"))?.code(), false),
+        Ok(status) => (
+            status.map_err(|e| format!("wait failed: {e}"))?.code(),
+            false,
+        ),
         Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -243,7 +248,11 @@ mod tests {
     #[test]
     fn repo_root_resolves_scripts_dir() {
         let root = repo_root().unwrap();
-        assert!(root.join(LAUNCH_SCRIPT).is_file(), "launch script missing under {}", root.display());
+        assert!(
+            root.join(LAUNCH_SCRIPT).is_file(),
+            "launch script missing under {}",
+            root.display()
+        );
         assert!(root.join(BOOTSTRAP_SCRIPT).is_file());
         assert!(root.join(STOP_SCRIPT).is_file());
         assert!(root.join(BUILD_SCRIPT).is_file());

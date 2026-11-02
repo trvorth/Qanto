@@ -200,7 +200,11 @@ impl BridgeVerifierCommittee {
 
     /// Get total weight of active verifiers
     pub fn total_active_weight(&self) -> u128 {
-        self.verifiers.iter().filter(|v| v.active).map(|v| v.weight).sum()
+        self.verifiers
+            .iter()
+            .filter(|v| v.active)
+            .map(|v| v.weight)
+            .sum()
     }
 
     /// Check if committee has quorum for verification
@@ -254,10 +258,7 @@ pub fn verify_committee_signature(
     if !verifier.active {
         return false;
     }
-    verifier
-        .verifying_key
-        .verify(&signed, signature)
-        .is_ok()
+    verifier.verifying_key.verify(&signed, signature).is_ok()
 }
 
 impl BridgeVerifierEngine {
@@ -575,10 +576,7 @@ pub fn generate_bridge_merkle_proof(
             index - 1
         };
         // The duplicated odd-tail sibling is the node itself.
-        let sibling = level
-            .get(sibling_index)
-            .copied()
-            .unwrap_or(level[index]);
+        let sibling = level.get(sibling_index).copied().unwrap_or(level[index]);
         proof.steps.push(MerkleAuditStep {
             sibling,
             sibling_is_right,
@@ -759,9 +757,12 @@ mod tests {
 
         // Second verification should reject (replay)
         let result2 = engine.verify_message(&message);
-        assert!(matches!(result2, BridgeVerificationResult::Rejected {
-            reason: BridgeRejectionReason::ReplayDetected
-        }));
+        assert!(matches!(
+            result2,
+            BridgeVerificationResult::Rejected {
+                reason: BridgeRejectionReason::ReplayDetected
+            }
+        ));
     }
 
     #[test]
@@ -770,9 +771,12 @@ mod tests {
         let mut message = make_message(1, [1u8; 32], [2u8; 32], 100_000, 1);
         message.message_id = [0u8; 32]; // All zeros = invalid
         let result = engine.verify_message(&message);
-        assert!(matches!(result, BridgeVerificationResult::Rejected {
-            reason: BridgeRejectionReason::InvalidMessageId
-        }));
+        assert!(matches!(
+            result,
+            BridgeVerificationResult::Rejected {
+                reason: BridgeRejectionReason::InvalidMessageId
+            }
+        ));
     }
 
     #[test]
@@ -780,9 +784,12 @@ mod tests {
         let engine = default_engine();
         let message = make_message(999, [1u8; 32], [2u8; 32], 100_000, 1);
         let result = engine.verify_message(&message);
-        assert!(matches!(result, BridgeVerificationResult::Rejected {
-            reason: BridgeRejectionReason::SourceChainNotTracked
-        }));
+        assert!(matches!(
+            result,
+            BridgeVerificationResult::Rejected {
+                reason: BridgeRejectionReason::SourceChainNotTracked
+            }
+        ));
     }
 
     #[test]
@@ -790,9 +797,12 @@ mod tests {
         let engine = default_engine();
         let message = make_message(1, [1u8; 32], [2u8; 32], 2_000_000_000, 1);
         let result = engine.verify_message(&message);
-        assert!(matches!(result, BridgeVerificationResult::Rejected {
-            reason: BridgeRejectionReason::AmountExceedsLimit
-        }));
+        assert!(matches!(
+            result,
+            BridgeVerificationResult::Rejected {
+                reason: BridgeRejectionReason::AmountExceedsLimit
+            }
+        ));
     }
 
     #[test]
@@ -801,9 +811,12 @@ mod tests {
         let mut message = make_message(1, [1u8; 32], [2u8; 32], 100_000, 1);
         message.token_id = [1u8; 32]; // Non-zero = custom token
         let result = engine.verify_message(&message);
-        assert!(matches!(result, BridgeVerificationResult::Rejected {
-            reason: BridgeRejectionReason::InvalidToken
-        }));
+        assert!(matches!(
+            result,
+            BridgeVerificationResult::Rejected {
+                reason: BridgeRejectionReason::InvalidToken
+            }
+        ));
     }
 
     #[test]
@@ -827,9 +840,12 @@ mod tests {
         let message2 = make_message(1, [1u8; 32], [2u8; 32], 100_000, 3);
         let result2 = engine.verify_message(&message2);
         // Nonce 3 < recorded nonce 5, so should be rejected
-        assert!(matches!(result2, BridgeVerificationResult::Rejected {
-            reason: BridgeRejectionReason::ReplayDetected
-        }));
+        assert!(matches!(
+            result2,
+            BridgeVerificationResult::Rejected {
+                reason: BridgeRejectionReason::ReplayDetected
+            }
+        ));
     }
 
     #[test]
@@ -847,9 +863,12 @@ mod tests {
 
         let message = make_message(1, [1u8; 32], [2u8; 32], 100_000, 1);
         let result = engine.verify_message(&message);
-        assert!(matches!(result, BridgeVerificationResult::Rejected {
-            reason: BridgeRejectionReason::VerifierCommitteeNotReady
-        }));
+        assert!(matches!(
+            result,
+            BridgeVerificationResult::Rejected {
+                reason: BridgeRejectionReason::VerifierCommitteeNotReady
+            }
+        ));
     }
 
     #[test]
@@ -949,7 +968,11 @@ mod tests {
         assert!(!verify_bridge_proof(&good, &[0u8; 32], b"lock-event-0"));
         assert!(!verify_bridge_proof(&good, &root, b""));
         // Non-canonical bytes (not a deserializable proof) must fail.
-        assert!(!verify_bridge_proof(b"merkle_proof_data", &root, b"lock-event-0"));
+        assert!(!verify_bridge_proof(
+            b"merkle_proof_data",
+            &root,
+            b"lock-event-0"
+        ));
 
         // Tree construction matches QantoDAG::compute_merkle_root semantics:
         // verify the root equals the recomputed root from raw leaf hashes
@@ -1037,18 +1060,24 @@ mod tests {
         // Invalid message ID
         let mut msg = make_message(1, [1u8; 32], [2u8; 32], 100_000, 1);
         msg.message_id = [0u8; 32];
-        assert!(matches!(engine.verify_message(&msg),
-            BridgeVerificationResult::Rejected { .. }));
+        assert!(matches!(
+            engine.verify_message(&msg),
+            BridgeVerificationResult::Rejected { .. }
+        ));
 
         // Unsupported chain
         let msg2 = make_message(999, [1u8; 32], [2u8; 32], 100_000, 1);
-        assert!(matches!(engine.verify_message(&msg2),
-            BridgeVerificationResult::Rejected { .. }));
+        assert!(matches!(
+            engine.verify_message(&msg2),
+            BridgeVerificationResult::Rejected { .. }
+        ));
 
         // Amount too high
         let msg3 = make_message(1, [1u8; 32], [2u8; 32], u128::MAX, 1);
-        assert!(matches!(engine.verify_message(&msg3),
-            BridgeVerificationResult::Rejected { .. }));
+        assert!(matches!(
+            engine.verify_message(&msg3),
+            BridgeVerificationResult::Rejected { .. }
+        ));
     }
 
     #[test]
@@ -1089,7 +1118,9 @@ mod tests {
 
         let result = engine.verify_message_with_signatures(&message, &sigs);
         match result {
-            BridgeVerificationResult::Verified { signature_count, .. } => {
+            BridgeVerificationResult::Verified {
+                signature_count, ..
+            } => {
                 assert_eq!(signature_count, 14);
             }
             BridgeVerificationResult::Rejected { reason } => {
@@ -1118,7 +1149,7 @@ mod tests {
         let engine = default_engine();
         let message = make_message(1, [1u8; 32], [2u8; 32], 100_000, 9);
         let mut sigs = sign_with_committee(&message, 21); // full committee
-        // Flip one bit in every signature: none may verify, threshold fails.
+                                                          // Flip one bit in every signature: none may verify, threshold fails.
         for (_, sig) in sigs.iter_mut() {
             sig.0[0] ^= 1;
         }
@@ -1136,7 +1167,7 @@ mod tests {
         let engine2 = default_engine();
         let message2 = make_message(1, [1u8; 32], [2u8; 32], 100_000, 9);
         let mut sigs = sign_with_committee(&message2, 21);
-        sigs[0].1.0[0] ^= 1;
+        sigs[0].1 .0[0] ^= 1;
         let result = engine2.verify_message_with_signatures(&message2, &sigs);
         assert!(matches!(result, BridgeVerificationResult::Verified { .. }));
     }
@@ -1200,15 +1231,11 @@ mod tests {
         // 12 valid < 14 threshold.
         let committee_members = engine.committee();
         let _ = committee_members; // borrow check; engine owns committee
-        let mut degraded = engine.clone();
+        let degraded = engine.clone();
         // Rebuild the committee with 2 members inactive via state override:
         // the engine's committee is immutable through its public API, so
         // drive the scenario by removing the two first sigs instead.
-        let filtered: Vec<_> = sigs
-            .iter()
-            .filter(|(id, _)| *id > 2)
-            .cloned()
-            .collect();
+        let filtered: Vec<_> = sigs.iter().filter(|(id, _)| *id > 2).cloned().collect();
         assert_eq!(filtered.len(), 12);
         let result = degraded.verify_message_with_signatures(&message, &filtered);
         assert!(matches!(

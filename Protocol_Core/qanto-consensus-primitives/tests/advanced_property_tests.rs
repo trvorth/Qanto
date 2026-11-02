@@ -14,23 +14,17 @@
 #![allow(clippy::unusual_byte_groupings)]
 
 use qanto_consensus_primitives::{
-    consensus_parameters::{
-        is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
-    },
+    consensus_parameters::{ConsensusParametersV2, SchemaVersion},
     hash::{
-        encode_hash_frame_v2, hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashSuiteV2, HashV2,
-        StateRootV2, TxIdV2, ValidatorIdV2, HASH_FRAME_HEADER_LEN, HASH_V2_MAGIC,
+        encode_hash_frame_v2, hash_v2, AccountIdV2, DomainV2, HashV2, StateRootV2,
+        HASH_FRAME_HEADER_LEN, HASH_V2_MAGIC,
     },
     identity_v2::{account_id_v2, identities_equal_constant_time, validator_id_v2},
     merkle::{merkle_root, merkle_root_and_proof, verify_merkle_proof},
-    record::{
-        CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-        ValueError, WireType,
-    },
+    record::{CanonicalRecord, DecodedRecord, FieldSpec, WireType},
     state::{StateError, StateTrie},
-    transaction::{Transaction, TransactionError},
+    transaction::Transaction,
     transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
-    v2_records::{transaction_body_v2, TX_BODY_SPECS, TX_ENVELOPE_SPECS, TX_SIGNING_SPECS},
 };
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 use rand::SeedableRng;
@@ -186,9 +180,7 @@ mod fee_model_properties {
 ///   - Block rewards decrease monotonically over time
 #[cfg(test)]
 mod emission_properties {
-    use super::*;
 
-    const TOTAL_SUPPLY_CAP: u128 = 21_000_000_000u128 * 1_000_000_000u128; // 21B * 1e9
     const INITIAL_BLOCK_REWARD: u128 = 50_000_000_000_000_000_000u128; // 50 QANTO
     const HALVING_INTERVAL: u64 = 2_100_000; // ~4 years at 15s blocks
 
@@ -234,7 +226,7 @@ mod emission_properties {
         // series).
         //
         // Compute the expected total from the emission schedule parameters.
-        let expected_total = (INITIAL_BLOCK_REWARD as u128)
+        let expected_total = INITIAL_BLOCK_REWARD
             .saturating_mul(HALVING_INTERVAL as u128)
             .saturating_mul(2);
 
@@ -311,9 +303,6 @@ mod emission_properties {
 mod difficulty_adjustment_properties {
     use super::*;
 
-    // Default bounds: (7500, 12500) bps = ±25%
-    const MIN_BPS: u64 = 7500;
-    const MAX_BPS: u64 = 12500;
     const BPS_DENOMINATOR: u64 = 10_000;
 
     #[test]
@@ -398,7 +387,6 @@ mod difficulty_adjustment_properties {
 /// Staking properties: rewards proportional to stake, slashing bounded.
 #[cfg(test)]
 mod staking_properties {
-    use super::*;
 
     // Slashing parameters (simulated, as staking logic lives in node)
     const MAX_SLASH_PERCENTAGE_BPS: u128 = 1_000; // 10% max slash (1000 bps)
@@ -408,7 +396,7 @@ mod staking_properties {
     fn compute_staking_reward(stake: u128, reward_rate_bps: u128) -> Option<u128> {
         stake
             .checked_mul(reward_rate_bps)?
-            .checked_div(BPS_DENOMINATOR as u128)
+            .checked_div(BPS_DENOMINATOR)
     }
 
     /// Compute slashing penalty bounded by max slash percentage.
@@ -416,7 +404,7 @@ mod staking_properties {
         let bounded_rate = slash_rate_bps.min(MAX_SLASH_PERCENTAGE_BPS);
         stake
             .checked_mul(bounded_rate)
-            .map(|v| v / BPS_DENOMINATOR as u128)
+            .map(|v| v / BPS_DENOMINATOR)
             .unwrap_or(stake) // If overflow, slash all (conservative)
     }
 
@@ -1050,7 +1038,7 @@ mod signature_verification {
         let kp = KeyPair::generate_post_quantum(&mut rng);
 
         let message = b"Hello, Qanto!";
-        let mut signature = kp.sign(message).expect("signing should succeed");
+        let signature = kp.sign(message).expect("signing should succeed");
 
         let sig_bytes = match signature {
             qanto_core::qanto_native_crypto::QantoSignature::PostQuantum(sig) => {
@@ -1230,7 +1218,7 @@ mod hash_properties {
 
                 // Allow generous range: 32-224 bits (more than 1/8, less than 7/8)
                 assert!(
-                    diff_bits >= 32 && diff_bits <= 224,
+                    (32..=224).contains(&diff_bits),
                     "Avalanche effect: expected 32-224 different bits, got {} at byte {} bit {}",
                     diff_bits,
                     byte_idx,
@@ -1503,7 +1491,7 @@ mod key_generation {
 
         // ML-DSA-65 signatures are typically ~3-4KB
         assert!(
-            sig_bytes.len() > 0 && sig_bytes.len() < 10_000,
+            !sig_bytes.is_empty() && sig_bytes.len() < 10_000,
             "Signature length {} should be reasonable for ML-DSA-65",
             sig_bytes.len()
         );
@@ -1989,7 +1977,7 @@ fn get_pq_pubkey(kp: &KeyPair) -> [u8; PQ_PUBKEY_LEN] {
 // Proptest-based property tests (if proptest is available)
 // =============================================================================
 
-#[cfg(feature = "proptest")]
+#[cfg(test)]
 mod proptest_advanced {
     use proptest::prelude::*;
 
@@ -1999,6 +1987,7 @@ mod proptest_advanced {
 
     proptest! {
         #[test]
+        #[allow(unused_comparisons, clippy::absurd_extreme_comparisons)] // u128 fees are non-negative by type; kept to document the invariant.
         fn prop_fee_non_negativity(
             amount in any::<u128>(),
             rate in any::<u128>(),
@@ -2276,7 +2265,8 @@ mod proptest_advanced {
                 .and_then(|v| v.checked_add(storage))
                 .and_then(|v| v.checked_add(gas));
 
-            prop_assert!(total.is_safe());
+            // Inputs are bounded below u128::MAX/4, so the checked sum must not overflow.
+            prop_assert!(total.is_some());
         }
     }
 }

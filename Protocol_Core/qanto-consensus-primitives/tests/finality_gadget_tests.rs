@@ -12,10 +12,7 @@
 
 #![cfg(test)]
 
-use qanto_consensus_primitives::{
-    consensus_parameters::SchemaVersion,
-    hash::{hash_v2, DomainV2, HashV2},
-};
+use qanto_consensus_primitives::hash::{hash_v2, DomainV2, HashV2};
 
 /// Represents a validator in the BFT consensus
 #[derive(Clone, Debug)]
@@ -50,6 +47,9 @@ enum FinalityError {
     /// Double vote detected (equivocation)
     EquivocationDetected,
     /// Insufficient votes for finalization
+    #[allow(dead_code)]
+    // Error-set completeness: a full quorum check returns this, the simplified gadget reports
+    // false instead.
     InsufficientVotes,
     /// Invalid vote signature
     InvalidSignature,
@@ -574,9 +574,9 @@ fn test_finalization_with_many_validators() {
     let block_hash = hash_v2(DomainV2::BlockCore, 0, 0, b"block-1");
 
     // Vote with 67 validators (6700 stake out of 10000 = 67% > 66.67%)
-    for i in 0..67 {
+    for validator in validators.iter().take(67) {
         gadget
-            .submit_vote(create_vote(validators[i].id, block_hash, 1))
+            .submit_vote(create_vote(validator.id, block_hash, 1))
             .unwrap();
     }
 

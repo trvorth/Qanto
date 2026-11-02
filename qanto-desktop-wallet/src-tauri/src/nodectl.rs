@@ -6,17 +6,19 @@
 //! * stop only accepts a loopback `host:port`, resolves the listening PID with
 //!   `lsof`, and refuses to signal a process whose command line does not
 //!   contain `qanto-node`;
-//! * start only accepts the three fleet node names and launches the fixed
-//!   fleet binary from its fixed working directory.
+//! * start only accepts the three fleet node names and launches the fixed fleet
+//!   binary from its fixed working directory.
 //!
 //! Stop uses SIGINT, which is the node's graceful-shutdown path. SIGTERM is
 //! not handled by the node and can leave state half-written, so it is never
 //! used here.
 
-use std::fs::OpenOptions;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::{
+    fs::OpenOptions,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 use serde::Serialize;
 
@@ -104,12 +106,7 @@ pub(crate) fn local_worker_ports() -> Vec<u16> {
 
 fn listening_pids(port: u16) -> Result<Vec<u32>, String> {
     let output = Command::new("lsof")
-        .args([
-            "-nP",
-            &format!("-iTCP:{port}"),
-            "-sTCP:LISTEN",
-            "-t",
-        ])
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
         .output()
         .map_err(|e| format!("cannot inspect port {port} (lsof): {e}"))?;
     if !output.status.success() && output.stdout.is_empty() {
@@ -201,7 +198,8 @@ pub async fn stop_local_node_impl(api_addr: &str) -> Result<LocalNodeAction, Str
         pids: node_pids,
         stopped: false,
         message: format!(
-            "Stop signal sent, but port {port} is still open. Give the node a few more seconds; check Logs & API if it remains up."
+            "Stop signal sent, but port {port} is still open. Give the node a few more seconds; \
+             check Logs & API if it remains up."
         ),
     })
 }
@@ -289,8 +287,8 @@ fn runtime_config(node_dir: &std::path::Path, profile: &StartProfile) -> Result<
     }
     merge_extra_peers(&mut value, &profile.extra_peers)?;
     let target = node_dir.join("config.runtime.toml");
-    let serialized = toml::to_string(&value)
-        .map_err(|e| format!("cannot serialize runtime config: {e}"))?;
+    let serialized =
+        toml::to_string(&value).map_err(|e| format!("cannot serialize runtime config: {e}"))?;
     std::fs::write(&target, serialized)
         .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     Ok("config.runtime.toml".to_string())
@@ -348,8 +346,7 @@ pub fn start_local_node_profile_impl(
 
     let config_name = runtime_config(&node_dir, profile)?;
     let logs = fleet.join("logs");
-    std::fs::create_dir_all(&logs)
-        .map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
+    std::fs::create_dir_all(&logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
     let log_path = logs.join(format!("{name}.out"));
     let stdout = OpenOptions::new()
         .create(true)

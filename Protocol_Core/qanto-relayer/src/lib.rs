@@ -3,8 +3,6 @@
 //! Polls an EVM JSON-RPC endpoint for bridge lock events and forwards validated
 //! claim payloads.
 #![allow(clippy::incompatible_msrv)]
-
-
 #![allow(
     clippy::multiple_crate_versions,
     clippy::wildcard_imports,

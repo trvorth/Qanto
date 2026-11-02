@@ -15,7 +15,7 @@
 
 use my_blockchain::qanto_hash;
 use qanto_core::qanto_native_crypto::{
-    P256_SIGNATURE_LENGTH, QantoP256PrivateKey, QantoP256Signature,
+    QantoP256PrivateKey, QantoP256Signature, P256_SIGNATURE_LENGTH,
 };
 
 #[test]
@@ -33,8 +33,8 @@ fn qanto_p256_forgery_is_trivial() {
     let genuine = priv_key.sign(message).unwrap();
     assert!(pk.verify(message, &genuine).is_ok());
 
-    // 3. FORGERY — no private key involved.
-    //    Attacker picks an arbitrary r and computes s = H(r || pk || H(msg)).
+    // 3. FORGERY — no private key involved. Attacker picks an arbitrary r and
+    //    computes s = H(r || pk || H(msg)).
     let mut forged = [0u8; P256_SIGNATURE_LENGTH];
     let chosen_r: [u8; 32] = [0xA5; 32];
     forged[..32].copy_from_slice(&chosen_r);
@@ -47,14 +47,13 @@ fn qanto_p256_forgery_is_trivial() {
     let s = qanto_hash(&s_input);
     forged[32..].copy_from_slice(s.as_bytes());
 
-    // 4. The verifier must reject this. If it accepts, transaction
-    //    authorization is completely broken.
+    // 4. The verifier must reject this. If it accepts, transaction authorization is
+    //    completely broken.
     let forged_sig = QantoP256Signature(forged);
     match pk.verify(message, &forged_sig) {
         Ok(()) => panic!(
-            "FORGERY ACCEPTED: verifier accepted a signature for which the \
-             attacker did not know the private key. P0: all transaction \
-             authorization is bypassable."
+            "FORGERY ACCEPTED: verifier accepted a signature for which the attacker did not know \
+             the private key. P0: all transaction authorization is bypassable."
         ),
         Err(_) => eprintln!("forgery correctly REJECTED"),
     }

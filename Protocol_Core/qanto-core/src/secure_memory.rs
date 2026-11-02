@@ -543,10 +543,9 @@ mod tests {
     #[test]
     fn test_secure_vec_drop_zeroizes() {
         let data = vec![0x42u8; 32];
-        let ptr;
         {
             let secure = SecureVec::new(data);
-            ptr = secure.as_slice().as_ptr();
+            let _ptr = secure.as_slice().as_ptr();
             // secure drops here
         }
         // After drop, the memory should be zeroized

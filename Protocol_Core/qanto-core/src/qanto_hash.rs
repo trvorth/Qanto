@@ -3,8 +3,8 @@
 //! Provides drop-in replacements for external hash crates using `qanhash32x`
 //! (QH) — Qanto's native post-quantum hash function.
 //!
-//! - `QantoHasher`: incremental hasher with the same API as
-//!   `sha3::Sha3_256` / `sha3::Keccak256`
+//! - `QantoHasher`: incremental hasher with the same API as `sha3::Sha3_256` /
+//!   `sha3::Keccak256`
 //! - `qanto_hash`: one-shot hash function
 //! - `qanto_hmac` / `qanto_hmac_verify`: HMAC using qanhash32x (RFC 2104)
 //! - `qanto_hkdf_extract` / `qanto_hkdf_expand` / `qanto_hkdf`: HKDF using
@@ -132,7 +132,11 @@ pub fn qanto_hkdf_extract(salt: Option<&[u8]>, ikm: &[u8]) -> QantoOutput {
 ///
 /// # Returns
 /// Ok(()) on success, Err if output length exceeds 256 * 32 = 8192 bytes
-pub fn qanto_hkdf_expand(prk: &QantoOutput, info: &[u8], output: &mut [u8]) -> Result<(), &'static str> {
+pub fn qanto_hkdf_expand(
+    prk: &QantoOutput,
+    info: &[u8],
+    output: &mut [u8],
+) -> Result<(), &'static str> {
     let hash_len: usize = 32;
     let max_len: usize = 256 * hash_len;
     if output.len() > max_len {
@@ -162,7 +166,12 @@ pub fn qanto_hkdf_expand(prk: &QantoOutput, info: &[u8], output: &mut [u8]) -> R
 /// * `ikm` - input keying material
 /// * `info` - context and application specific information
 /// * `output` - output buffer to fill with derived key material
-pub fn qanto_hkdf(salt: Option<&[u8]>, ikm: &[u8], info: &[u8], output: &mut [u8]) -> Result<(), &'static str> {
+pub fn qanto_hkdf(
+    salt: Option<&[u8]>,
+    ikm: &[u8],
+    info: &[u8],
+    output: &mut [u8],
+) -> Result<(), &'static str> {
     let prk = qanto_hkdf_extract(salt, ikm);
     qanto_hkdf_expand(&prk, info, output)
 }

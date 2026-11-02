@@ -27,6 +27,7 @@ use governor::{clock::DefaultClock, state::keyed::DashMapStateStore, Quota, Rate
 // Removed HMAC import - using custom implementation with qanto_hash
 use hex;
 use libp2p::{
+    core::Transport as _,
     gossipsub::{self, IdentTopic, MessageAuthenticity, ValidationMode},
     identity,
     kad::{store::MemoryStore, Behaviour as KadBehaviour, Event as KadEvent},
@@ -40,7 +41,6 @@ use libp2p::{
 };
 use my_blockchain::qanto_hash;
 use nonzero_ext::nonzero;
-use libp2p::core::Transport as _;
 use prometheus::{register_int_counter, IntCounter};
 use prost::Message;
 use qanto_core::qanto_native_crypto::{QantoPQPrivateKey, QantoPQPublicKey};
@@ -232,8 +232,8 @@ impl NetworkMessage {
         let secret = env::var("HMAC_SECRET").unwrap_or_default();
         if secret.is_empty() || secret == DEFAULT_HMAC_SECRET {
             return Err(P2PError::HmacSecret(
-                "HMAC_SECRET is not set (or is the publicly known default). Refusing to \
-                 compute or verify P2P message authentication with an insecure secret."
+                "HMAC_SECRET is not set (or is the publicly known default). Refusing to compute \
+                 or verify P2P message authentication with an insecure secret."
                     .to_string(),
             ));
         }
@@ -697,7 +697,8 @@ struct PenaltyEntry {
 /// re-requestable (delta sync re-serves; blocks re-arrive from other peers),
 /// so dropping preserves liveness while shedding the flood at its source.
 struct OutboundGossipQuota {
-    limiters: Vec<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
+    limiters:
+        Vec<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
 }
 
 impl OutboundGossipQuota {
@@ -808,10 +809,7 @@ impl P2PServer {
             )
             .map_err(|e| P2PError::SwarmBuild(format!("TCP error: {:?}", e)))?
             .with_other_transport(
-                |key| -> Result<
-                    _,
-                    Box<dyn std::error::Error + Send + Sync>,
-                > {
+                |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
                     let ws_dns = libp2p::dns::tokio::Transport::custom(
                         libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default()),
                         Self::sanitized_system_dns_config(),
@@ -918,12 +916,24 @@ impl P2PServer {
             // txs 200, credentials 10, state 80, finality votes 100).
             outbound_quota: OutboundGossipQuota {
                 limiters: vec![
-                    RateLimiter::direct(Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(30u32))), // blocks
-                    RateLimiter::direct(Quota::per_second(nonzero!(20u32)).allow_burst(nonzero!(30u32))), // utxo
-                    RateLimiter::direct(Quota::per_second(nonzero!(100u32)).allow_burst(nonzero!(200u32))), // transactions
-                    RateLimiter::direct(Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(10u32))), // credentials
-                    RateLimiter::direct(Quota::per_second(nonzero!(60u32)).allow_burst(nonzero!(80u32))), // state_sync
-                    RateLimiter::direct(Quota::per_second(nonzero!(50u32)).allow_burst(nonzero!(100u32))), // finality_votes
+                    RateLimiter::direct(
+                        Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(30u32)),
+                    ), // blocks
+                    RateLimiter::direct(
+                        Quota::per_second(nonzero!(20u32)).allow_burst(nonzero!(30u32)),
+                    ), // utxo
+                    RateLimiter::direct(
+                        Quota::per_second(nonzero!(100u32)).allow_burst(nonzero!(200u32)),
+                    ), // transactions
+                    RateLimiter::direct(
+                        Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(10u32)),
+                    ), // credentials
+                    RateLimiter::direct(
+                        Quota::per_second(nonzero!(60u32)).allow_burst(nonzero!(80u32)),
+                    ), // state_sync
+                    RateLimiter::direct(
+                        Quota::per_second(nonzero!(50u32)).allow_burst(nonzero!(100u32)),
+                    ), // finality_votes
                 ],
             },
         })
@@ -1245,10 +1255,8 @@ impl P2PServer {
                 // minute), every one served by both peers, flooding every
                 // command queue and choking block delivery to 20-30s
                 // (live-measured mine->add latency).
-                let is_first_connection_to_peer = self
-                    .peer_sessions
-                    .keys()
-                    .all(|(pid, _)| *pid != peer_id);
+                let is_first_connection_to_peer =
+                    self.peer_sessions.keys().all(|(pid, _)| *pid != peer_id);
                 if is_first_connection_to_peer {
                     let state_request_tx = self.p2p_command_sender.clone();
                     tokio::spawn(async move {
@@ -1611,12 +1619,8 @@ impl P2PServer {
                     "finality vote (validator {}, height {})",
                     vote.validator_id, vote.height
                 );
-                self.broadcast_message(
-                    NetworkMessageData::FinalityVote(vote),
-                    5,
-                    &log_info,
-                )
-                .await
+                self.broadcast_message(NetworkMessageData::FinalityVote(vote), 5, &log_info)
+                    .await
             }
             P2PCommand::BroadcastCarbonCredential(cred) => {
                 let mut log_msg = String::with_capacity(18 + cred.id.len());
@@ -1670,16 +1674,17 @@ impl P2PServer {
                     // count — decays entirely after RATE_STRIKE_MEMORY_SECS
                     // of quiet, so an hour-old offense never counts against
                     // a peer.
-                    return entry
-                        .last_strike
-                        .is_some_and(|t| now.duration_since(t) < Duration::from_secs(RATE_STRIKE_MEMORY_SECS));
+                    return entry.last_strike.is_some_and(|t| {
+                        now.duration_since(t) < Duration::from_secs(RATE_STRIKE_MEMORY_SECS)
+                    });
                 }
                 true
             });
             // Active-penalty check: a served (expired) rate entry must NOT
             // block the peer — it is kept only for strike counting.
-            bl.get(&source)
-                .is_some_and(|e| now.duration_since(e.since) < Duration::from_secs(e.penalty.ttl_secs()))
+            bl.get(&source).is_some_and(|e| {
+                now.duration_since(e.since) < Duration::from_secs(e.penalty.ttl_secs())
+            })
         };
         if blacklisted {
             warn!("Ignoring message from penalized peer: {}", source);
@@ -1697,9 +1702,7 @@ impl P2PServer {
             &rate_limiters.tx
         } else if topic_str.contains("utxo") || topic_str.contains("state_sync") {
             &rate_limiters.state
-        } else if topic_str.contains("carbon_credentials")
-            || topic_str.contains("finality_votes")
-        {
+        } else if topic_str.contains("carbon_credentials") || topic_str.contains("finality_votes") {
             &rate_limiters.credential
         } else {
             warn!("Received message on unknown topic: {}", topic_str);
@@ -1744,8 +1747,8 @@ impl P2PServer {
                 },
             );
             warn!(
-                "Peer {} exceeded rate limit. Offense {}/{} in memory window. \
-                 Penalty: {:?} for {}s.",
+                "Peer {} exceeded rate limit. Offense {}/{} in memory window. Penalty: {:?} for \
+                 {}s.",
                 source,
                 strikes,
                 RATE_STRIKES_TO_ESCALATE,
@@ -1957,10 +1960,9 @@ impl P2PServer {
                 // FSCP vote transport (QCP-019): decode the envelope; the
                 // command processor verifies the ML-DSA-65 signature against
                 // the REGISTERED validator public key before aggregation.
-                match serde_json::from_slice::<
-                    crate::finality_gadget::FsVoteEnvelope,
-                >(envelope.payload_bytes.as_slice())
-                {
+                match serde_json::from_slice::<crate::finality_gadget::FsVoteEnvelope>(
+                    envelope.payload_bytes.as_slice(),
+                ) {
                     Ok(vote_env) => {
                         info!(
                             "Processing finality vote from validator {} (height {}, block {})",
@@ -2248,12 +2250,7 @@ impl P2PServer {
                 .iter()
                 .filter_map(|b| utxo_by_tx.get(b.id.as_str()))
                 .flatten()
-                .map(|u| {
-                    (
-                        format!("{}_{}", u.tx_id, u.output_index),
-                        (*u).clone(),
-                    )
-                })
+                .map(|u| (format!("{}_{}", u.tx_id, u.output_index), (*u).clone()))
                 .collect();
             let log_info = format!(
                 "state chunk {}/{} ({} blocks, {} utxos)",
@@ -2289,7 +2286,8 @@ impl P2PServer {
         // re-requestable (delta sync, peer re-broadcast), so liveness holds.
         if !self.outbound_quota.allows(topic_index) {
             warn!(
-                "OUTBOUND QUOTA: dropped {} on topic {} (over budget — possible flood bug; the mesh self-heals via re-requests)",
+                "OUTBOUND QUOTA: dropped {} on topic {} (over budget — possible flood bug; the \
+                 mesh self-heals via re-requests)",
                 log_info, self.topics[topic_index]
             );
             return Ok(());
@@ -2677,8 +2675,9 @@ mod tests {
     /// flood is shed at its source — the mesh self-heals via re-requests).
     #[test]
     fn outbound_quota_blocks_floods() {
-        use crate::p2p::OutboundGossipQuota;
         use governor::Quota;
+
+        use crate::p2p::OutboundGossipQuota;
 
         let quota = Quota::per_second(nonzero!(2u32)).allow_burst(nonzero!(2u32));
         let q = OutboundGossipQuota::per_topic(quota);
@@ -2763,8 +2762,7 @@ mod tests {
         // Build protobuf payload and envelope
         let ptx = convert_internal_tx_to_proto(&tx);
         let payload_bytes = ptx.encode_to_vec();
-        let hmac_secret =
-            NetworkMessage::get_hmac_secret().expect("hmac secret configured");
+        let hmac_secret = NetworkMessage::get_hmac_secret().expect("hmac secret configured");
         let hmac =
             NetworkMessage::compute_hmac(&payload_bytes, &hmac_secret).expect("compute hmac");
         let signature =
@@ -2835,8 +2833,11 @@ mod tests {
 
         let ptx = convert_internal_tx_to_proto(&tx);
         let payload_bytes = ptx.encode_to_vec();
-        let hmac = NetworkMessage::compute_hmac(&payload_bytes, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
-            .expect("hmac");
+        let hmac = NetworkMessage::compute_hmac(
+            &payload_bytes,
+            &NetworkMessage::get_hmac_secret().expect("hmac secret"),
+        )
+        .expect("hmac");
         let signature = QuantumResistantSignature::sign(&sk, &payload_bytes).expect("sign");
         let msg = proto::P2pNetworkMessage {
             payload_type: proto::P2pPayloadType::Transaction as i32,
@@ -2885,9 +2886,11 @@ mod tests {
         let mut tx = crate::transaction::Transaction::new_dummy();
         let ptx_valid = convert_internal_tx_to_proto(&tx);
         let payload_bytes_valid = ptx_valid.encode_to_vec();
-        let hmac_valid =
-            NetworkMessage::compute_hmac(&payload_bytes_valid, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
-                .expect("hmac");
+        let hmac_valid = NetworkMessage::compute_hmac(
+            &payload_bytes_valid,
+            &NetworkMessage::get_hmac_secret().expect("hmac secret"),
+        )
+        .expect("hmac");
         let signature_valid =
             QuantumResistantSignature::sign(&sk, &payload_bytes_valid).expect("sign");
 
@@ -2939,8 +2942,11 @@ mod tests {
         let tx = crate::transaction::Transaction::new_dummy();
         let ptx = convert_internal_tx_to_proto(&tx);
         let payload_bytes = ptx.encode_to_vec();
-        let hmac = NetworkMessage::compute_hmac(&payload_bytes, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
-            .expect("hmac");
+        let hmac = NetworkMessage::compute_hmac(
+            &payload_bytes,
+            &NetworkMessage::get_hmac_secret().expect("hmac secret"),
+        )
+        .expect("hmac");
         let signature = QuantumResistantSignature::sign(&sk, &payload_bytes).expect("sign");
         let msg = proto::P2pNetworkMessage {
             payload_type: proto::P2pPayloadType::Transaction as i32,
@@ -2954,9 +2960,11 @@ mod tests {
         let bytes = msg.encode_to_vec();
 
         // Sanity-check: verify constructed message authentication before sending
-        let expected_hmac =
-            NetworkMessage::compute_hmac(&msg.payload_bytes, &NetworkMessage::get_hmac_secret().expect("hmac secret"))
-                .expect("expected hmac");
+        let expected_hmac = NetworkMessage::compute_hmac(
+            &msg.payload_bytes,
+            &NetworkMessage::get_hmac_secret().expect("hmac secret"),
+        )
+        .expect("expected hmac");
         assert_eq!(msg.hmac, expected_hmac, "HMAC matches expected");
         let internal_sig = QuantumResistantSignature {
             signer_public_key: msg.signature.as_ref().unwrap().signer_public_key.clone(),
@@ -3049,8 +3057,8 @@ mod tests {
         assert_eq!(
             entry.penalty,
             PeerPenalty::RateLimit,
-            "FIRST rate offense must be the short penalty tier — a 24h cut \
-             wedges the chain when the peer is a leader (live-observed)"
+            "FIRST rate offense must be the short penalty tier — a 24h cut wedges the chain when \
+             the peer is a leader (live-observed)"
         );
         assert_eq!(entry.penalty.ttl_secs(), RATE_PENALTY_SECS);
         assert_ne!(entry.penalty.ttl_secs(), BLACKLIST_TTL_SECS);
@@ -3083,8 +3091,8 @@ mod tests {
         assert_eq!(
             entry2.map(|e| e.penalty),
             Some(PeerPenalty::RateLimit),
-            "offense #2 within the memory window must stay the short tier \
-             (a 24h cut here re-wedged the chain live)"
+            "offense #2 within the memory window must stay the short tier (a 24h cut here \
+             re-wedged the chain live)"
         );
         assert_eq!(entry2.map(|e| e.strikes), Some(2));
 

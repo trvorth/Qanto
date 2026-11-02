@@ -9,10 +9,10 @@
 #![allow(clippy::unusual_byte_groupings)]
 
 use qanto_consensus_primitives::{
-    hash::{hash_v2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, WorkHashV2},
-    merkle::{self, MerkleError},
+    hash::{hash_v2, DomainV2, HashV2, TxIdV2, WorkHashV2},
+    merkle::{self},
     pow::{self, PowError},
-    record::{CanonicalRecord, DecodedRecord, WireType},
+    record::{CanonicalRecord, DecodedRecord},
     state::StateTrie,
     transaction::Transaction,
 };

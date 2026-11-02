@@ -57,10 +57,9 @@ use axum::{
 use governor::{clock::QuantaClock, state::keyed::DefaultKeyedStateStore, Quota, RateLimiter};
 use libp2p::{identity, PeerId};
 use nonzero_ext::nonzero;
-use qanto_core::balance_stream::BalanceBroadcaster;
+use qanto_core::{balance_stream::BalanceBroadcaster, qanto_hash::QantoHasher};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use qanto_core::qanto_hash::QantoHasher;
 use thiserror::Error;
 use tokio::{
     fs, signal,
@@ -504,9 +503,8 @@ impl Node {
             // validators in document order. Votes verify against these
             // identity-bound keys, never self-reported ones.
             genesis_validator_public_keys: {
-                let mut keys = Vec::with_capacity(
-                    genesis_state.document.additional_validators.len() + 1,
-                );
+                let mut keys =
+                    Vec::with_capacity(genesis_state.document.additional_validators.len() + 1);
                 if let Some(pk_hex) = genesis_state
                     .document
                     .genesis_validator_public_key
@@ -587,23 +585,21 @@ impl Node {
         // silently lose all delegated weight until the next block with a
         // Delegate tx.
         {
-            let restored = crate::delegation::load_persisted_delegations(
-                dag_arc.db.as_ref(),
-            )
-            .map_err(|e| {
-                NodeError::GenesisLoader(GenesisLoaderError::InconsistentStorage(format!(
-                    "delegation restore failed: {e}"
-                )))
-            })?;
+            let restored = crate::delegation::load_persisted_delegations(dag_arc.db.as_ref())
+                .map_err(|e| {
+                    NodeError::GenesisLoader(GenesisLoaderError::InconsistentStorage(format!(
+                        "delegation restore failed: {e}"
+                    )))
+                })?;
             if !restored.is_empty() {
                 let count = restored.len();
                 for ((delegator, validator), total) in restored {
-                    dag_arc
-                        .delegations
-                        .insert((delegator, validator), total);
+                    dag_arc.delegations.insert((delegator, validator), total);
                 }
                 dag_arc.rebuild_validator_schedule();
-                info!("Restored {count} persisted delegation(s) and rebuilt the validator schedule");
+                info!(
+                    "Restored {count} persisted delegation(s) and rebuilt the validator schedule"
+                );
             }
         }
 
@@ -809,7 +805,7 @@ impl Node {
                             // (163 dirs / 88GB observed on a 3-week-old test
                             // node). All checkpoint kinds now rotate together.
                             let checkpoint_dir = std::path::Path::new(&data_dir)
-                                .join(format!("checkpoint_shutdown_{}", 
+                                .join(format!("checkpoint_shutdown_{}",
                                     std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .unwrap_or_default()
@@ -870,9 +866,9 @@ impl Node {
         // consecutive refusals. Join-time safety is independently covered
         // by the startup mine-gate seed, the catch-up lag gate, and the
         // peer-advanced fork-choice override.
-        let fork_strikes_cell = std::sync::Arc::new(
-            std::sync::OnceLock::<std::sync::Arc<std::sync::atomic::AtomicU64>>::new(),
-        );
+        let fork_strikes_cell = std::sync::Arc::new(std::sync::OnceLock::<
+            std::sync::Arc<std::sync::atomic::AtomicU64>,
+        >::new());
         let command_processor_task = {
             let dag_clone = self.dag.clone();
             let mempool_clone = self.mempool.clone();
@@ -885,9 +881,7 @@ impl Node {
             // FSCP vote aggregator (QCP-019): per-node verified-vote state.
             // Only actively used while fscp_active_at(height) — inert at the
             // sentinel activation height.
-            let finality_aggregator_clone = self
-                .finality_aggregator
-                .clone();
+            let finality_aggregator_clone = self.finality_aggregator.clone();
             let mut pending_p2p_blocks: HashMap<String, PendingP2PBlock> = HashMap::new();
             let mut pending_children_by_parent: HashMap<String, HashSet<String>> = HashMap::new();
             // QCP-022 FULL-CHAIN-FLOOD ONE-SHOT: (requester, tip) -> last
@@ -1114,25 +1108,23 @@ impl Node {
                                             // Distinguish the two refusal classes:
                                             //
                                             // 1. "State parent X is not current tip Y" — the
-                                            //    block's parent exists locally but the tip
-                                            //    moved before the block arrived, and fork
-                                            //    choice (QCP-022) adjudicated the arriving
-                                            //    block a deterministic loser. This is
-                                            //    NORMAL parallel production in a symmetric
-                                            //    fleet (1s tick, propagation latency), not
-                                            //    fork evidence. Striking on it caused the
-                                            //    synchronized re-gate churn loop
-                                            //    (live-measured 2026-10-19); the real
-                                            //    solo-fork scenarios are covered by the
-                                            //    startup mine-gate seed, the catch-up lag
-                                            //    gate, and the peer-advanced override.
-                                            //    No strike; clear residual strikes so the
+                                            //    block's parent exists locally but the tip moved
+                                            //    before the block arrived, and fork choice
+                                            //    (QCP-022) adjudicated the arriving block a
+                                            //    deterministic loser. This is NORMAL parallel
+                                            //    production in a symmetric fleet (1s tick,
+                                            //    propagation latency), not fork evidence. Striking
+                                            //    on it caused the synchronized re-gate churn loop
+                                            //    (live-measured 2026-10-19); the real solo-fork
+                                            //    scenarios are covered by the startup mine-gate
+                                            //    seed, the catch-up lag gate, and the peer-advanced
+                                            //    override. No strike; clear residual strikes so the
                                             //    counter stays consecutive.
                                             //
-                                            // 2. Structural refusals (multi-tip state,
-                                            //    containment parent-count violations, …) —
-                                            //    genuine divergence evidence: strike as
-                                            //    before, re-gating at the threshold.
+                                            // 2. Structural refusals (multi-tip state, containment
+                                            //    parent-count violations, …) — genuine divergence
+                                            //    evidence: strike as before, re-gating at the
+                                            //    threshold.
                                             if details.contains("not current tip") {
                                                 if let Some(strikes) = fork_strikes_cell.get() {
                                                     strikes.store(
@@ -1141,8 +1133,8 @@ impl Node {
                                                     );
                                                 }
                                                 warn!(
-                                                    "Stale-tip race lost (fork choice adjudicated, \
-                                                     no strike): block {} — {}",
+                                                    "Stale-tip race lost (fork choice \
+                                                     adjudicated, no strike): block {} — {}",
                                                     block.id, details
                                                 );
                                             } else {
@@ -1167,15 +1159,12 @@ impl Node {
                                                     );
                                                     error!(
                                                         "Fork detected: {} consecutive structural \
-                                                         rejections — mining re-gated, waiting for \
-                                                         peer-chain sync",
+                                                         rejections — mining re-gated, waiting \
+                                                         for peer-chain sync",
                                                         n
                                                     );
                                                 } else {
-                                                    warn!(
-                                                        "Fork strike {n}: {}",
-                                                        details
-                                                    );
+                                                    warn!("Fork strike {n}: {}", details);
                                                 }
                                             }
                                             error!(
@@ -1294,11 +1283,13 @@ impl Node {
                                             missing,
                                         );
                                     } else if let Some(backlog) = sync_backlog_cell.get() {
-                                        backlog.fetch_update(
-                                            std::sync::atomic::Ordering::Relaxed,
-                                            std::sync::atomic::Ordering::Relaxed,
-                                            |n| if n > 0 { Some(n - 1) } else { None },
-                                        ).ok();
+                                        backlog
+                                            .fetch_update(
+                                                std::sync::atomic::Ordering::Relaxed,
+                                                std::sync::atomic::Ordering::Relaxed,
+                                                |n| if n > 0 { Some(n - 1) } else { None },
+                                            )
+                                            .ok();
                                     }
                                 }
                             }
@@ -1307,8 +1298,7 @@ impl Node {
                                     let mut added_count = 0;
                                     let mut failed_count = 0;
                                     for b in sorted_blocks {
-                                        let committed_parent =
-                                            Self::last_committed_id(&b);
+                                        let committed_parent = Self::last_committed_id(&b);
                                         // SIBLING-TIEBREAK BLINDNESS CURE
                                         // (live-caught 2026-10-17): a block
                                         // whose parent is a DAG NON-tip may
@@ -1344,13 +1334,13 @@ impl Node {
                                                         Ok(true) => info!(
                                                             "FORK_CHOICE adopted the arriving \
                                                              branch with {extra} parked \
-                                                             descendant(s) — remote depth \
-                                                             visible through parking"
+                                                             descendant(s) — remote depth visible \
+                                                             through parking"
                                                         ),
                                                         Ok(false) => {}
-                                                        Err(e) => warn!(
-                                                            "deep fork choice failed: {e}"
-                                                        ),
+                                                        Err(e) => {
+                                                            warn!("deep fork choice failed: {e}")
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1370,8 +1360,7 @@ impl Node {
                                                     )
                                                     .await;
                                                 if !ready_children.is_empty() {
-                                                    ready_children
-                                                        .sort_by_key(|l| l.height);
+                                                    ready_children.sort_by_key(|l| l.height);
                                                     for child in ready_children {
                                                         match dag_clone
                                                             .add_block(
@@ -1454,7 +1443,8 @@ impl Node {
                                                     )
                                                     .ok();
                                                 info!(
-                                                    "Sync round applied {added_count} peer block(s) — mining gate released"
+                                                    "Sync round applied {added_count} peer \
+                                                     block(s) — mining gate released"
                                                 );
                                             }
                                         } else {
@@ -1478,11 +1468,19 @@ impl Node {
                                                         .fetch_update(
                                                             std::sync::atomic::Ordering::Relaxed,
                                                             std::sync::atomic::Ordering::Relaxed,
-                                                            |n| if n > 0 { Some(n - 1) } else { None },
+                                                            |n| {
+                                                                if n > 0 {
+                                                                    Some(n - 1)
+                                                                } else {
+                                                                    None
+                                                                }
+                                                            },
                                                         )
                                                         .ok();
                                                     info!(
-                                                        "{consecutive_empty_sync_rounds} consecutive empty sync rounds — anchor self-release, mining gate released"
+                                                        "{consecutive_empty_sync_rounds} \
+                                                         consecutive empty sync rounds — anchor \
+                                                         self-release, mining gate released"
                                                     );
                                                 }
                                             }
@@ -1498,14 +1496,13 @@ impl Node {
                                     // would wait forever (observed live: node C
                                     // parked 1,507 blocks, 0 applied). Kick the chain
                                     // off from every existing tip.
-                                    let mut seed_parents: Vec<String> =
-                                        pending_children_by_parent
-                                            .keys()
-                                            .filter(|parent_id| {
-                                                dag_clone.blocks.contains_key(*parent_id)
-                                            })
-                                            .cloned()
-                                            .collect();
+                                    let mut seed_parents: Vec<String> = pending_children_by_parent
+                                        .keys()
+                                        .filter(|parent_id| {
+                                            dag_clone.blocks.contains_key(*parent_id)
+                                        })
+                                        .cloned()
+                                        .collect();
                                     seed_parents.sort();
                                     // Cascade: each drained child commits and frees
                                     // ITS children; keep draining until a full pass
@@ -1539,12 +1536,7 @@ impl Node {
                                             });
                                             for child in ready_children {
                                                 if let Ok(true) = dag_clone
-                                                    .add_block(
-                                                        child,
-                                                        &utxos_clone,
-                                                        None,
-                                                        None,
-                                                    )
+                                                    .add_block(child, &utxos_clone, None, None)
                                                     .await
                                                 {
                                                     progressed = true;
@@ -1572,8 +1564,8 @@ impl Node {
                                     }
                                     if !pending_p2p_blocks.is_empty() {
                                         info!(
-                                            "Pending-parents drain left {} blocks parked \
-                                             (parents not yet available)",
+                                            "Pending-parents drain left {} blocks parked (parents \
+                                             not yet available)",
                                             pending_p2p_blocks.len()
                                         );
                                         // TTL EVICTION (mine-gate deadlock cure,
@@ -1591,16 +1583,11 @@ impl Node {
                                         let mut evicted = 0usize;
                                         let mut evicted_ids: Vec<String> = Vec::new();
                                         pending_p2p_blocks.retain(|id, pending| {
-                                            let keep = pending
-                                                .first_parked
-                                                .elapsed()
-                                                < PARKED_TTL;
+                                            let keep = pending.first_parked.elapsed() < PARKED_TTL;
                                             if !keep {
                                                 evicted += 1;
                                                 evicted_ids.push(id.clone());
-                                                if let Some(backlog) =
-                                                    sync_backlog_cell.get()
-                                                {
+                                                if let Some(backlog) = sync_backlog_cell.get() {
                                                     backlog
                                                         .fetch_update(
                                                             std::sync::atomic::Ordering::Relaxed,
@@ -1620,9 +1607,8 @@ impl Node {
                                         });
                                         if evicted > 0 {
                                             warn!(
-                                                "PARKED_TTL evicted {evicted} unappliable \
-                                                 parked block(s) and released their \
-                                                 mine-gate holds"
+                                                "PARKED_TTL evicted {evicted} unappliable parked \
+                                                 block(s) and released their mine-gate holds"
                                             );
                                             // Drop ONLY the evicted parents' child
                                             // links; still-parked blocks keep theirs.
@@ -1769,10 +1755,8 @@ impl Node {
                             // into a height the network had passed 2,600
                             // blocks earlier (live-caught 2026-10-14).
                             {
-                                let mut lag = dag_clone
-                                    .max_seen_peer_tip
-                                    .write()
-                                    .expect("lag gate lock");
+                                let mut lag =
+                                    dag_clone.max_seen_peer_tip.write().expect("lag gate lock");
                                 // The TIP VALUE is monotonic (the lag gate wants
                                 // the highest any peer has advertised); the
                                 // TIMESTAMP refreshes on EVERY request. The
@@ -1801,8 +1785,8 @@ impl Node {
                             match dag_clone.state_sync_delta(&tip_block_id, tip_height) {
                                 None => {
                                     debug!(
-                                        "Delta state request from peer at height {tip_height}: local \
-                                         chain is not ahead, nothing to serve"
+                                        "Delta state request from peer at height {tip_height}: \
+                                         local chain is not ahead, nothing to serve"
                                     );
                                     // CAUGHT-UP ACK: publish an empty SyncResponse so
                                     // the requester can release its mine-after-sync
@@ -1814,8 +1798,7 @@ impl Node {
                                     // that carries nothing). A 0-block response is a
                                     // legitimate "you are up to date" signal.
                                     let empty: HashMap<String, QantoBlock> = HashMap::new();
-                                    let ack_cmd =
-                                        P2PCommand::BroadcastState(empty, HashMap::new());
+                                    let ack_cmd = P2PCommand::BroadcastState(empty, HashMap::new());
                                     if let Err(e) = p2p_tx_clone.send(ack_cmd).await {
                                         error!("Failed to send caught-up ack: {e}");
                                     } else {
@@ -1863,12 +1846,12 @@ impl Node {
                                         .await
                                         .map(|b| b.height)
                                         .unwrap_or(0);
-                                    let is_full_chain_fallback =
-                                        (served as u64) > tip_height.saturating_add(2)
-                                            && (served as u64)
-                                                > our_height
-                                                    .saturating_sub(tip_height)
-                                                    .saturating_add(2);
+                                    let is_full_chain_fallback = (served as u64)
+                                        > tip_height.saturating_add(2)
+                                        && (served as u64)
+                                            > our_height
+                                                .saturating_sub(tip_height)
+                                                .saturating_add(2);
                                     if is_full_chain_fallback {
                                         let last = last_full_chain_serve
                                             .get(&one_shot_key)
@@ -1877,9 +1860,10 @@ impl Node {
                                         if last < FULL_CHAIN_SERVE_WINDOW_SECS {
                                             info!(
                                                 "Full-chain fallback for peer tip {tip_height} \
-                                                 served {last}s ago (window {FULL_CHAIN_SERVE_WINDOW_SECS}s) — \
-                                                 replying with a caught-up ack instead of re-flooding \
-                                                 {served} blocks"
+                                                 served {last}s ago (window \
+                                                 {FULL_CHAIN_SERVE_WINDOW_SECS}s) — replying with \
+                                                 a caught-up ack instead of re-flooding {served} \
+                                                 blocks"
                                             );
                                             let empty: HashMap<String, QantoBlock> = HashMap::new();
                                             let ack_cmd =
@@ -1894,13 +1878,12 @@ impl Node {
                                         // (bounded, but keep the map tidy).
                                         last_full_chain_serve
                                             .retain(|_, t| t.elapsed().as_secs() < 3600);
-                                        last_full_chain_serve.insert(
-                                            one_shot_key,
-                                            std::time::Instant::now(),
-                                        );
+                                        last_full_chain_serve
+                                            .insert(one_shot_key, std::time::Instant::now());
                                         info!(
-                                            "Full-chain fallback serve to peer at tip {tip_height}: \
-                                             {served} blocks (one-shot per {FULL_CHAIN_SERVE_WINDOW_SECS}s)"
+                                            "Full-chain fallback serve to peer at tip \
+                                             {tip_height}: {served} blocks (one-shot per \
+                                             {FULL_CHAIN_SERVE_WINDOW_SECS}s)"
                                         );
                                     }
                                     let blocks: HashMap<String, QantoBlock> = delta_blocks
@@ -1916,8 +1899,8 @@ impl Node {
                                         error!("Failed to send delta state broadcast: {e}");
                                     } else if !is_full_chain_fallback {
                                         info!(
-                                            "Serving delta state to a peer at height {tip_height}: \
-                                             {served} blocks"
+                                            "Serving delta state to a peer at height \
+                                             {tip_height}: {served} blocks"
                                         );
                                     }
                                 }
@@ -1976,8 +1959,7 @@ impl Node {
                     let Ok(id_32): Result<[u8; 32], _> = id_bytes.try_into() else {
                         continue;
                     };
-                    let block_hash =
-                        qanto_consensus_primitives::hash::HashV2::from_bytes(id_32);
+                    let block_hash = qanto_consensus_primitives::hash::HashV2::from_bytes(id_32);
                     // Phase-2 commit rule (QCP-019 §3.1): emit a PREVOTE for
                     // the observed block immediately; emit the PRECOMMIT only
                     // once the LOCAL aggregator has observed a 2/3 prevote
@@ -2005,8 +1987,7 @@ impl Node {
                     } else {
                         info!(
                             height = tip.height,
-                            "FSCP: broadcast finality vote for block {}",
-                            tip.id
+                            "FSCP: broadcast finality vote for block {}", tip.id
                         );
                     }
                 }
@@ -2284,7 +2265,8 @@ impl Node {
                     const MAX_P2P_INIT_ATTEMPTS: u32 = 5;
                     if attempts >= MAX_P2P_INIT_ATTEMPTS {
                         error!(
-                            "P2P initialization failed {} times; continuing in solo mode (no peer discovery).",
+                            "P2P initialization failed {} times; continuing in solo mode (no peer \
+                             discovery).",
                             attempts
                         );
                         break None;
@@ -2414,8 +2396,7 @@ impl Node {
                 let target_block_time = self.config.target_block_time;
                 // Mine-after-sync gate counter (shared with the block
                 // processor's OnceLock — see the block-processor setup).
-                let sync_backlog_for_miner =
-                    sync_backlog_cell_for_miner.clone();
+                let sync_backlog_for_miner = sync_backlog_cell_for_miner.clone();
                 // A node with configured peers must NOT mine its own chain
                 // from startup: containment mode (parent == current tip)
                 // makes any fork at genesis unmergeable — the observed
@@ -2428,7 +2409,8 @@ impl Node {
                         .get_or_init(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                     counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     info!(
-                        "Mining gated: peer-configured node waits for first state sync before producing blocks"
+                        "Mining gated: peer-configured node waits for first state sync before \
+                         producing blocks"
                     );
                 }
 
@@ -2872,7 +2854,11 @@ impl Node {
     /// The single state parent of a containment-mode block — the key the
     /// pending-children index is filed under when the block commits.
     fn last_committed_id(block: &QantoBlock) -> String {
-        block.parents.first().cloned().unwrap_or_else(|| block.id.clone())
+        block
+            .parents
+            .first()
+            .cloned()
+            .unwrap_or_else(|| block.id.clone())
     }
 
     /// Depth of the PARKED subtree above a block id (BFS through the
@@ -3304,10 +3290,9 @@ async fn publish_readiness_handler(
                 .try_send(P2PCommand::GetConnectedPeers { response_sender })
                 .is_ok()
             {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    async { response_receiver.await.map(|peers| peers.len()) },
-                )
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    response_receiver.await.map(|peers| peers.len())
+                })
                 .await
                 .unwrap_or(Ok(0))
                 .unwrap_or(0)
@@ -3345,7 +3330,7 @@ fn rotate_checkpoints(data_dir: &str, max: usize) {
                     .unwrap_or(false)
                     && e.path().is_dir()
             })
-            .filter_map(|e| {
+            .map(|e| {
                 // Parse the trailing epoch-seconds from the name so periodic
                 // and shutdown checkpoints compete on the same clock.
                 let ts = e
@@ -3354,7 +3339,7 @@ fn rotate_checkpoints(data_dir: &str, max: usize) {
                     .and_then(|n| n.rsplit('_').next())
                     .and_then(|t| t.parse::<u64>().ok())
                     .unwrap_or(0);
-                Some((ts, e.path()))
+                (ts, e.path())
             })
             .collect();
         checkpoints.sort_by_key(|(ts, _)| *ts);
@@ -3773,16 +3758,13 @@ async fn delegate(
     let chain_id =
         crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
     let sender_address = state.wallet.address();
-    let escrow = crate::delegation::delegation_escrow_address_v2(
-        chain_id,
-        &sender_address,
-        &req.validator,
-    )
-    .map_err(|e| ApiError {
-        code: 400,
-        message: "Escrow derivation failed".to_string(),
-        details: Some(e),
-    })?;
+    let escrow =
+        crate::delegation::delegation_escrow_address_v2(chain_id, &sender_address, &req.validator)
+            .map_err(|e| ApiError {
+                code: 400,
+                message: "Escrow derivation failed".to_string(),
+                details: Some(e),
+            })?;
 
     let (sk, _pk) = match state.wallet.get_keypair() {
         Ok(kp) => kp,
@@ -3815,7 +3797,11 @@ async fn delegate(
     // DELEGATE spends the delegator's own wallet coins; an UNDELEGATE
     // spends the ESCROW's coins — previously it picked the wallet's UTXO,
     // so the weight map decremented while the escrowed coins never moved.
-    let input_owner: &str = if req.undelegate { &escrow } else { &sender_address };
+    let input_owner: &str = if req.undelegate {
+        &escrow
+    } else {
+        &sender_address
+    };
     let mut chosen: Option<(String, u128)> = None;
     for (utxo_id, utxo) in utxos_guard.iter() {
         if utxo.address == input_owner
@@ -3859,9 +3845,9 @@ async fn delegate(
 
     // Output shape:
     // - delegate: amount -> escrow, change -> sender (fee from wallet change)
-    // - undelegate: amount -> sender (coins return), change -> ESCROW
-    //   (the shape fn requires escrow change; the fee is consumed from the
-    //   escrow's coins so the weight delta amount+fee matches the coin delta)
+    // - undelegate: amount -> sender (coins return), change -> ESCROW (the shape fn
+    //   requires escrow change; the fee is consumed from the escrow's coins so the
+    //   weight delta amount+fee matches the coin delta)
     let first_output_address = if req.undelegate {
         sender_address.clone()
     } else {
@@ -4705,8 +4691,7 @@ async fn mining_status_handler(
         .block_target_ms
         .unwrap_or(state.config.target_block_time)
         .max(1);
-    let (started, candidates, mined, last_block, backlog, workers) =
-        state.mining_status.snapshot();
+    let (started, candidates, mined, last_block, backlog, workers) = state.mining_status.snapshot();
     let (last_reward, rewards_mined) = state.mining_status.reward_totals();
     let current_height = crate::telemetry::get_consensus_health(&state.dag).latest_block_height;
     let adaptive = state.config.adaptive_mining_enabled;
@@ -4857,10 +4842,9 @@ async fn handle_network_stats(
             // channel fills and an unbounded response_receiver.await would
             // hang /stats forever. Fall back to the last known peer count
             // (0) when the p2p task doesn't answer within 2s.
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                async { response_receiver.await.map(|peers| peers.len()) },
-            )
+            match tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                response_receiver.await.map(|peers| peers.len())
+            })
             .await
             {
                 Ok(count) => count.unwrap_or(0),
@@ -5072,10 +5056,9 @@ async fn current_peer_count(state: &AppState) -> u64 {
         .try_send(P2PCommand::GetConnectedPeers { response_sender })
         .is_ok()
     {
-        match timeout(
-            Duration::from_secs(1),
-            async { response_receiver.await.map(|peers| peers.len()) },
-        )
+        match timeout(Duration::from_secs(1), async {
+            response_receiver.await.map(|peers| peers.len())
+        })
         .await
         {
             Ok(count) => count.unwrap_or(0) as u64,
@@ -5235,19 +5218,12 @@ async fn handle_explorer_stats(
             .get("block_height")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        item["confirmations"] = serde_json::Value::from(
-            latest_height.saturating_sub(height).saturating_add(1),
-        );
+        item["confirmations"] =
+            serde_json::Value::from(latest_height.saturating_sub(height).saturating_add(1));
     }
     recent_confirmed.sort_by(|a, b| {
-        let ta = a
-            .get("included_unix")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let tb = b
-            .get("included_unix")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        let ta = a.get("included_unix").and_then(|v| v.as_u64()).unwrap_or(0);
+        let tb = b.get("included_unix").and_then(|v| v.as_u64()).unwrap_or(0);
         tb.cmp(&ta)
     });
     recent_confirmed.truncate(25);
@@ -5447,7 +5423,9 @@ async fn get_connected_peers_handler(
         .try_send(P2PCommand::GetConnectedPeers { response_sender })
         .is_err()
     {
-        warn!("GetConnectedPeers not sent (p2p task unavailable or channel full) — reporting 0 peers");
+        warn!(
+            "GetConnectedPeers not sent (p2p task unavailable or channel full) — reporting 0 peers"
+        );
         return Ok(Json(Vec::new()));
     }
 
@@ -6595,7 +6573,10 @@ mod rotate_tests {
         assert!(remaining.contains(&"checkpoint_2500".to_string()));
         assert!(remaining.contains(&"wallets".to_string()));
         assert_eq!(
-            remaining.iter().filter(|n| n.starts_with("checkpoint")).count(),
+            remaining
+                .iter()
+                .filter(|n| n.starts_with("checkpoint"))
+                .count(),
             2
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -6613,7 +6594,10 @@ mod explorer_tests {
 
     #[test]
     fn latency_stats_single_sample() {
-        assert_eq!(explorer_latency_stats(vec![250]), (Some(250.0), Some(250.0)));
+        assert_eq!(
+            explorer_latency_stats(vec![250]),
+            (Some(250.0), Some(250.0))
+        );
     }
 
     #[test]

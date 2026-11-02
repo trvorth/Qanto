@@ -214,7 +214,11 @@ fn argon2_pin_params() -> Result<Params, String> {
     Params::new(128 * 1024, 6, 1, Some(32)).map_err(|e| format!("argon2 pin params invalid: {e}"))
 }
 
-fn derive_key_with_params(password: &str, salt: &[u8], kdf: &KdfParams) -> Result<[u8; 32], String> {
+fn derive_key_with_params(
+    password: &str,
+    salt: &[u8],
+    kdf: &KdfParams,
+) -> Result<[u8; 32], String> {
     if kdf.key_len != 32 {
         return Err("unsupported KDF key length".to_string());
     }
@@ -876,10 +880,7 @@ fn validate_pin(pin: &str) -> Result<(), String> {
 
 /// Activate an unlocked session, reset the failed-attempt counter and schedule
 /// the automatic expiry. Shared by password and PIN unlock paths.
-async fn activate_unlocked_session(
-    state: &WalletSessionState,
-    unlocked: UnlockedWallet,
-) -> String {
+async fn activate_unlocked_session(state: &WalletSessionState, unlocked: UnlockedWallet) -> String {
     let address = unlocked.address.clone();
     let mut inner = state.inner.lock().await;
     inner.unlocked = Some(unlocked);
@@ -903,9 +904,7 @@ async fn activate_unlocked_session(
     address
 }
 
-pub async fn pin_status_impl<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<bool, String> {
+pub async fn pin_status_impl<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<bool, String> {
     match read_keystore(app).await {
         Ok(file) => Ok(file.pin.is_some()),
         Err(message) if message.contains("No such file") || message.contains("not found") => {
@@ -1521,8 +1520,8 @@ mod tests {
         assert!(!missing.unlocked);
         assert!(missing.address.is_none());
 
-        // 2. Corrupt keystore: exists + corrupt, never a false "healthy" or
-        //    a hard error.
+        // 2. Corrupt keystore: exists + corrupt, never a false "healthy" or a hard
+        //    error.
         let path = keystore_path(app_handle).expect("keystore path");
         tokio::fs::create_dir_all(path.parent().expect("keystore parent"))
             .await

@@ -9,17 +9,13 @@
 #![allow(dead_code)]
 
 use qanto_consensus_primitives::{
-    consensus_parameters::{ConsensusParametersV2, ProtocolVersion, SchemaVersion},
-    hash::{hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2, TxIdV2},
+    consensus_parameters::{ConsensusParametersV2, SchemaVersion},
+    hash::{hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2},
     identity_v2::{account_id_v2, identities_equal_constant_time},
-    record::{
-        CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-        WireType,
-    },
+    record::{CanonicalRecord, DecodedRecord, FieldSpec, RecordError, WireType},
     state::{StateError, StateTrie},
     transaction::{Transaction, TransactionError},
     transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
-    v2_records::{transaction_body_v2, TX_BODY_SPECS},
 };
 
 // ============================================================================
@@ -366,7 +362,7 @@ fn test_reject_malformed_sequences() {
     assert!(result.is_ok());
 
     // Manually create a malformed sequence
-    let mut malformed_seq = vec![
+    let malformed_seq = vec![
         0x01, // element_type = U8
         0x00, 0x00, 0x00, 0x02, // count = 2
         0x00, 0x00, 0x00, 0x01, // element 1 length = 1

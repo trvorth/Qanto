@@ -1,8 +1,9 @@
-use crate::treasury::{TREASURY_DENOMINATOR, TREASURY_PERCENTAGE, Treasury};
 use log::debug;
 use prometheus::{register_int_counter, IntCounter};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
+
+use crate::treasury::{Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE};
 
 pub mod genesis_allocation_manifest_v2;
 
@@ -155,7 +156,8 @@ pub struct EmissionOutcomeV2 {
     /// Newly issued QNTO after the exact community-budget clamp.
     pub minted_subsidy: u128,
     /// QNTO routed to the on-chain treasury (10% of minted_subsidy, QCP-015).
-    /// Does not change total supply; it is a redistribution of already issued QNTO.
+    /// Does not change total supply; it is a redistribution of already issued
+    /// QNTO.
     pub treasury_share: u128,
     /// Existing QNTO transferred from transaction senders to the producer.
     pub transferred_fees: u128,

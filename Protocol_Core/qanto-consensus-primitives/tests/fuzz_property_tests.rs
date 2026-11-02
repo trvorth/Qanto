@@ -560,7 +560,6 @@ mod canonical_record_roundtrip_fuzz {
 
 #[cfg(test)]
 mod fee_calculation_fuzz {
-    use super::*;
 
     #[test]
     fn test_fee_calculation_never_panics() {
@@ -1057,7 +1056,7 @@ mod hash_function_fuzz {
     #[test]
     fn test_hash_single_bit_difference() {
         // Changing a single bit should produce a completely different hash
-        let mut input1 = [0u8; 32];
+        let input1 = [0u8; 32];
         let mut input2 = [0u8; 32];
         input2[0] = 0x01;
 
@@ -1432,7 +1431,6 @@ mod state_trie_fuzz {
 
 #[cfg(test)]
 mod consensus_parameters_fuzz {
-    use super::*;
 
     #[test]
     fn test_is_v2_active_with_various_heights() {
@@ -1443,12 +1441,24 @@ mod consensus_parameters_fuzz {
         let params = ConsensusParametersV2::for_testnet_candidate();
 
         // V2 is inactive at height 0 (below ACTIVATION_HEIGHT = 1)
-        assert!(!is_v2_active(0, &params), "V2 should not be active at height 0");
+        assert!(
+            !is_v2_active(0, &params),
+            "V2 should not be active at height 0"
+        );
         // V2 is active at ACTIVATION_HEIGHT and beyond for testnet candidate
         assert!(is_v2_active(1, &params), "V2 should be active at height 1");
-        assert!(is_v2_active(100, &params), "V2 should be active at height 100");
-        assert!(is_v2_active(1_000_000, &params), "V2 should be active at height 1,000,000");
-        assert!(is_v2_active(u64::MAX, &params), "V2 should be active at u64::MAX");
+        assert!(
+            is_v2_active(100, &params),
+            "V2 should be active at height 100"
+        );
+        assert!(
+            is_v2_active(1_000_000, &params),
+            "V2 should be active at height 1,000,000"
+        );
+        assert!(
+            is_v2_active(u64::MAX, &params),
+            "V2 should be active at u64::MAX"
+        );
     }
 
     #[test]
@@ -1656,12 +1666,14 @@ mod hash_v2_fuzz {
     fn test_hashv2_from_slice_panics_on_wrong_length() {
         // This should panic
         let result = std::panic::catch_unwind(|| {
-            HashV2::from_slice(&[0u8; 31]);
+            // Deliberate panic probe: from_slice requires exactly 32 bytes.
+            let _ = HashV2::from_slice(&[0u8; 31]);
         });
         assert!(result.is_err());
 
         let result = std::panic::catch_unwind(|| {
-            HashV2::from_slice(&[0u8; 33]);
+            // Deliberate panic probe: from_slice requires exactly 32 bytes.
+            let _ = HashV2::from_slice(&[0u8; 33]);
         });
         assert!(result.is_err());
     }
@@ -1775,7 +1787,6 @@ mod sequence_fuzz {
 
 #[cfg(test)]
 mod timestamp_ordering_fuzz {
-    use super::*;
 
     #[test]
     fn test_timestamp_monotonicity() {
@@ -1842,7 +1853,6 @@ mod nonce_sequence_fuzz {
 
 #[cfg(test)]
 mod emission_schedule_fuzz {
-    use super::*;
 
     #[test]
     fn test_block_reward_non_negative() {

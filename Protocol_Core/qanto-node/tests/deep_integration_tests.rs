@@ -12,24 +12,24 @@
 //! --workspace`. No consensus-critical code is modified and no new dependencies
 //! are added.
 
-use std::{
-    collections::HashMap,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashMap;
 
 use qanto::{
     emission,
     emission::Emission,
     gas_fee_model::{
-        FeeBreakdown, GasFeeModel, StorageDuration, TransactionComplexity, BASE_FEE_QANTO,
-        CONGESTION_ADJUSTMENT_FACTOR_FIXED, CONGESTION_MULT_CEILING, CONGESTION_MULT_FLOOR,
-        OVERLOAD_BASE_FIXED, TARGET_TPS, UTILIZATION_RAMP_FIXED, UTILIZATION_THRESHOLD_FIXED,
+        GasFeeModel, CONGESTION_MULT_CEILING, CONGESTION_MULT_FLOOR, OVERLOAD_BASE_FIXED,
     },
     transaction::{calculate_dynamic_fee, Input, Output, Transaction, TransactionKind},
     treasury::{ProposalStatus, Treasury, TREASURY_DENOMINATOR, TREASURY_PERCENTAGE},
     types::{HomomorphicEncrypted, QuantumResistantSignature},
 };
+
+// Compile-time invariants: the fixed-point congestion multiplier bounds are
+// strictly ordered floor < overload < ceiling in every build configuration.
+const _: () = assert!(CONGESTION_MULT_FLOOR < CONGESTION_MULT_CEILING);
+const _: () = assert!(CONGESTION_MULT_FLOOR < OVERLOAD_BASE_FIXED);
+const _: () = assert!(OVERLOAD_BASE_FIXED < CONGESTION_MULT_CEILING);
 
 // ============================================================================
 // Section 1: End-to-End Transaction Lifecycle
@@ -298,7 +298,8 @@ fn test_empty_merkle_root() {
 #[test]
 fn test_merkle_root_uniqueness() {
     let tx1 = Transaction::new_dummy();
-    let root1 = qanto::qantodag::QantoBlock::compute_merkle_root(&[tx1.clone()]).expect("root1");
+    let root1 = qanto::qantodag::QantoBlock::compute_merkle_root(std::slice::from_ref(&tx1))
+        .expect("root1");
 
     let mut tx2 = Transaction::new_dummy();
     tx2.amount = 999;
@@ -328,13 +329,13 @@ fn test_competing_blocks_for_reorg() {
 }
 
 /// Test: Block PoW hash is non-empty and deterministic.
-/// Property: pow_hash returns consistent value for the same block.
+/// Property: hash_for_pow returns consistent value for the same block.
 #[test]
 fn test_pow_hash_properties() {
     let block = qanto::qantodag::QantoBlock::new_test_block("pow_test".to_string());
-    let hash1 = block.pow_hash();
-    let hash2 = block.pow_hash();
-    assert_eq!(hash1, hash2, "pow_hash must be deterministic");
+    let hash1 = block.hash_for_pow();
+    let hash2 = block.hash_for_pow();
+    assert_eq!(hash1, hash2, "hash_for_pow must be deterministic");
 }
 
 // ============================================================================
@@ -572,7 +573,7 @@ fn test_block_retrieval_by_height() {
         assert_eq!(txs.len(), 1, "one tx per block");
     }
 
-    assert!(index.get(&11).is_none(), "missing height returns None");
+    assert!(!index.contains_key(&11), "missing height returns None");
 }
 
 /// Test: GraphQL-like response serialization.
@@ -901,19 +902,8 @@ fn test_gas_fee_model_statistics_api() {
 /// Property: Floor < Overload base < Ceiling.
 #[test]
 fn test_congestion_multiplier_invariant() {
-    assert!(
-        CONGESTION_MULT_FLOOR < CONGESTION_MULT_CEILING,
-        "floor < ceiling"
-    );
-    assert!(
-        CONGESTION_MULT_FLOOR < OVERLOAD_BASE_FIXED,
-        "floor < overload"
-    );
-    assert!(
-        OVERLOAD_BASE_FIXED < CONGESTION_MULT_CEILING,
-        "overload < ceiling"
-    );
-
+    // The floor < overload < ceiling ordering is enforced at compile time by
+    // the module-level `const _` assertions; pin the exact values here.
     assert_eq!(CONGESTION_MULT_FLOOR, 1_000_000_000, "floor = 1.0");
     assert_eq!(CONGESTION_MULT_CEILING, 2_500_000_000, "ceiling = 2.5");
     assert_eq!(OVERLOAD_BASE_FIXED, 1_500_000_000, "overload = 1.5");
@@ -1303,11 +1293,6 @@ fn test_transaction_id_uniqueness() {
 /// Property: Changing metadata does not alter compute_fast_hash.
 #[test]
 fn test_hash_independent_of_metadata_order() {
-    use std::{
-        collections::hash_map::DefaultHasher,
-        hash::{Hash, Hasher},
-    };
-
     let mut tx1 = Transaction::new_dummy();
     let mut tx2 = tx1.clone();
 

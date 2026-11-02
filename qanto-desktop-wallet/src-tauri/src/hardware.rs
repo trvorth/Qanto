@@ -62,11 +62,13 @@ pub fn sample_hardware() -> HardwareProfile {
     let total_gib = total_ram_bytes as f64 / GIB as f64;
     let summary = if cpu_limited {
         format!(
-            "{total_gib:.1} GB RAM is rated for {ram_rec} worker(s), but {cpu_cores} CPU cores safely support {recommended_workers}."
+            "{total_gib:.1} GB RAM is rated for {ram_rec} worker(s), but {cpu_cores} CPU cores \
+             safely support {recommended_workers}."
         )
     } else {
         format!(
-            "{total_gib:.1} GB RAM and {cpu_cores} CPU cores support up to {recommended_workers} worker(s)."
+            "{total_gib:.1} GB RAM and {cpu_cores} CPU cores support up to {recommended_workers} \
+             worker(s)."
         )
     };
 
@@ -85,9 +87,7 @@ pub fn sample_hardware() -> HardwareProfile {
 }
 
 #[tauri::command]
-pub async fn get_hardware_profile(
-    window: tauri::Window,
-) -> Result<HardwareProfile, String> {
+pub async fn get_hardware_profile(window: tauri::Window) -> Result<HardwareProfile, String> {
     if window.label() != "main" {
         return Err("unauthorized caller".to_string());
     }

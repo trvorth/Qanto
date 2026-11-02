@@ -446,7 +446,6 @@ pub async fn start_graphql_server(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn graphql_context_has_api_key_field() {

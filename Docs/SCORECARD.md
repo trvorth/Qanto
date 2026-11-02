@@ -1,7 +1,7 @@
 # Qanto Protocol — Final Scorecard
 
-**Document Version:** 2.0  
-**Last Updated:** 2026-10-10  
+**Document Version:** 2.1  
+**Last Updated:** 2026-11-02  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
 
@@ -16,8 +16,8 @@
 | **Critical Open Findings** | 0 (F-001 through F-007 resolved) |
 | **High Open Findings** | ~33 (remaining from audit, non-critical) |
 | **Remediated Critical** | 21 (7 Phase 0 + 14 Phase 1) |
-| **Build** | ✅ Clean (0 errors, workspace); wallet GUI `npm run build` ✓; tauri `cargo build --release` ✓ |
-| **Tests** | ✅ 1,495 passing / 0 failed (all crates incl. doc-tests; relayer+desktop-wallet crates verified separately, 18/0); wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback), the QCP-015 treasury contract (canonical address, exact split, activation boundary), and the FSCP activation-gate semantics (sentinel = not-yet-active) |
+| **Build** | ✅ Clean (0 errors, workspace); `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` both clean (2026-11-02 hygiene pass); wallet GUI `npm run build` ✓; tauri `cargo build --release` ✓ |
+| **Tests** | ✅ 1,621 passing / 0 failed (2026-11-02, `cargo test --workspace`; includes 18 new /mining + explorer + OAuth tests and the re-enabled `proptest_advanced` module, 0 failed, 3 ignored); relayer+desktop-wallet crates verified separately, 18/0; wallet E2E PASSES against a live node; determinism tests assert signature-independent block IDs (hedged ML-DSA-65), the leader-rotation invariants (schedule determinism, non-leader rejection, genesis exemption, stake weighting, table bound), the delta state-sync contract (delta-only serve, caught-up fast path, full-chain fallback), the QCP-015 treasury contract (canonical address, exact split, activation boundary), and the FSCP activation-gate semantics (sentinel = not-yet-active) |
 | **External crypto** | ✅ k256/sha3/sha2/hmac/hkdf in relayer only (EVM bridge carve-out); zero in node/core/DAG |
 | **2-node consensus** | ✅ **LIVE-VERIFIED**: two nodes bootstrap to the byte-identical genesis, gossip mesh grafts (1 peer/topic), chunked state sync flows, and both nodes finalize **identical blocks at identical heights** (verified at h=935 and h=2709, byte-for-byte IDs) |
 | **3-node multi-validator consensus** | ✅ **LIVE-VERIFIED (2026-10-04)**: three nodes running three DISTINCT validator wallets (1 primary + 2 additional genesis validators) with deterministic leader rotation (`schedule[height % 3]`, height > 0) finalize **identical block IDs at identical heights, h=0..9,835, zero mismatches, multi-hour lockstep** |
@@ -275,13 +275,14 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 
 | Metric | Value |
 |---|---|
-| Total tests | 1,495 passing (all crates incl. doc-tests; relayer+desktop-wallet verified separately; relayer+desktop-wallet crates 18/0) |
+| Total tests | 1,621 passing / 0 failed (2026-11-02, all crates incl. doc-tests; relayer+desktop-wallet verified separately) |
 | Unit tests | ~400 |
 | Integration tests | ~30 |
 | Property tests | ~73 |
 | Adversarial tests | ~50 |
 | Benchmark tests | 14 |
 | Compile-time assertions | 12 |
+| CI gates | ✅ `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean (2026-11-02) |
 
 ---
 
@@ -294,3 +295,4 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 - `Docs/protocol_changes/QCP-011_V2_Genesis_Activation.md` — V2 genesis spec
 - `Docs/protocol_changes/QCP-018_Bridge_Verifier_Activation.md` — Bridge verifier spec
 - `Docs/security/CONSENSUS_INVARIANTS.md` — Consensus safety proofs
+- `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit (2026-11-02): 23 pass / 19 partial / 7 fail / 3 unverified; verdict **not mainnet-ready** (consistent with the Private-Testnet-Ready verdict above)

@@ -70,7 +70,8 @@ pub struct DecoupledProducer {
 /// Plain atomics only: the block creator and mining workers bump counters on
 /// the mining hot path — no locks, no allocation.
 #[derive(Debug)]
-pub struct MiningStatus {    process_start_unix: std::sync::atomic::AtomicU64,
+pub struct MiningStatus {
+    process_start_unix: std::sync::atomic::AtomicU64,
     candidates_created: std::sync::atomic::AtomicU64,
     blocks_mined: std::sync::atomic::AtomicU64,
     last_block_unix: std::sync::atomic::AtomicU64,
@@ -122,13 +123,11 @@ impl MiningStatus {
         let reward = u64::try_from(reward_base_units).unwrap_or(u64::MAX);
         self.last_reward_base_units
             .store(reward, std::sync::atomic::Ordering::Relaxed);
-        let _ = self
-            .rewards_mined_base_units
-            .fetch_update(
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-                |current| Some(current.saturating_add(reward)),
-            );
+        let _ = self.rewards_mined_base_units.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |current| Some(current.saturating_add(reward)),
+        );
     }
 
     /// Reward of the last mined block and the cumulative rewards of this
@@ -149,14 +148,11 @@ impl MiningStatus {
                 .load(std::sync::atomic::Ordering::Relaxed),
             self.candidates_created
                 .load(std::sync::atomic::Ordering::Relaxed),
-            self.blocks_mined
-                .load(std::sync::atomic::Ordering::Relaxed),
+            self.blocks_mined.load(std::sync::atomic::Ordering::Relaxed),
             self.last_block_unix
                 .load(std::sync::atomic::Ordering::Relaxed),
-            self.sync_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
-            self.workers
-                .load(std::sync::atomic::Ordering::Relaxed),
+            self.sync_backlog.load(std::sync::atomic::Ordering::Relaxed),
+            self.workers.load(std::sync::atomic::Ordering::Relaxed),
         )
     }
 
@@ -1313,8 +1309,8 @@ impl DecoupledProducer {
                         .await;
                     if evicted > 0 {
                         info!(
-                            "BLOCK PROCESSOR: Evicted {} conflicting transactions \
-                             (spent-UTXO sweep)",
+                            "BLOCK PROCESSOR: Evicted {} conflicting transactions (spent-UTXO \
+                             sweep)",
                             evicted
                         );
                     }
@@ -1325,8 +1321,8 @@ impl DecoupledProducer {
                     let mempool_guard = mempool.read().await;
                     mempool_guard.release_reserved_transactions(miner_id);
                     info!(
-                        "BLOCK PROCESSOR: Released reserved transactions for miner {} \
-                         after success",
+                        "BLOCK PROCESSOR: Released reserved transactions for miner {} after \
+                         success",
                         miner_id
                     );
                 }
@@ -1376,8 +1372,8 @@ impl DecoupledProducer {
                     let mempool_guard = mempool.read().await;
                     mempool_guard.release_reserved_transactions(miner_id);
                     info!(
-                        "BLOCK PROCESSOR: Released reserved transactions for miner {} \
-                         after rejection",
+                        "BLOCK PROCESSOR: Released reserved transactions for miner {} after \
+                         rejection",
                         miner_id
                     );
                 }
@@ -1511,7 +1507,7 @@ mod tests {
 
     fn fresh() -> (MiningStatus, u64) {
         let status = MiningStatus::new(4);
-        let (started, _, _, _, _, _) = status.snapshot();
+        let (started, ..) = status.snapshot();
         (status, started)
     }
 
@@ -1536,10 +1532,7 @@ mod tests {
     fn phase_producing_within_five_intervals_of_last_block() {
         let (status, _started) = fresh();
         status.bump_block_mined(1_000, 42);
-        assert_eq!(
-            status.phase(INTERVAL_MS, 1_000 + WINDOW_SECS),
-            "producing"
-        );
+        assert_eq!(status.phase(INTERVAL_MS, 1_000 + WINDOW_SECS), "producing");
         // One second past the window means the pipeline went quiet.
         assert_eq!(
             status.phase(INTERVAL_MS, 1_000 + WINDOW_SECS + 1),
@@ -1553,10 +1546,7 @@ mod tests {
         status.bump_block_mined(1_000, 42);
         status.set_backlog(3);
         assert_eq!(status.phase(INTERVAL_MS, 1_000), "sync-gated");
-        assert_eq!(
-            status.phase(INTERVAL_MS, started + 1_000_000),
-            "sync-gated"
-        );
+        assert_eq!(status.phase(INTERVAL_MS, started + 1_000_000), "sync-gated");
     }
 
     #[test]

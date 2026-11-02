@@ -180,7 +180,11 @@ impl PersistenceWriter {
                                     // If batch is getting large, write it and start a new one
                                     if ops >= 64 || batch_bytes >= 8 * 1024 * 1024 {
                                         if let Err(e) = db_clone.write_batch(batch) {
-                                            error!("Persistence batch write failed during shutdown drain: {}", e);
+                                            error!(
+                                                "Persistence batch write failed during shutdown \
+                                                 drain: {}",
+                                                e
+                                            );
                                             increment_metric!(persistence_write_failures);
                                         }
                                         batch = WriteBatch::new();
@@ -196,7 +200,10 @@ impl PersistenceWriter {
                         // Flush remaining batch
                         if ops > 0 {
                             if let Err(e) = db_clone.write_batch(batch) {
-                                error!("Persistence final batch write failed during shutdown: {}", e);
+                                error!(
+                                    "Persistence final batch write failed during shutdown: {}",
+                                    e
+                                );
                                 increment_metric!(persistence_write_failures);
                             }
                         }
@@ -268,15 +275,25 @@ impl PersistenceWriter {
                                 if let PersistenceJob::Shutdown(ack_tx) = job {
                                     if ops > 0 {
                                         if let Err(e) = db_clone.write_batch(batch) {
-                                            error!("Persistence batch write failed during shutdown: {}", e);
+                                            error!(
+                                                "Persistence batch write failed during shutdown: \
+                                                 {}",
+                                                e
+                                            );
                                             increment_metric!(persistence_write_failures);
                                         }
                                         if let Err(e) = db_clone.flush() {
-                                            error!("Persistence flush failed during shutdown: {}", e);
+                                            error!(
+                                                "Persistence flush failed during shutdown: {}",
+                                                e
+                                            );
                                             increment_metric!(persistence_write_failures);
                                         }
                                         if let Err(e) = db_clone.sync() {
-                                            error!("Persistence fsync failed during shutdown: {}", e);
+                                            error!(
+                                                "Persistence fsync failed during shutdown: {}",
+                                                e
+                                            );
                                             increment_metric!(persistence_write_failures);
                                         }
                                     }
@@ -372,7 +389,7 @@ impl PersistenceWriter {
                             Err(e) => {
                                 error!("Persistence batch write failed: {}", e);
                                 increment_metric!(persistence_write_failures);
-                            },
+                            }
                         }
                         increment_metric!(persistence_batches);
                         set_metric!(persistence_last_batch_ops, ops_count as u64);

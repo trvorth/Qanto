@@ -15,23 +15,13 @@
 #![allow(clippy::unusual_byte_groupings)]
 
 use qanto_consensus_primitives::{
-    consensus_parameters::{
-        is_v2_active, ConsensusParametersV2, ProtocolVersion, SchemaVersion, ACTIVATION_HEIGHT,
-    },
-    hash::{
-        hash_v2, AccountIdV2, BlockIdV2, DomainV2, HashV2, StateRootV2, TxIdV2, ValidatorIdV2,
-        HASH_V2_MAGIC,
-    },
-    identity_v2::{account_id_v2, validator_id_v2},
-    merkle::{self, MerkleError},
-    record::{
-        CanonicalRecord, DecodedRecord, FieldSpec, RecordError, SequenceSemantics, SequenceSpec,
-        ValueError, WireType,
-    },
+    consensus_parameters::SchemaVersion,
+    hash::{hash_v2, DomainV2, HashV2, StateRootV2, TxIdV2},
+    identity_v2::account_id_v2,
+    record::{CanonicalRecord, DecodedRecord, RecordError, WireType},
     state::{StateError, StateTrie},
-    transaction::{Transaction, TransactionError},
-    transaction_v2::{TransactionBodyV2, TransactionEnvelopeV2},
-    v2_records::transaction_body_v2,
+    transaction::Transaction,
+    transaction_v2::TransactionBodyV2,
 };
 use qanto_core::qanto_native_crypto::QantoKeyPair as KeyPair;
 use rand::SeedableRng;
@@ -375,7 +365,6 @@ mod byte_vector_boundary_tests {
 
 #[cfg(test)]
 mod emission_schedule_boundary_tests {
-    use super::*;
 
     #[test]
     fn test_emission_before_genesis_block() {
@@ -488,7 +477,6 @@ mod emission_schedule_boundary_tests {
 
 #[cfg(test)]
 mod fee_model_edge_case_tests {
-    use super::*;
 
     #[test]
     fn test_zero_fee_with_zero_amount() {

@@ -651,9 +651,9 @@ mod tests {
             target_block_time: 1000,
             num_chains: 1,
             dev_fee_rate: 100_000_000,
-        additional_validators: Vec::new(),
-        genesis_validator_public_keys: Vec::new(),
-        genesis_validator_id: None,
+            additional_validators: Vec::new(),
+            genesis_validator_public_keys: Vec::new(),
+            genesis_validator_id: None,
         };
 
         let logging_config = LoggingConfig {
@@ -740,9 +740,9 @@ mod tests {
             target_block_time: 1000,
             num_chains: 1,
             dev_fee_rate: 100_000_000,
-        additional_validators: Vec::new(),
-        genesis_validator_public_keys: Vec::new(),
-        genesis_validator_id: None,
+            additional_validators: Vec::new(),
+            genesis_validator_public_keys: Vec::new(),
+            genesis_validator_id: None,
         };
 
         let logging_config = LoggingConfig {

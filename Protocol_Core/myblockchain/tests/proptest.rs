@@ -323,9 +323,7 @@ proptest! {
         // Honest invariant: no overflow when the product fits, saturation at
         // u128::MAX when it doesn't (replaces tautological fee >= 0, clippy
         // absurd_extreme_comparisons).
-        let expected = (gas_price as u128)
-            .checked_mul(gas_limit as u128)
-            .unwrap_or(u128::MAX);
+        let expected = (gas_price as u128).saturating_mul(gas_limit as u128);
         prop_assert_eq!(fee, expected);
     }
 

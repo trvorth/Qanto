@@ -101,7 +101,7 @@ prop_compose! {
             tip: "g0".to_string(),
         };
         for i in 0..4u32 {
-            let addr = format!("{:0>64x}", (seed.wrapping_mul(i as u64 + 1)) & u64::MAX);
+            let addr = format!("{:0>64x}", (seed.wrapping_mul(i as u64 + 1)));
             s.utxos.insert(
                 format!("seed_{i}"),
                 prop_utxo(&format!("seed_{i}"), 0, &addr, 100 + i as u128),
@@ -109,7 +109,7 @@ prop_compose! {
             s.balances.insert(addr, 1000 + i as u128);
         }
         s.delegations.insert((
-            format!("{:0>64x}", seed & u64::MAX),
+            format!("{:0>64x}", seed),
             format!("{:0>64x}", seed.wrapping_add(1)),
         ), 777);
         s
@@ -182,10 +182,10 @@ async fn install_applied_block(
         crate::persistence::encode_utxo(&prop_utxo(block_id, 0, "aa".repeat(32).as_str(), 42))
             .unwrap(),
     );
-    for (id, u) in &pre.utxos {
+    for u in pre.utxos.values() {
         batch.delete(utxo_key(&format!("{}_{}", u.tx_id, u.output_index)));
     }
-    for (addr, _bal) in &pre.balances {
+    for addr in pre.balances.keys() {
         batch.put(balance_key(addr), encode_balance(1)); // post-apply value
     }
     batch.put(undo_key(block_id), serde_json::to_vec(&record).unwrap());
@@ -207,7 +207,7 @@ async fn install_applied_block(
             prop_utxo(block_id, 0, &"aa".repeat(32), 42),
         );
     }
-    for (addr, _bal) in &pre.balances {
+    for addr in pre.balances.keys() {
         dag.account_state_cache.set_balance(addr, 1);
     }
     dag.tx_index.insert(
@@ -238,7 +238,7 @@ proptest! {
         rt.block_on(async move {
             let dag = QantoDAG::new_dummy_for_verification();
             let utxos = Arc::new(RwLock::new(HashMap::new()));
-            let block_id = format!("blk{:016x}", id_seed & u64::MAX);
+            let block_id = format!("blk{:016x}", id_seed);
             install_applied_block(&dag, &utxos, &pre, &block_id, 1).await.unwrap();
 
             dag.undo_block(&block_id, &utxos).await.expect("undo");
