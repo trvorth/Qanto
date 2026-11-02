@@ -113,3 +113,7 @@ Infrastructure/node-operator/keys/README.md
 .rustup/
 peer_cache.json
 .worktrees/
+
+# [GENERATED]
+graphify-out/
+rustc-ice-*.txt
