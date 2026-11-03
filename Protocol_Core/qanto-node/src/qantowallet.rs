@@ -401,6 +401,22 @@ struct ApiBalanceResponse {
     base_units: u128,
 }
 
+/// Strip a URL scheme (and any trailing slash) from a configured node address.
+///
+/// Every URL builder in this module prefixes its own scheme, so a user who
+/// passed a full URL (`--api-url http://127.0.0.1:8081`) previously produced
+/// `http://http://127.0.0.1:8081/...`. Accepting both forms here keeps the
+/// documented `host:port` form working while being forgiving in practice.
+fn strip_scheme(value: &str) -> &str {
+    let trimmed = value.trim().trim_end_matches('/');
+    for prefix in ["http://", "https://", "ws://", "wss://"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    trimmed
+}
+
 // HTTP RPC implementation (RPC-first)
 #[allow(dead_code)]
 async fn get_balance_http(api_address: &str, address: &str) -> Result<()> {
@@ -409,7 +425,7 @@ async fn get_balance_http(api_address: &str, address: &str) -> Result<()> {
         .build()
         .map_err(|e| anyhow!("Failed to build HTTP client: {e}"))?;
 
-    let url = format!("http://{api_address}/balance/{address}");
+    let url = format!("http://{}/balance/{address}", strip_scheme(api_address));
 
     match client.get(&url).send().await {
         Ok(resp) => {
@@ -623,7 +639,7 @@ fn parse_monetary_string(field: &str, value: &str) -> Result<u128> {
 async fn get_balance_grpc(rpc_address: &str, address: &str) -> Result<()> {
     use qanto_rpc::server::generated::{qanto_rpc_client::QantoRpcClient, GetBalanceRequest};
 
-    let endpoint = format!("http://{rpc_address}");
+    let endpoint = format!("http://{}", strip_scheme(rpc_address));
     let mut client = QantoRpcClient::connect(endpoint)
         .await
         .map_err(|e| anyhow!("Failed to connect to RPC server {rpc_address}: {e}"))?;
@@ -774,7 +790,7 @@ async fn get_wallet_balance_grpc(rpc_address: &str, address: &str) -> Result<()>
         wallet_service_client::WalletServiceClient, WalletGetBalanceRequest,
     };
 
-    let endpoint = format!("http://{rpc_address}");
+    let endpoint = format!("http://{}", strip_scheme(rpc_address));
     let mut client = WalletServiceClient::connect(endpoint)
         .await
         .map_err(|e| anyhow!("Failed to connect to RPC server {rpc_address}: {e}"))?;
@@ -1021,7 +1037,7 @@ async fn send_transaction_grpc(
     let _ = pk; // public key is embedded in the signature envelope
 
     // Submit via gRPC
-    let endpoint = format!("http://{rpc_address}");
+    let endpoint = format!("http://{}", strip_scheme(rpc_address));
     let mut client = QantoRpcClient::connect(endpoint)
         .await
         .map_err(|e| anyhow!("Failed to connect to RPC server {rpc_address}: {e}"))?;
@@ -1048,7 +1064,7 @@ async fn send_transaction_grpc(
 
 /// Fetch `{utxo_id: amount}` for an address from the node HTTP API.
 async fn fetch_wallet_utxos(api_addr: &str, address: &str) -> Result<Vec<(String, u128)>> {
-    let url = format!("http://{api_addr}/utxos/{address}");
+    let url = format!("http://{}/utxos/{address}", strip_scheme(api_addr));
     let body = reqwest::get(&url)
         .await
         .map_err(|e| anyhow!("UTXO fetch failed ({url}): {e}"))?
@@ -1189,7 +1205,7 @@ fn prompt_for_input() -> Result<String> {
 }
 
 async fn subscribe_balance_ws(api_address: &str, address: &str) -> Result<()> {
-    let url = format!("ws://{api_address}/ws");
+    let url = format!("ws://{}/ws", strip_scheme(api_address));
     let (ws_stream, _resp) = connect_async(&url)
         .await
         .map_err(|e| anyhow!("Failed to connect WebSocket at {url}: {e}"))?;
@@ -1303,7 +1319,7 @@ async fn subscribe_balance_p2p(p2p_client: &Option<Arc<QantoP2P>>, address: &str
 // One-shot WebSocket balance query: subscribe and return first update
 #[allow(dead_code)]
 async fn get_balance_ws_once(api_address: &str, address: &str) -> Result<()> {
-    let url = format!("ws://{api_address}/ws");
+    let url = format!("ws://{}/ws", strip_scheme(api_address));
     let (ws_stream, _resp) = connect_async(&url)
         .await
         .map_err(|e| anyhow!("WS connect failed at {url}: {e}"))?;

@@ -48,7 +48,9 @@ DEFAULT_PREFUND_ADDRESS="ae527b01ffcb3baae0106fbb954acd184e02cb379a3319ff66d3cdf
 MAX_SUPPLY_QNTO="21000000000"
 SMALLEST_UNITS_PER_QANTO="1000000000"
 MAX_SUPPLY_BASE_UNITS="21000000000000000000"
-NETWORK_ID="qanto-testnet"
+# Must match Scripts/testnet/build_genesis.py (which hardcodes the canonical
+# local network id) and every node config.
+NETWORK_ID="qanto-local-testnet"
 CHAIN_ID="1234"
 
 mkdir -p "${CONFIG_ROOT}" "${DATA_ROOT}" "${LOG_ROOT}" "${PID_ROOT}" "${SHARED_ROOT}"
@@ -80,8 +82,14 @@ log_path_for() {
   echo "${LOG_ROOT}/$1.log"
 }
 
-wallet_path() {
-  echo "${SHARED_ROOT}/validator.wallet.key"
+# One wallet per NODE: real decentralization means three distinct validator
+# identities (leader rotation across them), not three processes sharing a key.
+wallet_path_for() {
+  echo "${SHARED_ROOT}/$1.wallet.key"
+}
+
+wallet_info_path_for() {
+  echo "${SHARED_ROOT}/$1.wallet_info.txt"
 }
 
 peer_cache_path_for() {
@@ -167,43 +175,16 @@ extract_toml_string() {
 }
 
 write_genesis_file() {
-  local validator_id="$1"
-  local validator_public_key="$2"
-  local account_address="$3"
-  # V2 genesis. The loader requires: protocolVersion 2; a 1952-byte
-  # genesisValidatorPublicKey from which genesisValidator is derived; a
-  # non-zero contractAddress; sealed tokenomics; and allocations that are
-  # strictly sorted, unique, each with an accountPublicKey whose derived
-  # address matches, and whose total is exactly the 20% prefund
-  # (ECO_DEV_ALLOC + LIQUIDITY_ALLOC = 4.2B QNTO). A single allocation to
-  # the node's own validator account satisfies all of that.
-  cat > "${GENESIS_FILE}" <<EOF
-{
-  "protocolVersion": 2,
-  "networkId": "${NETWORK_ID}",
-  "chainId": ${CHAIN_ID},
-  "genesisTimestamp": 1717250400,
-  "genesisValidator": "${validator_id}",
-  "genesisValidatorPublicKey": "${validator_public_key}",
-  "contractAddress": "${PREFUND_ADDRESS}",
-  "tokenomics": {
-    "symbol": "QNTO",
-    "maxSupply": "${MAX_SUPPLY_QNTO}",
-    "tokenDecimals": 9,
-    "smallestUnitsPerQanto": "${SMALLEST_UNITS_PER_QANTO}",
-    "maxSupplyBaseUnits": "${MAX_SUPPLY_BASE_UNITS}"
-  },
-  "allocations": [
-    {
-      "address": "${account_address}",
-      "accountPublicKey": "${validator_public_key}",
-      "amountQanto": "4200000000",
-      "amountBaseUnits": "4200000000000000000",
-      "role": "testnet-prefund"
-    }
-  ]
-}
-EOF
+  # Multi-validator V2 genesis from the three distinct wallets. The shared
+  # generator splits the sealed 21B supply evenly, sorts allocations by
+  # address (loader requirement), and pins every validator through
+  # `additionalValidators`, so leader rotation spans all three identities.
+  python3 "${REPO_ROOT}/Scripts/testnet/build_genesis.py" \
+    --infos "$(wallet_info_path_for "${BOOTNODE_NAME}")" \
+            "$(wallet_info_path_for "${VALIDATOR_NAME}")" \
+            "$(wallet_info_path_for "${RPC_NAME}")" \
+    --out "${GENESIS_FILE}" \
+    --chain-id "${CHAIN_ID}"
 }
 
 # The P2P layer is fail-closed without a non-default HMAC secret. Generate one
@@ -243,13 +224,15 @@ generate_wallet() {
   fi
 }
 
-# Derive the ML-DSA validator identity (validator id, 1952-byte public key and
-# account address) from the wallet created by the first boot. The node's config
-# carries only the validator id, but a V2 genesis also needs the public key.
-derive_validator_identity() {
-  local wallet_file="$1"
-  local out
-  out="$(env \
+# Capture each node's full validator identity (public address, 1952-byte
+# ML-DSA public key, chain-scoped validator id) into a wallet_info file — the
+# exact format `build_genesis.py` consumes.
+capture_wallet_info() {
+  local node_name="$1"
+  local wallet_file="$2"
+  local info_file
+  info_file="$(wallet_info_path_for "${node_name}")"
+  env \
     WALLET_PASSWORD="${WALLET_PASSWORD:-}" \
     QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 \
     "${WALLET_BIN}" show \
@@ -257,20 +240,17 @@ derive_validator_identity() {
       --validator \
       --validator-chain-id "${CHAIN_ID}" \
       --p2p-discovery false \
-      --p2p-port 38080 2>/dev/null)" || true
-
-  VALIDATOR_ID="$(printf '%s\n' "${out}" | grep -oE 'Validator Id \(chain [0-9]+\): [0-9a-f]+' | tail -1 | sed -E 's/.*: //')"
-  VALIDATOR_PUBKEY="$(printf '%s\n' "${out}" | grep -oE 'Validator Public Key: [0-9a-f]+' | tail -1 | sed -E 's/.*: //')"
-  ACCOUNT_ADDRESS="$(printf '%s\n' "${out}" | grep -oE 'Public Address:[[:space:]]*[0-9a-f]{64}' | tail -1 | grep -oE '[0-9a-f]{64}')"
-
-  if [[ -z "${VALIDATOR_ID}" || -z "${VALIDATOR_PUBKEY}" || -z "${ACCOUNT_ADDRESS}" ]]; then
-    echo "Failed to derive the validator identity from ${wallet_file}" >&2
+      --p2p-port 38082 > "${info_file}" 2>/dev/null
+  if ! grep -qE 'Validator Id \(chain [0-9]+\): [0-9a-f]{64}' "${info_file}"; then
+    echo "Failed to capture the validator identity for ${node_name}" >&2
     exit 1
   fi
-  if [[ "${#VALIDATOR_PUBKEY}" -ne 3904 ]]; then
-    echo "Validator public key must be 3904 hex chars (1952 bytes), got ${#VALIDATOR_PUBKEY}" >&2
-    exit 1
-  fi
+}
+
+validator_id_from_info() {
+  local node_name="$1"
+  grep -oE 'Validator Id \(chain [0-9]+\): [0-9a-f]+' "$(wallet_info_path_for "${node_name}")" \
+    | tail -1 | sed -E 's/.*: //'
 }
 
 # Node startup rejects an unpinned genesis manifest; compute the canonical
@@ -304,7 +284,7 @@ write_node_config() {
   local db_path
   db_path="$(db_path_for "${node_name}")"
   local wallet_file
-  wallet_file="$(wallet_path)"
+  wallet_file="$(wallet_path_for "${node_name}")"
   local identity_file
   identity_file="$(identity_path_for "${node_name}")"
 
@@ -326,7 +306,7 @@ zk_enabled = false
 mining_threads = 1
 mining_enabled = ${mining_enabled}
 adaptive_mining_enabled = false
-producer_type = "solo"
+producer_type = "decoupled"
 hash_rate_interval_secs = 5
 enable_detailed_telemetry = false
 block_target_ms = 1000
@@ -461,7 +441,7 @@ start_node_process() {
     QANTO_GENESIS_FILE="${GENESIS_FILE}" \
     "${QANTO_BIN}" \
     --config "${config_file}" \
-    --wallet "$(wallet_path)" \
+    --wallet "$(wallet_path_for "${node_name}")" \
     --p2p-identity "$(identity_path_for "${node_name}")" \
     --peer-cache "$(peer_cache_path_for "${node_name}")" \
     --data-dir "$(data_dir_for "${node_name}")" \
@@ -541,11 +521,11 @@ start_cluster() {
   rm -rf "${CONFIG_ROOT}" "${DATA_ROOT}" "${PID_ROOT}" "${LOG_ROOT}"
   mkdir -p "${CONFIG_ROOT}" "${DATA_ROOT}" "${PID_ROOT}" "${LOG_ROOT}" "${SHARED_ROOT}"
 
-  # Fresh identity + genesis per run: wallet, genesis document and validator
-  # marker are derived together, so every node starts from the same V2
-  # document (a stale wallet would otherwise yield a genesis whose validator
-  # the node does not own).
-  rm -f "$(wallet_path)" "${GENESIS_FILE}" "${GENESIS_VALIDATOR_FILE}"
+  # Fresh identities + genesis per run so the network is self-consistent:
+  # three DISTINCT validator wallets (real leader rotation) plus one shared
+  # multi-validator V2 genesis.
+  rm -f "${GENESIS_FILE}" "${GENESIS_VALIDATOR_FILE}" \
+    "${SHARED_ROOT}"/*.wallet.key "${SHARED_ROOT}"/*.wallet_info.txt
 
   mkdir -p "$(data_dir_for "${BOOTNODE_NAME}")" "$(data_dir_for "${VALIDATOR_NAME}")" "$(data_dir_for "${RPC_NAME}")"
 
@@ -553,18 +533,25 @@ start_cluster() {
   # for the whole local testnet.
   load_or_create_hmac_secret
 
-  # 1) wallet -> 2) validator identity -> 3) V2 genesis -> 4) manifest hash
-  generate_wallet "$(wallet_path)"
-  derive_validator_identity "$(wallet_path)"
-  write_genesis_file "${VALIDATOR_ID}" "${VALIDATOR_PUBKEY}" "${ACCOUNT_ADDRESS}"
-  compute_manifest_hash
-  echo "${VALIDATOR_ID}" > "${GENESIS_VALIDATOR_FILE}"
-  echo "Genesis written: ${GENESIS_FILE} (validator ${VALIDATOR_ID}, manifest ${GENESIS_MANIFEST_HASH})"
+  # 1) one wallet + validator identity per node
+  local n
+  for n in "${BOOTNODE_NAME}" "${VALIDATOR_NAME}" "${RPC_NAME}"; do
+    generate_wallet "$(wallet_path_for "${n}")"
+    capture_wallet_info "${n}" "$(wallet_path_for "${n}")"
+    echo "  ${n}: validator $(validator_id_from_info "${n}")"
+  done
 
-  # 5) Every config carries the validator identity and the pinned manifest
-  #    before its node starts, so no first-run bootstrap is needed.
-  local genesis_validator="${VALIDATOR_ID}"
-  write_node_config "${BOOTNODE_NAME}" "${BOOTNODE_API_PORT}" "${BOOTNODE_RPC_PORT}" "${BOOTNODE_P2P_PORT}" "false" "${genesis_validator}" ""
+  # 2) shared multi-validator genesis -> 3) manifest hash
+  write_genesis_file
+  compute_manifest_hash
+  local genesis_validator
+  genesis_validator="$(python3 -c "import json;print(json.load(open('${GENESIS_FILE}'))['genesisValidator'])")"
+  echo "${genesis_validator}" > "${GENESIS_VALIDATOR_FILE}"
+  echo "Genesis written: ${GENESIS_FILE} (3 validators, manifest ${GENESIS_MANIFEST_HASH})"
+
+  # 4) Every config carries that node's OWN validator identity, wallet and the
+  #    pinned manifest, so no first-run bootstrap is needed.
+  write_node_config "${BOOTNODE_NAME}" "${BOOTNODE_API_PORT}" "${BOOTNODE_RPC_PORT}" "${BOOTNODE_P2P_PORT}" "true" "$(validator_id_from_info "${BOOTNODE_NAME}")" ""
   start_node_process "${BOOTNODE_NAME}"
 
   if ! wait_for_http "http://127.0.0.1:${BOOTNODE_API_PORT}/health" 90; then
@@ -580,7 +567,7 @@ start_cluster() {
   local bootnode_multiaddr
   bootnode_multiaddr="$(extract_toml_string "local_full_p2p_address" "$(config_path_for "${BOOTNODE_NAME}")")"
 
-  write_node_config "${RPC_NAME}" "${RPCNODE_API_PORT}" "${RPCNODE_RPC_PORT}" "${RPCNODE_P2P_PORT}" "false" "${genesis_validator}" "\"${bootnode_multiaddr}\""
+  write_node_config "${RPC_NAME}" "${RPCNODE_API_PORT}" "${RPCNODE_RPC_PORT}" "${RPCNODE_P2P_PORT}" "true" "$(validator_id_from_info "${RPC_NAME}")" "\"${bootnode_multiaddr}\""
   start_node_process "${RPC_NAME}"
 
   if ! wait_for_http "http://127.0.0.1:${RPCNODE_API_PORT}/health" 90; then
@@ -598,7 +585,7 @@ start_cluster() {
     exit 1
   fi
 
-  write_node_config "${VALIDATOR_NAME}" "${VALIDATOR_API_PORT}" "${VALIDATOR_RPC_PORT}" "${VALIDATOR_P2P_PORT}" "true" "${genesis_validator}" "\"${bootnode_multiaddr}\""
+  write_node_config "${VALIDATOR_NAME}" "${VALIDATOR_API_PORT}" "${VALIDATOR_RPC_PORT}" "${VALIDATOR_P2P_PORT}" "true" "$(validator_id_from_info "${VALIDATOR_NAME}")" "\"${bootnode_multiaddr}\""
   start_node_process "${VALIDATOR_NAME}"
 
   if ! wait_for_http "http://127.0.0.1:${VALIDATOR_API_PORT}/health" 90; then
@@ -640,7 +627,11 @@ resume_cluster() {
   for n in "${BOOTNODE_NAME}" "${VALIDATOR_NAME}" "${RPC_NAME}"; do
     [[ -f "$(config_path_for "${n}")" ]] || missing=1
   done
-  if [[ "${missing}" -ne 0 || ! -f "${GENESIS_FILE}" || ! -f "$(wallet_path)" ]]; then
+  local missing_wallet=0
+  for n in "${BOOTNODE_NAME}" "${VALIDATOR_NAME}" "${RPC_NAME}"; do
+    [[ -f "$(wallet_path_for "${n}")" ]] || missing_wallet=1
+  done
+  if [[ "${missing}" -ne 0 || "${missing_wallet}" -ne 0 || ! -f "${GENESIS_FILE}" ]]; then
     echo "No complete local testnet state found; performing a fresh boot."
     start_cluster
     return
@@ -674,6 +665,9 @@ resume_cluster() {
   # bounded wait so the health check is not racing the reconnect.
   wait_for_peer_count "http://127.0.0.1:${BOOTNODE_API_PORT}/peers" 1 90 || true
   wait_for_peer_count "http://127.0.0.1:${RPCNODE_API_PORT}/peers" 1 90 || true
+  # The last node to start (validator1) grafts its mesh a few seconds after the
+  # others; without this bounded wait the health check raced it and failed.
+  wait_for_peer_count "http://127.0.0.1:${VALIDATOR_API_PORT}/peers" 1 90 || true
 
   local genesis_validator
   genesis_validator="$(cat "${GENESIS_VALIDATOR_FILE}" 2>/dev/null || echo "")"

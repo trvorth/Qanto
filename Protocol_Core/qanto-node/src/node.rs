@@ -2404,13 +2404,26 @@ impl Node {
                 // until the first sync chunk commits (the processor drains
                 // it as parked blocks apply). Solo nodes (no peers) mine
                 // immediately.
-                if !self.config.peers.is_empty() {
+                //
+                // Only seed when there is an EXISTING chain to protect. A node
+                // that starts at genesis (nothing but the genesis block) has no
+                // fork to avoid, and gating it made a fresh multi-validator
+                // boot stall at height 1 until the anchor self-release floor
+                // (observed live 2026-11-03: height 2's designated leader was
+                // gated, so only a ~30s view-rotation takeover advanced the
+                // chain). Restarts/joiners with a real chain still gate.
+                let has_existing_chain = self.dag.blocks.len() > 1;
+                if !self.config.peers.is_empty() && has_existing_chain {
                     let counter = sync_backlog_for_miner
                         .get_or_init(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                     counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     info!(
-                        "Mining gated: peer-configured node waits for first state sync before \
-                         producing blocks"
+                        "Mining gated: peer-configured node with existing chain waits for first \
+                         state sync before producing blocks"
+                    );
+                } else if !self.config.peers.is_empty() {
+                    info!(
+                        "Fresh genesis with peers: mining not gated (no existing chain to protect)"
                     );
                 }
 

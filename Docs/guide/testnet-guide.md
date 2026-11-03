@@ -113,6 +113,95 @@ Now that the software is compiled, you can generate a wallet and configure your 
 
 Your node will now start, initialize its services using the **X-PHYRUS™** pre-boot sequence, and attempt to connect to the Qanto network.
 
+---
+
+## 5. Real, decentralized local testnet (one command)
+
+You can boot a complete three-validator Qanto network locally and prove it is a
+real chain — real balances, real blocks, real time, real decentralization — with
+two commands:
+
+```bash
+# 1) Boot: generates THREE DISTINCT ML-DSA-65 validator wallets, a
+#    multi-validator V2 genesis (3 allocations + additionalValidators),
+#    the pinned manifest hash, and a shared 0600 HMAC secret.
+./Scripts/run_local_testnet.sh start
+
+# 2) Prove it (add --transfer to execute a real signed transfer):
+./Scripts/verify_local_testnet.sh --transfer
+```
+
+Topology:
+
+| Node | API | gRPC | P2P | Role |
+|------|-----|------|-----|------|
+| bootnode   | `127.0.0.1:18081` | `15051` | `30303` | validator (mines its leader slots) |
+| validator1 | `127.0.0.1:18082` | `15052` | `30304` | validator (mines its leader slots) |
+| rpcnode    | `127.0.0.1:8081`  | `50051` | `30305` | validator; the wallet's default node |
+
+Lifecycle: `Scripts/run_local_testnet.sh {start|resume|stop|status}`
+(`start` = fresh chain; `resume` = restart with the chain preserved; `stop`;
+`status`). The desktop wallet's **Fleet → Simulation** tab drives the same
+paths through `Scripts/testnet/local-testnet.sh`.
+
+### What the verifier proves
+
+`Scripts/verify_local_testnet.sh` checks, against the running network:
+
+1. **Liveness** — `/health` is `healthy` on all three nodes.
+2. **Decentralization** — exactly **3 distinct** validator addresses are
+   registered on-chain, with real stake (e.g. `300000000000` base units total).
+3. **One blockchain** — all three nodes report the **same height and the same
+   tip block hash** (lockstep, no forks).
+4. **Leader rotation** — at least two (normally three) distinct producers with
+   balanced shares (each 15%–55%), i.e. no single validator dominates.
+5. **Real money** — every genesis allocation is present on-chain
+   (`/balance` ≥ allocated amount), read back from the persisted ledger.
+6. **Real transaction** (`--transfer`) — signs and submits a real 1,000,000
+   base-unit (0.001 QAN) transfer through the wallet CLI, waits for it to be
+   **mined**, and checks the receiver's balance moved by at least the amount.
+7. **Real time** — the latest block is wall-clock fresh (seconds), with a
+   reported average block interval.
+8. **Honest finality** — FSCP finality is reported as **dormant** while QCP-019
+   sits at its activation sentinel (never faked as active).
+
+Sample output of a passing run:
+
+```
+2) Decentralization (on-chain validator set)
+  [OK]   3 validators registered (total=3)
+  [OK]   all 3 validator addresses are distinct
+  [OK]   total stake on-chain: 300000000000 base units
+3) One blockchain (height + tip hash agreement)
+  [OK]   validator1: identical tip hash at height 848
+  [OK]   rpcnode: identical tip hash at height 848
+4) Leader rotation (no single validator dominates)
+  [OK]   3 distinct block producers in the last hour
+  [OK]   producer shares are balanced (each 15%-55%)
+5) Genesis balances on-chain
+  [OK]   every genesis allocation is on-chain
+6) Real transfer
+  [OK]   transfer accepted: 849b51c3aedf1048…
+  [OK]   transaction mined at height 872
+7) Real time
+  [OK]   latest block is 0s old (wall-clock)
+8) Finality state
+  [INFO] FSCP finality is dormant (QCP-019 activation sentinel) — reported honestly, not faked
+Result: 14 checks passed, 0 failed
+```
+
+### Requirements and notes
+
+- `WALLET_PASSWORD` may be empty for this **local** testnet (the script sets
+  `QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1`); never do that on a public network.
+- `HMAC_SECRET` is mandatory for P2P; the script generates one at
+  `.testnet/hmac.secret` (mode `0600`) and shares it across the three nodes.
+- `./Scripts/run_local_testnet.sh resume` preserves the existing chain; a node
+  restart keeps producing after the mine-after-sync gate re-releases.
+- Logs: `logs/testnet/{bootnode,validator1,rpcnode}.log`.
+
+---
+
 ## Cloud Deployment
 
 For cloud deployment, use the provided infrastructure templates and deployment scripts.

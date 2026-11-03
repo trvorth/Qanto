@@ -78,6 +78,7 @@
 | **Stake-weighted leader selection (2026-10-05)** | ✅ rotation table built from registered stake (`clamp(stake/MIN_VALIDATOR_STAKE, 1, cap)`), largest-reserve interleave, 1,000-slot cap; equal stakes degenerate byte-identically to round-robin; 4 deterministic unit tests |
 | **Live 3-node run on the weighted schedule** | ✅ all three nodes log the same `3 validators, 6 slots (stake-weighted)` table; **44,430 blocks with identical block-ID sets** (A∩C = 44,430/44,430; A⊂B, C⊂B with B one block ahead) — zero forks |
 | Tests | ✅ 1,491 workspace / 0 failed; clippy 0 errors; WALLET_PASSWORD env-var test race fixed with serial_test (was an intermittent full-suite failure) |
+| **Local 3-distinct-validator network (2026-11-03)** | ✅ `Scripts/run_local_testnet.sh` boots **three distinct ML-DSA-65 validator wallets** + a multi-validator V2 genesis (3 allocations, 3 `additionalValidators`); all three mine under leader rotation, agree on ONE tip (h=848, identical block hash), and split production **37.8% / 31.1% / 31.1%** (17/14/14 blocks). A real 1.5-QAN transfer was mined at h=403 with exact balance movement (fee 1,500,001 base units = floor + state-bytes storage fee); a restart preserved the chain (h=786 → 786) and resumed producing. `Scripts/verify_local_testnet.sh --transfer` re-proves liveness, decentralization, lockstep, rotation, on-chain genesis balances, a mined transfer, wall-clock timestamps and the dormant-FSCP state on demand (14/14 checks) |
 
 ---
 

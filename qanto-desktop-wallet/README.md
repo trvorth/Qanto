@@ -29,16 +29,17 @@ The official Qanto desktop wallet (v0.3.0) — Tauri 2 (Rust IPC backend) + Reac
   - **Pipeline** — per-node deep dive: phase, chain height, blocks/min, avg block
     interval, sync backlog, candidates, uptime, plus a toggleable raw `GET /stats`
     document (every field the node exposes).
-  - **Logs & API** — live tail of the fleet node logs (`~/.hermes/testnet-fleet/logs`,
-    allowlisted names only, seek-to-tail so 100+ MB files are fine) and a raw HTTP GET
-    console against the selected node's API.
-- **Fleet → Simulation** tab: controlled fleet lifecycle via the allowlisted scripts in
-  `Scripts/testnet/` — start/restart (`fleet-launch.sh`), two-step-confirm stop
-  (`fleet-stop.sh`), rebuild node binary (`fleet-build.sh`), and a typed-`WIPE` sequence
-  (stop → `fleet-bootstrap.sh --wipe` → launch) that regenerates validators + genesis.
-  Script output streams line-by-line into an in-app console. The fleet wallet password
-  is read from `~/.hermes/testnet-fleet/.wallet-password` (chmod 600), never baked into
-  the binary.
+  - **Logs & API** — live tail of the local testnet's node logs (`logs/testnet/` at the
+    repo root — `bootnode.log`, `validator1.log`, `rpcnode.log`; allowlisted names only,
+    seek-to-tail so 100+ MB files are fine) and a raw HTTP GET console against the
+    selected node's API.
+- **Fleet → Simulation** tab: controlled local-testnet lifecycle via the allowlisted
+  driver `Scripts/testnet/local-testnet.sh` — start/resume (chain preserved), a
+  two-step-confirm stop, rebuild node binary (verified copy at `.testnet/bin/qanto-node`),
+  and a typed-`WIPE` sequence that regenerates the wallet + V2 genesis and wipes chain
+  state. Script output streams line-by-line into an in-app console. An optional wallet
+  password is read from `.testnet/.wallet-password` (chmod 600), never baked into the
+  binary.
 - **System → Settings** tab: build provenance (version/commit/branch/dirty, embedded at
   compile time), a git-driven updater (`Scripts/wallet-update.sh`: fetch + fast-forward
   pull only on a clean tree → node rebuild → wallet bundle rebuild → install to
@@ -47,34 +48,39 @@ The official Qanto desktop wallet (v0.3.0) — Tauri 2 (Rust IPC backend) + Reac
 - **Receive** tab: address copy, one-time airdrop claim (`claim_airdrop` IPC →
   `qanto_claimAirdrop` JSON-RPC), re-auth mnemonic export (30 s display).
 
-## Run against the testnet fleet
+## Run against the local testnet
 
-Point the app at any running node (`Scripts/testnet/fleet-launch.sh`):
+Boot it fresh with `Scripts/run_local_testnet.sh`, or resume an existing one (chain
+preserved) with `Scripts/testnet/local-testnet.sh start`:
 
-- node A: API 8181, gRPC 51051
-- node B: API 8183, gRPC 51052
-- node C: API 8185, gRPC 51053
+- bootnode:   API 18081, gRPC 15051
+- validator1: API 18082, gRPC 15052 — **the node that mines**
+- rpcnode:    API 8081,  gRPC 50051 — the wallet's node
 
-**Fleet binary note**: the wallet's Tauri build writes its GUI executable to
-`target/release/qanto` (shared workspace target dir, `mainBinaryName`), clobbering the
-node binary at that path. The fleet scripts therefore launch `~/.hermes/testnet-fleet/bin/qanto-node`,
-installed by `Scripts/testnet/fleet-build.sh` (builds + verifies + copies). Re-run
-fleet-build.sh after every node source change — and after any wallet build, if you then
-rebuild the node.
+The wallet connects to **rpcnode** by default (gRPC 50051 / API 8081). The rpc and boot
+nodes do not mine, so the Miner view reports `disabled` for them while the Network view
+shows validator1 producing — only *mining* nodes are held to the "producing" health
+check.
+
+**Node binary note**: the wallet's Tauri build writes its GUI executable to the shared
+workspace path `target/release/qanto` (`mainBinaryName`), so the testnet must never
+launch from there. The runner launches the verified copy at `.testnet/bin/qanto-node`,
+installed by `Scripts/testnet/fleet-build.sh` (also reachable as the Simulation tab's
+*Rebuild node binary*). Re-run it after any node source change.
 
 ```sh
 # dev
 npm install && npm run tauri dev
 
-# bundle (.app + .dmg)
-npm run tauri build
+# bundle (.app)
+npm run tauri build -- --bundles app
 
-# launch the bundled app against fleet node A
-QANTO_RPC_ADDR=127.0.0.1:51051 QANTO_API_ADDR=127.0.0.1:8181 \
+# launch the bundled app against the local testnet's rpc node
+QANTO_RPC_ADDR=127.0.0.1:50051 QANTO_API_ADDR=127.0.0.1:8081 \
   target/release/bundle/macos/qanto.app/Contents/MacOS/qanto
 ```
 
-Endpoints default to the single-node local testnet (`127.0.0.1:50051` gRPC,
+Endpoints default to the local testnet's rpc node (`127.0.0.1:50051` gRPC,
 `127.0.0.1:8081` API) and are overridable with `QANTO_RPC_ADDR` / `QANTO_API_ADDR`.
 
 ## First run as a user
@@ -91,8 +97,11 @@ Endpoints default to the single-node local testnet (`127.0.0.1:50051` gRPC,
 
 ```sh
 cargo test                      # keystore/identity/lifecycle/mining-payload/fleet-runner suite
-QANTO_TEST_RPC_ADDR=127.0.0.1:51051 QANTO_TEST_API_ADDR=127.0.0.1:8181 \
+QANTO_TEST_RPC_ADDR=127.0.0.1:50051 QANTO_TEST_API_ADDR=127.0.0.1:8081 \
   cargo test wallet_live_airdrop_send_history_e2e -- --ignored
-QANTO_TEST_RPC_ADDR=127.0.0.1:51051 QANTO_TEST_API_ADDR=127.0.0.1:8181 \
+QANTO_TEST_RPC_ADDR=127.0.0.1:50051 QANTO_TEST_API_ADDR=127.0.0.1:8081 \
   cargo test wallet_live_claim_airdrop_status -- --ignored
+# also asserts the topology invariant (validator1 mines, rpcnode does not)
+QANTO_API_ADDR=127.0.0.1:8081 \
+  cargo test mining_live_status_and_blocks -- --ignored
 ```
