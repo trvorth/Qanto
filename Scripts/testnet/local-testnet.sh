@@ -10,6 +10,8 @@
 #            back to a fresh boot when no complete state exists
 #   stop     stop all three nodes
 #   status   per-node state + the health check
+#   verify   prove the running chain is real (validators, lockstep, rotation,
+#            balances, mined transfer, timestamps); `verify --transfer` sends one
 #   rebuild  rebuild the node binary and install the verified copy that a
 #            wallet build cannot clobber (.testnet/bin/qanto-node)
 #   wipe     DESTRUCTIVE reset -> fresh boot (regenerates wallet + V2 genesis,
@@ -32,6 +34,11 @@ case "$ACTION" in
     ;;
   status)
     exec "$RUNNER" status
+    ;;
+  verify)
+    # End-to-end "is this chain real?" proof against the running network.
+    # Extra args pass through, e.g. `verify --transfer`.
+    exec "$REPO/Scripts/verify_local_testnet.sh" "$@"
     ;;
   rebuild)
     echo "== rebuilding node binary (verified copy at ${TESTNET}/bin/qanto-node)"

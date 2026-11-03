@@ -76,6 +76,31 @@ Your node will initialize its services using the **X-PHYRUS™** pre-boot sequen
 
 > **Prerequisites**: Rust (via rustup, nightly pinned in `rust-toolchain.toml`), 8–16 GB RAM, 50 GB+ SSD. See the full [Testnet Guide](./Docs/guide/testnet-guide.md) for OS-specific setup (Linux, macOS, Windows).
 
+### Prove it's real (two commands)
+
+Boot a complete **three-validator** network with **distinct** validator
+identities, then prove the chain is real — balances, blocks, time, and
+decentralization:
+
+```bash
+# 1) Fresh chain: 3 distinct ML-DSA-65 wallets + multi-validator V2 genesis
+./Scripts/run_local_testnet.sh start
+
+# 2) Prove it (17 checks; add --transfer to execute one real signed transfer)
+./Scripts/verify_local_testnet.sh --transfer
+```
+
+The verifier exits 0 only when everything holds: three DISTINCT validators are
+registered on-chain with stake, all nodes agree on the same height **and tip
+block hash**, block production rotates across the three (each 15%–55%), every
+genesis allocation is on-chain, a real signed transfer is **mined** and moves
+the exact balance, block timestamps are wall-clock fresh, and FSCP finality is
+honestly reported **dormant** while QCP-019 sits at its activation sentinel.
+
+Lifecycle: `Scripts/run_local_testnet.sh {start|resume|stop|status}` (`resume`
+preserves the chain) or the desktop wallet's **Fleet → Simulation** tab. See
+[Testnet Guide §5](./Docs/guide/testnet-guide.md#5-real-decentralized-local-testnet-one-command).
+
 ### Connect via RPC
 
 ```bash
