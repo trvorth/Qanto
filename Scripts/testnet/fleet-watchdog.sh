@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# LEGACY (superseded): watches the old 3-validator fleet at
+# ~/.hermes/testnet-fleet, which is no longer used. Kept for reference only.
 # Fleet wedge watchdog (stability-run instrumentation).
 #
 # WHY: the 2026-10-17 halt ran 2.5 HOURS unnoticed — all three nodes reported

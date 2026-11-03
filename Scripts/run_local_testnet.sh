@@ -12,7 +12,12 @@ SHARED_ROOT="${TESTNET_ROOT}/shared"
 # Generated per-run under .testnet so the tracked config/genesis.json is never
 # mutated by a local testnet run.
 GENESIS_FILE="${TESTNET_ROOT}/genesis.json"
-QANTO_BIN="${REPO_ROOT}/target/release/qanto"
+# Launch the VERIFIED install-time copy of the node binary, never
+# target/release/qanto directly: the desktop wallet's Tauri build writes its own
+# GUI executable to that shared path (mainBinaryName), clobbering the node.
+# The copy is installed by Scripts/testnet/fleet-build.sh (see ensure_binary).
+NODE_BIN_DEST="${TESTNET_ROOT}/bin/qanto-node"
+QANTO_BIN="${QANTO_NODE_BIN:-${NODE_BIN_DEST}}"
 WALLET_BIN="${REPO_ROOT}/target/release/qantowallet"
 GENESIS_MANIFEST_BIN="${REPO_ROOT}/target/release/genesis_manifest"
 GENESIS_MANIFEST_HASH=""
@@ -470,24 +475,33 @@ start_node_process() {
 
 ensure_binary() {
   require_cmd cargo
-  if [[ -x "${QANTO_BIN}" && -x "${WALLET_BIN}" && -x "${GENESIS_MANIFEST_BIN}" ]]; then
-    echo "Using existing release binaries: ${QANTO_BIN}, ${WALLET_BIN}, ${GENESIS_MANIFEST_BIN}"
-    return
+  if [[ ! -x "${WALLET_BIN}" || ! -x "${GENESIS_MANIFEST_BIN}" ]]; then
+    echo "Release wallet/genesis binaries missing; building..."
+    cargo build --release -p qanto --bin qanto --bin qantowallet --bin genesis_manifest
   fi
-  echo "Release binaries missing; building qanto node, wallet and genesis-manifest tools..."
-  cargo build --release -p qanto --bin qanto --bin qantowallet --bin genesis_manifest
+  if [[ ! -x "${QANTO_BIN}" ]]; then
+    # Install a verified node copy at QANTO_BIN (default .testnet/bin/qanto-node)
+    # so a later wallet build cannot clobber the binary the testnet launches.
+    echo "Installing verified node binary at ${QANTO_BIN}..."
+    FLEET_DIR="${TESTNET_ROOT}" bash "${REPO_ROOT}/Scripts/testnet/fleet-build.sh"
+  fi
 }
 
 show_usage() {
   cat <<EOF
 Usage:
   QANTO_TESTNET_PREFUND_ADDRESS=<64-hex-address> ./Scripts/run_local_testnet.sh
+  ./Scripts/run_local_testnet.sh resume
   ./Scripts/run_local_testnet.sh stop
   ./Scripts/run_local_testnet.sh status
 
 Behavior:
-  - Generates/updates config/genesis.json with canonical tokenomics
-  - Starts bootnode, validator1, and rpcnode with isolated data/log directories
+  - start (default): fresh boot — regenerates the wallet + V2 genesis and WIPES
+    chain state, then starts bootnode, validator1 and rpcnode
+  - resume: launches the three nodes against their EXISTING configs and chain
+    state (no wipe); falls back to a fresh boot if no complete state exists
+  - stop: stop all three nodes
+  - status: report per-node state + run the health check
   - Writes runtime metadata to .testnet/runtime.env
   - Runs Scripts/check_local_testnet_health.sh at the end of startup
 EOF
@@ -522,6 +536,8 @@ start_cluster() {
   stop_cluster
   ensure_binary
 
+  echo "FRESH BOOT: ${TESTNET_ROOT} will be reset (wallet + V2 genesis regenerated,"
+  echo "chain state WIPED). Use 'resume' to restart against the existing chain."
   rm -rf "${CONFIG_ROOT}" "${DATA_ROOT}" "${PID_ROOT}" "${LOG_ROOT}"
   mkdir -p "${CONFIG_ROOT}" "${DATA_ROOT}" "${PID_ROOT}" "${LOG_ROOT}" "${SHARED_ROOT}"
 
@@ -614,9 +630,76 @@ start_cluster() {
   echo "  Logs: ${LOG_ROOT}"
 }
 
+# Start the cluster from EXISTING state (chain preserved). Unlike `start`,
+# which regenerates the wallet/genesis and wipes chain state, this only
+# launches the three nodes against their pinned configs; it falls back to a
+# fresh boot when no complete state exists.
+resume_cluster() {
+  local missing=0
+  local n
+  for n in "${BOOTNODE_NAME}" "${VALIDATOR_NAME}" "${RPC_NAME}"; do
+    [[ -f "$(config_path_for "${n}")" ]] || missing=1
+  done
+  if [[ "${missing}" -ne 0 || ! -f "${GENESIS_FILE}" || ! -f "$(wallet_path)" ]]; then
+    echo "No complete local testnet state found; performing a fresh boot."
+    start_cluster
+    return
+  fi
+
+  stop_cluster
+  ensure_binary
+  load_or_create_hmac_secret
+  mkdir -p "${LOG_ROOT}" "${PID_ROOT}" "${DATA_ROOT}"
+
+  echo "Resuming the local testnet from existing state (chain preserved)."
+  start_node_process "${BOOTNODE_NAME}"
+  if ! wait_for_http "http://127.0.0.1:${BOOTNODE_API_PORT}/health" 90; then
+    echo "Bootnode failed to expose /health; inspect $(log_path_for "${BOOTNODE_NAME}")" >&2
+    exit 1
+  fi
+
+  start_node_process "${RPC_NAME}"
+  if ! wait_for_http "http://127.0.0.1:${RPCNODE_API_PORT}/health" 90; then
+    echo "RPC node failed to expose /health; inspect $(log_path_for "${RPC_NAME}")" >&2
+    exit 1
+  fi
+
+  start_node_process "${VALIDATOR_NAME}"
+  if ! wait_for_http "http://127.0.0.1:${VALIDATOR_API_PORT}/health" 90; then
+    echo "Validator failed to expose /health; inspect $(log_path_for "${VALIDATOR_NAME}")" >&2
+    exit 1
+  fi
+
+  # The gossipsub mesh re-grafts a few seconds after a restart; give it a
+  # bounded wait so the health check is not racing the reconnect.
+  wait_for_peer_count "http://127.0.0.1:${BOOTNODE_API_PORT}/peers" 1 90 || true
+  wait_for_peer_count "http://127.0.0.1:${RPCNODE_API_PORT}/peers" 1 90 || true
+
+  local genesis_validator
+  genesis_validator="$(cat "${GENESIS_VALIDATOR_FILE}" 2>/dev/null || echo "")"
+  write_runtime_env "" "" "${genesis_validator}"
+
+  chmod +x "${HEALTH_SCRIPT}"
+  # A resumed node holds production behind the mine gate's anchor self-release
+  # floor (~135s) before it starts extending the chain, so the growth check
+  # needs a window wider than that floor (the 12s default is for a chain that is
+  # already producing).
+  BLOCK_GROWTH_WAIT_SECS="${BLOCK_GROWTH_WAIT_SECS:-200}" \
+    MIN_NEW_BLOCKS="${MIN_NEW_BLOCKS:-3}" \
+    "${HEALTH_SCRIPT}"
+
+  echo
+  echo "Local QANTO testnet resumed (existing chain preserved)."
+  echo "  RPC API: http://127.0.0.1:${RPCNODE_API_PORT}"
+  echo "  Logs: ${LOG_ROOT}"
+}
+
 case "${ACTION}" in
   start)
     start_cluster
+    ;;
+  resume)
+    resume_cluster
     ;;
   stop)
     stop_cluster

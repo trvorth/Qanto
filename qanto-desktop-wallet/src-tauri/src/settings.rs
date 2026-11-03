@@ -145,25 +145,25 @@ mod tests {
     #[test]
     fn validates_custom_nodes() {
         let ok = WalletSettings {
-            custom_nodes: vec![node("Test", "127.0.0.1:51051", "127.0.0.1:8181")],
+            custom_nodes: vec![node("Test", "127.0.0.1:50051", "127.0.0.1:8081")],
             ..Default::default()
         };
         assert!(validate_settings(&ok).is_ok());
 
         let empty_label = WalletSettings {
-            custom_nodes: vec![node("  ", "127.0.0.1:51051", "127.0.0.1:8181")],
+            custom_nodes: vec![node("  ", "127.0.0.1:50051", "127.0.0.1:8081")],
             ..Default::default()
         };
         assert!(validate_settings(&empty_label).is_err());
 
         let bad_port = WalletSettings {
-            custom_nodes: vec![node("Test", "127.0.0.1:notaport", "127.0.0.1:8181")],
+            custom_nodes: vec![node("Test", "127.0.0.1:notaport", "127.0.0.1:8081")],
             ..Default::default()
         };
         assert!(validate_settings(&bad_port).is_err());
 
         let scheme = WalletSettings {
-            custom_nodes: vec![node("Test", "http://127.0.0.1:51051", "127.0.0.1:8181")],
+            custom_nodes: vec![node("Test", "http://127.0.0.1:50051", "127.0.0.1:8081")],
             ..Default::default()
         };
         assert!(validate_settings(&scheme).is_err());

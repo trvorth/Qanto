@@ -1,21 +1,30 @@
 //! Safe per-node lifecycle controls.
 //!
-//! The desktop wallet can stop or start the local testnet fleet one node at a
-//! time. Both operations are deliberately narrow:
+//! The desktop wallet can stop or start the local testnet one node at a time.
+//! Both operations are deliberately narrow:
 //!
 //! * stop only accepts a loopback `host:port`, resolves the listening PID with
-//!   `lsof`, and refuses to signal a process whose command line does not
-//!   contain `qanto-node`;
-//! * start only accepts the three fleet node names and launches the fixed fleet
-//!   binary from its fixed working directory.
+//!   `lsof`, and refuses to signal a process whose command line does not look
+//!   like a Qanto *node*;
+//! * start only accepts the three canonical local testnet node names and
+//!   launches the fixed node binary with the fixed `.testnet` layout.
 //!
 //! Stop uses SIGINT, which is the node's graceful-shutdown path. SIGTERM is
 //! not handled by the node and can leave state half-written, so it is never
 //! used here.
+//!
+//! ## Topology
+//!
+//! The nodes are the ones booted by `Scripts/run_local_testnet.sh` (state under
+//! `<repo>/.testnet`): `bootnode` (API 18081), `validator1` (API 18082, the
+//! mining node) and `rpcnode` (API 8081). Per-node state lives at
+//! `config/<name>.toml`, `data/<name>/`, with the shared `genesis.json`,
+//! `hmac.secret` and `shared/validator.wallet.key`. Logs are written to
+//! `<repo>/logs/testnet/<name>.log`.
 
 use std::{
     fs::OpenOptions,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -26,7 +35,11 @@ const HMAC_DEFAULT: &str = "0000000000000000000000000000000000000000000000000000
 
 /// Canonical node name → API port. Kept fixed so the UI cannot pass an
 /// arbitrary directory to the launcher.
-const FLEET_NODES: &[(&str, u16)] = &[("nodeA", 8181), ("nodeB", 8183), ("nodeC", 8185)];
+const NODES: &[(&str, u16)] = &[
+    ("rpcnode", 8081),
+    ("validator1", 18082),
+    ("bootnode", 18081),
+];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalNodeAction {
@@ -37,30 +50,58 @@ pub struct LocalNodeAction {
     pub message: String,
 }
 
-fn fleet_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("FLEET_DIR") {
+/// Repo root: `QANTO_REPO` override wins, else the compile-time location of
+/// this crate (`src-tauri/../..`).
+fn repo_root() -> PathBuf {
+    if let Ok(path) = std::env::var("QANTO_REPO") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The local testnet state directory (`<repo>/.testnet`), overridable with
+/// `QANTO_TESTNET_DIR`.
+fn testnet_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("QANTO_TESTNET_DIR") {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".hermes").join("testnet-fleet")
+    repo_root().join(".testnet")
+}
+
+/// The node binary to launch. Prefers the verified install-time copy
+/// (`.testnet/bin/qanto-node`) because the wallet's Tauri build writes its own
+/// GUI executable to the shared workspace path `target/release/qanto`.
+fn node_binary(testnet: &Path) -> PathBuf {
+    let installed = testnet.join("bin").join("qanto-node");
+    if installed.is_file() {
+        return installed;
+    }
+    repo_root().join("target").join("release").join("qanto")
 }
 
 fn normalize_node(node: &str) -> Result<&'static str, String> {
     match node.trim().to_ascii_lowercase().as_str() {
-        "nodea" | "fleet-a" | "a" => Ok("nodeA"),
-        "nodeb" | "fleet-b" | "b" => Ok("nodeB"),
-        "nodec" | "fleet-c" | "c" => Ok("nodeC"),
+        "rpcnode" | "rpc" | "node-rpc" => Ok("rpcnode"),
+        "validator1" | "validator" | "val" | "v1" | "v" => Ok("validator1"),
+        "bootnode" | "boot" => Ok("bootnode"),
         other => Err(format!(
-            "unknown local node {other:?}: expected nodeA, nodeB, or nodeC"
+            "unknown local node {other:?}: expected rpcnode, validator1, or bootnode"
         )),
     }
 }
 
 fn node_port(node: &str) -> u16 {
-    FLEET_NODES
+    NODES
         .iter()
         .find(|(name, _)| *name == node)
         .map(|(_, port)| *port)
@@ -98,8 +139,9 @@ pub(crate) fn port_listening(port: u16) -> bool {
 }
 
 pub(crate) fn local_worker_ports() -> Vec<u16> {
-    [8181u16, 8183, 8185]
-        .into_iter()
+    NODES
+        .iter()
+        .map(|(_, port)| *port)
         .filter(|port| port_listening(*port))
         .collect()
 }
@@ -134,9 +176,16 @@ fn process_command(pid: u32) -> Option<String> {
     }
 }
 
+/// True when `pid`'s command line looks like a Qanto *node*. The wallet GUI
+/// shares the `qanto` binary name, so this requires either the verified fleet
+/// copy (`qanto-node`) or a `qanto` invocation carrying the node's `--config`
+/// flag (the GUI is never launched with one).
 fn is_qanto_node(pid: u32) -> bool {
     process_command(pid)
-        .map(|command| command.contains("qanto-node"))
+        .map(|command| {
+            command.contains("qanto-node")
+                || (command.contains("qanto") && command.contains("--config"))
+        })
         .unwrap_or(false)
 }
 
@@ -157,6 +206,21 @@ fn signal_interrupt(pid: u32) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("kill -INT {pid} failed"))
+    }
+}
+
+/// Best-effort removal of a node's pid file once it is known to have stopped.
+fn clear_pid_file(testnet: &Path, pids: &[u32]) {
+    let dir = testnet.join("pids");
+    for name in ["rpcnode", "validator1", "bootnode"] {
+        let pid_file = dir.join(format!("{name}.pid"));
+        if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = raw.trim().parse::<u32>() {
+                if pids.contains(&pid) {
+                    let _ = std::fs::remove_file(&pid_file);
+                }
+            }
+        }
     }
 }
 
@@ -181,6 +245,7 @@ pub async fn stop_local_node_impl(api_addr: &str) -> Result<LocalNodeAction, Str
 
     for _ in 0..50 {
         if node_pids.iter().all(|pid| !process_alive(*pid)) {
+            clear_pid_file(&testnet_dir(), &node_pids);
             return Ok(LocalNodeAction {
                 node: String::new(),
                 api_port: port,
@@ -272,29 +337,63 @@ fn merge_extra_peers(value: &mut toml::Value, extra: &[String]) -> Result<(), St
     Ok(())
 }
 
-fn runtime_config(node_dir: &std::path::Path, profile: &StartProfile) -> Result<String, String> {
+/// The config file to launch with. Without a profile this is the canonical
+/// `config/<name>.toml`; a light/extra-peer profile is written next to it as
+/// `config/<name>.runtime.toml` (the canonical file is never mutated).
+fn runtime_config(
+    config_path: &Path,
+    name: &str,
+    profile: &StartProfile,
+) -> Result<PathBuf, String> {
     if !profile.light_mode && profile.extra_peers.is_empty() {
-        return Ok("config.toml".to_string());
+        return Ok(config_path.to_path_buf());
     }
-    let source = node_dir.join("config.toml");
-    let raw = std::fs::read_to_string(&source)
-        .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    let raw = std::fs::read_to_string(config_path)
+        .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
     let mut value: toml::Value = raw
         .parse()
-        .map_err(|e| format!("cannot parse {}: {e}", source.display()))?;
+        .map_err(|e| format!("cannot parse {}: {e}", config_path.display()))?;
     if profile.light_mode {
         apply_light_profile(&mut value)?;
     }
     merge_extra_peers(&mut value, &profile.extra_peers)?;
-    let target = node_dir.join("config.runtime.toml");
+    let target = config_path.with_file_name(format!("{name}.runtime.toml"));
     let serialized =
         toml::to_string(&value).map_err(|e| format!("cannot serialize runtime config: {e}"))?;
     std::fs::write(&target, serialized)
         .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-    Ok("config.runtime.toml".to_string())
+    Ok(target)
 }
 
-/// Start one canonical fleet node, detached from the wallet process.
+/// The shared HMAC secret the local testnet was bootstrapped with.
+fn read_hmac(testnet: &Path) -> String {
+    std::fs::read_to_string(testnet.join("hmac.secret"))
+        .map(|raw| raw.trim().to_string())
+        .ok()
+        .filter(|secret| !secret.is_empty())
+        .or_else(|| std::env::var("HMAC_SECRET").ok())
+        .unwrap_or_else(|| HMAC_DEFAULT.to_string())
+}
+
+/// The wallet password for the shared testnet wallet:
+/// `<testnet>/.wallet-password` when present and non-empty, otherwise the
+/// empty-password dev mode that `Scripts/run_local_testnet.sh` uses (opt-in via
+/// `QANTO_ALLOW_INSECURE_EMPTY_PASSWORD`).
+fn wallet_credentials(testnet: &Path) -> (String, bool) {
+    match std::fs::read_to_string(testnet.join(".wallet-password")) {
+        Ok(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                (String::new(), true)
+            } else {
+                (trimmed, false)
+            }
+        }
+        Err(_) => (String::new(), true),
+    }
+}
+
+/// Start one canonical local testnet node, detached from the wallet process.
 pub fn start_local_node_impl(node: &str) -> Result<LocalNodeAction, String> {
     start_local_node_profile_impl(node, &StartProfile::default())
 }
@@ -317,37 +416,44 @@ pub fn start_local_node_profile_impl(
         ));
     }
 
-    let fleet = fleet_dir();
-    let bin = fleet.join("bin").join("qanto-node");
+    let testnet = testnet_dir();
+    let bin = node_binary(&testnet);
     if !bin.is_file() {
         return Err(format!(
-            "node binary missing at {}; build the fleet first",
+            "node binary missing at {}; run Scripts/testnet/local-testnet.sh rebuild",
             bin.display()
         ));
     }
-    let node_dir = fleet.join(name);
-    let config = node_dir.join("config.toml");
+    let config = testnet.join("config").join(format!("{name}.toml"));
     if !config.is_file() {
         return Err(format!(
-            "config missing at {}; bootstrap the fleet first",
+            "config missing at {}; run Scripts/run_local_testnet.sh first",
             config.display()
         ));
     }
-    let genesis = node_dir.join("config").join("genesis.json");
+    let genesis = testnet.join("genesis.json");
     if !genesis.is_file() {
         return Err(format!("genesis missing at {}", genesis.display()));
     }
-    let password = std::fs::read_to_string(fleet.join(".wallet-password"))
-        .map_err(|e| format!("cannot read the fleet wallet password: {e}"))?;
-    let password = password.trim();
-    if password.is_empty() {
-        return Err("the fleet wallet password file is empty".to_string());
+    let wallet = testnet.join("shared").join("validator.wallet.key");
+    if !wallet.is_file() {
+        return Err(format!("wallet missing at {}", wallet.display()));
     }
 
-    let config_name = runtime_config(&node_dir, profile)?;
-    let logs = fleet.join("logs");
+    let data_dir = testnet.join("data").join(name);
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
+    let db_path = data_dir.join("qanto.db");
+    let identity = data_dir.join("p2p_identity.key");
+    let peer_cache = data_dir.join("peer_cache.json");
+
+    let config_path = runtime_config(&config, name, profile)?;
+    let (password, allow_insecure_empty) = wallet_credentials(&testnet);
+    let hmac = read_hmac(&testnet);
+
+    let logs = repo_root().join("logs").join("testnet");
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
-    let log_path = logs.join(format!("{name}.out"));
+    let log_path = logs.join(format!("{name}.log"));
     let stdout = OpenOptions::new()
         .create(true)
         .append(true)
@@ -357,24 +463,48 @@ pub fn start_local_node_profile_impl(
         .try_clone()
         .map_err(|e| format!("cannot duplicate log handle: {e}"))?;
 
-    let child = Command::new(&bin)
-        .arg("-c")
-        .arg(&config_name)
-        .arg("start")
-        .current_dir(&node_dir)
-        .env("WALLET_PASSWORD", password)
+    let mut command = Command::new(&bin);
+    command
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--wallet")
+        .arg(&wallet)
+        .arg("--p2p-identity")
+        .arg(&identity)
+        .arg("--peer-cache")
+        .arg(&peer_cache)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--db-path")
+        .arg(&db_path)
+        .current_dir(repo_root())
+        .env("WALLET_PASSWORD", &password)
+        .env("HMAC_SECRET", &hmac)
         .env("QANTO_GENESIS_FILE", &genesis)
-        .env(
-            "HMAC_SECRET",
-            std::env::var("HMAC_SECRET").unwrap_or_else(|_| HMAC_DEFAULT.to_string()),
-        )
+        .env("RUST_LOG", "info")
+        // Mirror Scripts/run_local_testnet.sh: the ΩMEGA admission gate's
+        // entropy heuristic rejects every transaction, so a local testnet node
+        // must run with the gate disabled (config.omega_disabled resolves false
+        // in .testnet/config/*.toml, so the runner relies on this env var).
+        .env("QANTO_OMEGA_DISABLE", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
+        .stderr(Stdio::from(stderr));
+    if allow_insecure_empty {
+        command.env("QANTO_ALLOW_INSECURE_EMPTY_PASSWORD", "1");
+    }
+
+    let child = command
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
-
     let pid = child.id();
+
+    // Record the PID so `Scripts/run_local_testnet.sh status` agrees with the app.
+    let pid_dir = testnet.join("pids");
+    if std::fs::create_dir_all(&pid_dir).is_ok() {
+        let _ = std::fs::write(pid_dir.join(format!("{name}.pid")), format!("{pid}\n"));
+    }
+
     Ok(LocalNodeAction {
         node: name.to_string(),
         api_port: port,
@@ -392,42 +522,54 @@ mod tests {
 
     #[test]
     fn node_names_are_allowlisted() {
-        assert_eq!(normalize_node("nodeA").unwrap(), "nodeA");
-        assert_eq!(normalize_node("fleet-b").unwrap(), "nodeB");
-        assert_eq!(normalize_node("C").unwrap(), "nodeC");
+        assert_eq!(normalize_node("rpcnode").unwrap(), "rpcnode");
+        assert_eq!(normalize_node("RPC").unwrap(), "rpcnode");
+        assert_eq!(normalize_node("validator1").unwrap(), "validator1");
+        assert_eq!(normalize_node("V").unwrap(), "validator1");
+        assert_eq!(normalize_node("bootnode").unwrap(), "bootnode");
+        assert_eq!(normalize_node("boot").unwrap(), "bootnode");
         assert!(normalize_node("../../etc").is_err());
+        assert!(normalize_node("nodeA").is_err());
         assert!(normalize_node("nodeD").is_err());
+    }
+
+    #[test]
+    fn node_ports_match_the_testnet_topology() {
+        assert_eq!(node_port("rpcnode"), 8081);
+        assert_eq!(node_port("validator1"), 18082);
+        assert_eq!(node_port("bootnode"), 18081);
     }
 
     #[test]
     fn runtime_config_is_a_valid_toml_document() {
         let dir = std::env::temp_dir().join(format!("qanto-nodectl-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("config.toml"),
-            "[p2p]\nmesh_n = 8\n[mempool]\ncapacity = 1000\n",
-        )
-        .unwrap();
+        let config = dir.join("rpcnode.toml");
+        std::fs::write(&config, "[p2p]\nmesh_n = 8\n[mempool]\ncapacity = 1000\n").unwrap();
         let profile = StartProfile {
             light_mode: true,
             extra_peers: vec![],
         };
-        let name = runtime_config(&dir, &profile).unwrap();
-        assert_eq!(name, "config.runtime.toml");
-        let raw = std::fs::read_to_string(dir.join("config.runtime.toml")).unwrap();
+        let target = runtime_config(&config, "rpcnode", &profile).unwrap();
+        assert_eq!(target.file_name().unwrap(), "rpcnode.runtime.toml");
+        let raw = std::fs::read_to_string(&target).unwrap();
         let parsed: toml::Value = raw.parse().expect("runtime config must parse as TOML");
         assert_eq!(parsed["db_cache_bytes"].as_integer(), Some(33_554_432));
         assert_eq!(parsed["p2p"]["mesh_n"].as_integer(), Some(2));
+
+        // Without a profile the canonical config is used unchanged.
+        let canonical = runtime_config(&config, "rpcnode", &StartProfile::default()).unwrap();
+        assert_eq!(canonical, config);
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn loopback_guard_accepts_local_hosts_only() {
-        assert_eq!(loopback_port("127.0.0.1:8181").unwrap(), 8181);
-        assert_eq!(loopback_port("localhost:8183").unwrap(), 8183);
-        assert_eq!(loopback_port("[::1]:8185").unwrap(), 8185);
-        assert!(loopback_port("10.0.0.5:8181").is_err());
-        assert!(loopback_port("api.example.com:8181").is_err());
+        assert_eq!(loopback_port("127.0.0.1:8081").unwrap(), 8081);
+        assert_eq!(loopback_port("localhost:18082").unwrap(), 18082);
+        assert_eq!(loopback_port("[::1]:18081").unwrap(), 18081);
+        assert!(loopback_port("10.0.0.5:8081").is_err());
+        assert!(loopback_port("api.example.com:8081").is_err());
         assert!(loopback_port("127.0.0.1:0").is_err());
         assert!(loopback_port("127.0.0.1").is_err());
     }

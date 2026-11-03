@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# LEGACY (superseded): drives the old 3-validator fleet at ~/.hermes/testnet-fleet,
+# which is no longer used. The local testnet now lives under .testnet/ and is
+# driven by Scripts/testnet/local-testnet.sh (Scripts/run_local_testnet.sh owns
+# node launch). Kept for reference only.
 # Launch the 3-validator fleet. Two passes on a fresh fleet:
 #   pass 1: launch with empty peer lists -> each node generates its libp2p
 #           identity; we extract the peer ids from the logs

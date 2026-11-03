@@ -142,6 +142,12 @@ fn should_pause(
         && high_cpu_secs >= policy.window_secs
 }
 
+/// The third local testnet node — the "Worker 3" the watchdog may pause to
+/// relieve sustained CPU pressure. Kept in sync with `nodectl`'s node table
+/// (bootnode = API 18081).
+const WORKER3_API: &str = "127.0.0.1:18081";
+const WORKER3_PORT: u16 = 18081;
+
 pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: WatchdogState) {
     tauri::async_runtime::spawn(async move {
         let mut sys = System::new();
@@ -158,7 +164,7 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: WatchdogState) 
                 0.0
             };
             let workers = nodectl::local_worker_ports().len();
-            let worker3_up = nodectl::port_listening(8185);
+            let worker3_up = nodectl::port_listening(WORKER3_PORT);
 
             let (pause_now, high_secs, was_paused) = {
                 let mut inner = state.lock();
@@ -176,7 +182,7 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: WatchdogState) 
             };
 
             if pause_now {
-                let result = nodectl::stop_local_node_impl("127.0.0.1:8185").await;
+                let result = nodectl::stop_local_node_impl(WORKER3_API).await;
                 let at = now_unix();
                 let message = match result {
                     Ok(action) => format!(

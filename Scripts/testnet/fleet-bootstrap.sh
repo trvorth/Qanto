@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# LEGACY (superseded): bootstraps the old 3-validator fleet at
+# ~/.hermes/testnet-fleet, which is no longer used. The local testnet now lives
+# under .testnet/ and is driven by Scripts/testnet/local-testnet.sh. Kept for
+# reference only.
 # Qanto 3-validator release testnet fleet bootstrap (durable home).
 #
 # WHY DURABLE: the previous fleet lived under ~/.hermes/cache/scratch and a

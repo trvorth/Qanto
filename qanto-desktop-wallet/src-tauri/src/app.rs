@@ -479,24 +479,43 @@ pub struct LogTailResponse {
     pub truncated: bool,
 }
 
-fn fleet_logs_dir() -> std::path::PathBuf {
-    if let Ok(dir) = std::env::var("QANTO_FLEET_LOGS_DIR") {
-        return std::path::PathBuf::from(dir);
+/// Repo root: `QANTO_REPO` override wins, else the compile-time location of
+/// this crate (`src-tauri/../..`).
+fn repo_root_for_logs() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("QANTO_REPO") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    std::path::PathBuf::from(home)
-        .join(".hermes")
-        .join("testnet-fleet")
-        .join("logs")
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+/// The local testnet's log directory (`logs/testnet/`), written by
+/// `Scripts/run_local_testnet.sh`. Override with `QANTO_FLEET_LOGS_DIR`.
+fn fleet_logs_dir() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("QANTO_FLEET_LOGS_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    repo_root_for_logs().join("logs").join("testnet")
+}
+
+/// Allowlisted log names → file names. Each local testnet node (bootnode,
+/// validator1, rpcnode) writes `<name>.log`; `watchdog` maps to the fleet
+/// watchdog log when one exists.
 fn resolve_log_file(name: &str) -> Result<String, String> {
     match name {
-        "nodeA" | "nodeB" | "nodeC" => Ok(format!("{name}.out")),
-        "nodeA-debug" => Ok("nodeA-debug.out".to_string()),
+        "bootnode" | "validator1" | "rpcnode" => Ok(format!("{name}.log")),
         "watchdog" => Ok("watchdog.log".to_string()),
         _ => Err(format!(
-            "unknown log {name:?}: expected nodeA, nodeB, nodeC, watchdog, or nodeA-debug"
+            "unknown log {name:?}: expected bootnode, validator1, rpcnode, or watchdog"
         )),
     }
 }
@@ -771,10 +790,12 @@ mod tests {
 
     #[test]
     fn log_names_are_allowlisted() {
-        assert_eq!(resolve_log_file("nodeA").unwrap(), "nodeA.out");
-        assert_eq!(resolve_log_file("nodeC").unwrap(), "nodeC.out");
+        assert_eq!(resolve_log_file("bootnode").unwrap(), "bootnode.log");
+        assert_eq!(resolve_log_file("validator1").unwrap(), "validator1.log");
+        assert_eq!(resolve_log_file("rpcnode").unwrap(), "rpcnode.log");
         assert_eq!(resolve_log_file("watchdog").unwrap(), "watchdog.log");
         assert!(resolve_log_file("../../etc/passwd").is_err());
+        assert!(resolve_log_file("nodeA").is_err());
         assert!(resolve_log_file("keystore").is_err());
     }
 
@@ -782,7 +803,7 @@ mod tests {
     fn tail_reads_last_lines_from_large_file() {
         let dir = std::env::temp_dir().join(format!("qanto-logtail-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("nodeA.out");
+        let path = dir.join("rpcnode.log");
 
         let mut file = std::fs::File::create(&path).unwrap();
         let filler = "x".repeat(600_000);

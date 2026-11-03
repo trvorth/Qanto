@@ -77,11 +77,12 @@ export type WorkerPhase = "earning" | "syncing" | "paused" | "offline";
 export const MAX_WORKERS = 3;
 export const GIB = 1024 * 1024 * 1024;
 
-export function localNodeName(apiAddr: string): "nodeA" | "nodeB" | "nodeC" | null {
+/** The three local testnet nodes, keyed by their API port (see `nodes.ts`). */
+export function localNodeName(apiAddr: string): "rpcnode" | "validator1" | "bootnode" | null {
   const port = apiPort(apiAddr);
-  if (port === 8181) return "nodeA";
-  if (port === 8183) return "nodeB";
-  if (port === 8185) return "nodeC";
+  if (port === 8081) return "rpcnode";
+  if (port === 18082) return "validator1";
+  if (port === 18081) return "bootnode";
   return null;
 }
 

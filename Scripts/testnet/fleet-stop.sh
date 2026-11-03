@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# LEGACY (superseded): drives the old 3-validator fleet at ~/.hermes/testnet-fleet,
+# which is no longer used. The local testnet now lives under .testnet/ and is
+# driven by Scripts/testnet/local-testnet.sh. Kept for reference only.
 # Stop the 3-validator fleet. Mirrors fleet-launch.sh's stop_fleet() exactly:
 # kill the verified fleet binary and the legacy target/release/qanto path the
 # wallet build overwrites.

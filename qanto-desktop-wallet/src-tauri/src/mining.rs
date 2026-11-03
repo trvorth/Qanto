@@ -275,9 +275,12 @@ mod tests {
         assert_eq!(snap.peer_count, 0);
     }
 
-    /// Live fleet check: the wallet's Miner tab commands against a running
-    /// node. Run with:
-    ///   QANTO_API_ADDR=127.0.0.1:8181 cargo test -p qanto-desktop-wallet \
+    /// Live local-testnet check: the wallet's Miner-tab commands against a
+    /// running node, plus the topology invariant that the VALIDATOR mines while
+    /// the rpc/boot nodes do not.
+    ///
+    /// Run with:
+    ///   QANTO_API_ADDR=127.0.0.1:8081 cargo test -p qanto-desktop-wallet \
     ///     mining_live_status_and_blocks -- --ignored --nocapture
     #[test]
     #[ignore = "requires a running local QANTO testnet"]
@@ -292,18 +295,20 @@ mod tests {
             status.workers
         );
         assert!(!status.validator_id.is_empty(), "validator id present");
-        assert!(status.mining_enabled, "fleet nodes mine");
+        // The connected node may legitimately be a non-mining rpc/boot node, so
+        // only require a well-formed state — the mining invariant is asserted
+        // against the validator below.
         assert!(
             matches!(
                 status.phase.as_str(),
-                "producing" | "sync-gated" | "pending" | "stalled"
+                "producing" | "syncing" | "sync-gated" | "pending" | "stalled" | "disabled"
             ),
             "unexpected phase: {}",
             status.phase
         );
 
         let blocks = get_recent_blocks_impl(5).expect("/blocks must be reachable");
-        assert!(!blocks.is_empty(), "fleet produces blocks");
+        assert!(!blocks.is_empty(), "chain produces blocks");
         for pair in blocks.windows(2) {
             assert!(
                 pair[0].timestamp >= pair[1].timestamp,
@@ -318,5 +323,11 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+
+        // Topology invariant: validator1 (API 18082) is the node that mines.
+        let validator =
+            get_mining_status_at("127.0.0.1:18082").expect("validator /mining must be reachable");
+        assert!(validator.mining_enabled, "validator1 mines");
+        assert_eq!(validator.phase, "producing", "validator1 is producing");
     }
 }

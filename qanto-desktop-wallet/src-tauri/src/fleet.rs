@@ -1,7 +1,8 @@
-//! Fleet simulation controls: runs the allowlisted testnet scripts and streams
-//! their output to the Simulation view. Every script is resolved under the repo
-//! root's `Scripts/testnet/` directory — the frontend can pick a script, never
-//! an arbitrary path, and bootstrap args are restricted to `--wipe`.
+//! Fleet simulation controls: runs the allowlisted local-testnet driver and
+//! streams its output to the Simulation view. The driver is resolved under the
+//! repo root's `Scripts/testnet/` directory — the frontend can pick a script,
+//! never an arbitrary path, and the destructive reset is restricted to a
+//! literal `--wipe`.
 
 use std::{
     path::{Path, PathBuf},
@@ -13,10 +14,9 @@ use serde::Serialize;
 use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
-const LAUNCH_SCRIPT: &str = "Scripts/testnet/fleet-launch.sh";
-const BOOTSTRAP_SCRIPT: &str = "Scripts/testnet/fleet-bootstrap.sh";
-const STOP_SCRIPT: &str = "Scripts/testnet/fleet-stop.sh";
-const BUILD_SCRIPT: &str = "Scripts/testnet/fleet-build.sh";
+/// The single allowlisted driver. It wraps `Scripts/run_local_testnet.sh`
+/// (the local testnet's node-launch owner) with lifecycle actions.
+const LOCAL_TESTNET_SCRIPT: &str = "Scripts/testnet/local-testnet.sh";
 
 #[derive(Clone, Serialize)]
 pub struct FleetRunLine {
@@ -54,21 +54,31 @@ fn repo_root() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("cannot resolve repo root from {}", manifest_dir.display()))
 }
 
-fn fleet_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("FLEET_DIR") {
-        return PathBuf::from(dir);
+/// The local testnet state dir (`<repo>/.testnet`), source of the optional
+/// wallet-password file. Overridable with `QANTO_TESTNET_DIR`.
+fn testnet_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("QANTO_TESTNET_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".hermes").join("testnet-fleet")
+    repo_root()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(".testnet")
 }
 
-/// Script allowlist with per-script timeout budgets (seconds).
-fn script_spec(script: &str) -> Result<(&'static str, u64), String> {
+/// Script allowlist: UI script name → (driver, base args, timeout seconds).
+///
+/// The UI keeps its historical names (launch/bootstrap/stop/build); each maps
+/// onto the local-testnet driver's actions. `launch` RESUMES the testnet from
+/// existing state (chain preserved); only `bootstrap --wipe` is destructive.
+fn script_spec(script: &str) -> Result<(&'static str, &'static [&'static str], u64), String> {
     match script {
-        "launch" => Ok((LAUNCH_SCRIPT, 240)),
-        "bootstrap" => Ok((BOOTSTRAP_SCRIPT, 420)),
-        "stop" => Ok((STOP_SCRIPT, 45)),
-        "build" => Ok((BUILD_SCRIPT, 1800)),
+        "launch" => Ok((LOCAL_TESTNET_SCRIPT, &["start"], 420)),
+        "stop" => Ok((LOCAL_TESTNET_SCRIPT, &["stop"], 60)),
+        "build" => Ok((LOCAL_TESTNET_SCRIPT, &["rebuild"], 1800)),
+        "bootstrap" => Ok((LOCAL_TESTNET_SCRIPT, &["wipe"], 420)),
         other => Err(format!(
             "unknown script {other:?}: expected launch, bootstrap, stop, or build"
         )),
@@ -139,8 +149,13 @@ pub async fn run_fleet_script(
         return Err("unauthorized caller".to_string());
     }
     let args = args.unwrap_or_default();
-    let (rel_path, timeout_secs) = script_spec(&script)?;
+    let (rel_path, base_args, timeout_secs) = script_spec(&script)?;
     validate_args(&script, &args)?;
+    let run_args: Vec<String> = base_args
+        .iter()
+        .map(|arg| (*arg).to_string())
+        .chain(args.iter().cloned())
+        .collect();
 
     let root = repo_root()?;
     let path = root.join(rel_path);
@@ -148,18 +163,18 @@ pub async fn run_fleet_script(
         return Err(format!("script not found: {}", path.display()));
     }
 
-    let fleet = fleet_dir();
-    let password = read_password_file(&fleet.join(".wallet-password")).ok();
+    let testnet = testnet_dir();
+    let password = read_password_file(&testnet.join(".wallet-password")).ok();
 
     let mut command = tokio::process::Command::new("bash");
     command
         .arg(&path)
-        .args(&args)
+        .args(&run_args)
         .current_dir(&root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .env("FLEET_DIR", &fleet);
+        .env("QANTO_TESTNET_DIR", &testnet);
     if let Some(password) = password {
         command.env("WALLET_PASSWORD", password);
     }
@@ -199,7 +214,9 @@ pub async fn run_fleet_script(
     })
 }
 
-/// Count running fleet node processes (`testnet-fleet/bin/qanto-node`).
+/// Count running local-testnet node processes. Every node the app or the
+/// runner launches uses the verified `qanto-node` copy, so matching that name
+/// covers both paths and never matches the wallet GUI.
 #[tauri::command]
 pub async fn fleet_processes(window: tauri::Window) -> Result<FleetProcesses, String> {
     if window.label() != "main" {
@@ -207,7 +224,7 @@ pub async fn fleet_processes(window: tauri::Window) -> Result<FleetProcesses, St
     }
     let output = std::process::Command::new("pgrep")
         .arg("-f")
-        .arg("testnet-fleet/bin/qanto-node")
+        .arg("qanto-node")
         .output()
         .map_err(|e| format!("pgrep failed: {e}"))?;
     let pids: Vec<u32> = String::from_utf8_lossy(&output.stdout)
@@ -249,13 +266,18 @@ mod tests {
     fn repo_root_resolves_scripts_dir() {
         let root = repo_root().unwrap();
         assert!(
-            root.join(LAUNCH_SCRIPT).is_file(),
-            "launch script missing under {}",
+            root.join(LOCAL_TESTNET_SCRIPT).is_file(),
+            "local testnet driver missing under {}",
             root.display()
         );
-        assert!(root.join(BOOTSTRAP_SCRIPT).is_file());
-        assert!(root.join(STOP_SCRIPT).is_file());
-        assert!(root.join(BUILD_SCRIPT).is_file());
+    }
+
+    #[test]
+    fn ui_script_names_map_to_driver_actions() {
+        assert_eq!(script_spec("launch").unwrap().1, &["start"]);
+        assert_eq!(script_spec("stop").unwrap().1, &["stop"]);
+        assert_eq!(script_spec("build").unwrap().1, &["rebuild"]);
+        assert_eq!(script_spec("bootstrap").unwrap().1, &["wipe"]);
     }
 
     #[test]

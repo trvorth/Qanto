@@ -1147,7 +1147,7 @@ mod tests {
     };
 
     // Live-testnet endpoints: overridable so the sweep can point at any
-    // running fleet node (e.g. Scripts/testnet fleet on 8181/51051); the
+    // running local testnet node (rpcnode on 8081/50051); the
     // defaults match the single-node local testnet (8081/50051).
     const LIVE_RPC_ADDR_DEFAULT: &str = "127.0.0.1:50051";
     const LIVE_API_ADDR_DEFAULT: &str = "127.0.0.1:8081";
@@ -1203,12 +1203,12 @@ mod tests {
 
     #[test]
     fn node_wallet_spending_is_loopback_only() {
-        assert!(validate_loopback_api_addr("127.0.0.1:8181").is_ok());
-        assert!(validate_loopback_api_addr("localhost:8181").is_ok());
-        assert!(validate_loopback_api_addr("[::1]:8181").is_ok());
-        assert!(validate_loopback_api_addr("10.0.0.5:8181").is_err());
-        assert!(validate_loopback_api_addr("example.com:8181").is_err());
-        assert!(validate_loopback_api_addr("http://127.0.0.1:8181").is_err());
+        assert!(validate_loopback_api_addr("127.0.0.1:8081").is_ok());
+        assert!(validate_loopback_api_addr("localhost:8081").is_ok());
+        assert!(validate_loopback_api_addr("[::1]:8081").is_ok());
+        assert!(validate_loopback_api_addr("10.0.0.5:8081").is_err());
+        assert!(validate_loopback_api_addr("example.com:8081").is_err());
+        assert!(validate_loopback_api_addr("http://127.0.0.1:8081").is_err());
     }
 
     fn jsonrpc_post(method: &str, address: &str) -> Result<Value, String> {

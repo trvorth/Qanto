@@ -5,11 +5,32 @@ export type NodePreset = {
   apiAddr: string;
 };
 
+/**
+ * The local testnet topology, as booted by `Scripts/run_local_testnet.sh`
+ * (state under `.testnet/`):
+ *
+ *   bootnode    API 18081 · gRPC 15051   (P2P bootstrap)
+ *   validator1  API 18082 · gRPC 15052   (the node that mines)
+ *   rpcnode     API 8081  · gRPC 50051   (public RPC — the wallet's node)
+ *
+ * The rpcnode is listed first so a fresh install (and the backend defaults,
+ * QANTO_RPC_ADDR=127.0.0.1:50051 / QANTO_API_ADDR=127.0.0.1:8081) point at the
+ * node that serves the wallet's balance/transfer RPC.
+ */
 export const NODE_PRESETS: NodePreset[] = [
-  { key: "fleet-a", label: "Fleet · node A", rpcAddr: "127.0.0.1:51051", apiAddr: "127.0.0.1:8181" },
-  { key: "fleet-b", label: "Fleet · node B", rpcAddr: "127.0.0.1:51052", apiAddr: "127.0.0.1:8183" },
-  { key: "fleet-c", label: "Fleet · node C", rpcAddr: "127.0.0.1:51053", apiAddr: "127.0.0.1:8185" },
-  { key: "local", label: "Local devnet", rpcAddr: "127.0.0.1:50051", apiAddr: "127.0.0.1:8081" },
+  { key: "rpcnode", label: "Local · rpc", rpcAddr: "127.0.0.1:50051", apiAddr: "127.0.0.1:8081" },
+  {
+    key: "validator1",
+    label: "Local · validator",
+    rpcAddr: "127.0.0.1:15052",
+    apiAddr: "127.0.0.1:18082",
+  },
+  {
+    key: "bootnode",
+    label: "Local · bootnode",
+    rpcAddr: "127.0.0.1:15051",
+    apiAddr: "127.0.0.1:18081",
+  },
 ];
 
 const LS_KEY = "qanto.selected-node";
@@ -47,17 +68,18 @@ export type MiningEndpoint = {
   rpcAddr: string;
 };
 
+/** The three local testnet nodes, in the same order as {@link NODE_PRESETS}. */
 export const DEFAULT_MINING_ENDPOINTS: MiningEndpoint[] = [
-  { region: "US", apiAddr: "127.0.0.1:8181", rpcAddr: "127.0.0.1:51051" },
-  { region: "EU", apiAddr: "127.0.0.1:8183", rpcAddr: "127.0.0.1:51052" },
-  { region: "ASIA", apiAddr: "127.0.0.1:8185", rpcAddr: "127.0.0.1:51053" },
+  { region: "RPC", apiAddr: "127.0.0.1:8081", rpcAddr: "127.0.0.1:50051" },
+  { region: "VALIDATOR", apiAddr: "127.0.0.1:18082", rpcAddr: "127.0.0.1:15052" },
+  { region: "BOOTNODE", apiAddr: "127.0.0.1:18081", rpcAddr: "127.0.0.1:15051" },
 ];
 
 const MINING_ENDPOINTS_KEY = "qanto.mining-endpoints";
 
 function sanitizeEndpoint(entry: Partial<MiningEndpoint>, fallbackRegion: string): MiningEndpoint {
   return {
-    region: (entry.region ?? fallbackRegion).trim().toUpperCase().slice(0, 8) || fallbackRegion,
+    region: (entry.region ?? fallbackRegion).trim().toUpperCase().slice(0, 12) || fallbackRegion,
     apiAddr: (entry.apiAddr ?? "").trim().replace(/^https?:\/\//i, ""),
     rpcAddr: (entry.rpcAddr ?? "").trim().replace(/^https?:\/\//i, ""),
   };

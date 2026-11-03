@@ -328,9 +328,9 @@ export default function WorkersView({
   ]);
 
   const resumeWorker3 = useCallback(async () => {
-    const target =
-      endpoints.find((endpoint) => localNodeName(endpoint.apiAddr) === "nodeC") ??
-      DEFAULT_MINING_ENDPOINTS[2];
+    // Worker slot 3 = the third local node (bootnode); fall back to the default
+    // third endpoint when the user has a custom endpoint list.
+    const target = endpoints[2] ?? DEFAULT_MINING_ENDPOINTS[2];
     await startWorker(target);
     try {
       await invoke("reset_watchdog_pause");

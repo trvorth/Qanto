@@ -3398,8 +3398,19 @@ function NetworkView({
   onUseNode: (preset: NodePreset) => void;
   presets: NodePreset[];
 }) {
-  const fleetPresets = useMemo(() => presets.filter((p) => p.key.startsWith("fleet-")), [presets]);
-  const otherPresets = useMemo(() => presets.filter((p) => !p.key.startsWith("fleet-")), [presets]);
+  // Built-in local-testnet presets form the primary grid; anything else
+  // (custom endpoints, other nodes) renders under "Other endpoints". This is a
+  // membership test rather than the historical `fleet-` key prefix, which no
+  // longer exists now that the presets are keyed rpcnode/validator1/bootnode.
+  const builtinKeys = useMemo(() => new Set(NODE_PRESETS.map((preset) => preset.key)), []);
+  const fleetPresets = useMemo(
+    () => presets.filter((p) => builtinKeys.has(p.key)),
+    [presets, builtinKeys],
+  );
+  const otherPresets = useMemo(
+    () => presets.filter((p) => !builtinKeys.has(p.key)),
+    [presets, builtinKeys],
+  );
   const [probes, setProbes] = useState<NodeProbe[]>([]);
   const [otherProbes, setOtherProbes] = useState<NodeProbe[]>([]);
   const [armedStop, setArmedStop] = useState<string | null>(null);
@@ -3449,12 +3460,23 @@ function NetworkView({
   const unreachable = probes.filter((probe) => probe.snapshot?.reachable !== true);
   const heights = reachable.map((probe) => probe.snapshot?.latest_block_height ?? 0);
   const spread = heights.length >= 2 ? Math.max(...heights) - Math.min(...heights) : 0;
+  // Only nodes that actually MINE are expected to report `producing`. The
+  // local testnet deliberately contains non-mining nodes (the rpc and boot
+  // nodes report `disabled`), so treating those as "not producing" would flag
+  // a healthy network as unhealthy.
+  const producers = reachable.filter((probe) => probe.status?.mining_enabled);
   const allProducing =
-    reachable.length > 0 && reachable.every((probe) => probe.status?.phase === "producing");
+    producers.length > 0 && producers.every((probe) => probe.status?.phase === "producing");
   const lockstep = unreachable.length === 0 && spread <= 2;
   const pipelineLoading = probes.length === 0;
   const fleetNodeFor = (key: string): string | null =>
-    key === "fleet-a" ? "nodeA" : key === "fleet-b" ? "nodeB" : key === "fleet-c" ? "nodeC" : null;
+    key === "rpcnode"
+      ? "rpcnode"
+      : key === "validator1"
+        ? "validator1"
+        : key === "bootnode"
+          ? "bootnode"
+          : null;
 
   const startNode = async (probe: NodeProbe) => {
     const node = fleetNodeFor(probe.preset.key);
@@ -3819,7 +3841,7 @@ function PipelineView({ node }: { node: NodePreset }) {
   );
 }
 
-const DEBUG_LOGS = ["nodeA", "nodeB", "nodeC", "watchdog"] as const;
+const DEBUG_LOGS = ["rpcnode", "validator1", "bootnode", "watchdog"] as const;
 const CONSOLE_PATHS = ["/stats", "/health", "/mining", "/blocks?limit=5&full=true", "/publish-readiness"];
 
 function logLineClass(line: string): string {
@@ -3829,7 +3851,7 @@ function logLineClass(line: string): string {
 }
 
 function DebugView({ node }: { node: NodePreset }) {
-  const [logName, setLogName] = useState<(typeof DEBUG_LOGS)[number]>("nodeA");
+  const [logName, setLogName] = useState<(typeof DEBUG_LOGS)[number]>("rpcnode");
   const [tail, setTail] = useState<LogTail | null>(null);
   const [logError, setLogError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -5231,7 +5253,7 @@ function SettingsView({
         <div className="card-title">Custom nodes</div>
         <div className="card-hint" style={{ marginTop: 6 }}>
           Extra endpoints appear in the node selector and the Network view's “Other endpoints”.
-          Built-in presets (Fleet A/B/C, Local devnet) are always available.
+          Built-in presets (rpcnode · validator1 · bootnode) are always available.
         </div>
         {customNodes.length === 0 ? (
           <div className="card-hint" style={{ marginTop: 10 }}>
@@ -5265,13 +5287,13 @@ function SettingsView({
           />
           <input
             className="input"
-            placeholder="RPC host:port (e.g. 127.0.0.1:51051)"
+            placeholder="RPC host:port (e.g. 127.0.0.1:50051)"
             value={form.rpc}
             onChange={(e) => setForm((prev) => ({ ...prev, rpc: e.currentTarget.value }))}
           />
           <input
             className="input"
-            placeholder="API host:port (e.g. 127.0.0.1:8181)"
+            placeholder="API host:port (e.g. 127.0.0.1:8081)"
             value={form.api}
             onChange={(e) => setForm((prev) => ({ ...prev, api: e.currentTarget.value }))}
           />
@@ -5485,12 +5507,12 @@ function SimulationView() {
     if (wipeConfirm !== "WIPE" || busy) return;
     setWipeConfirm("");
     await runScript("stop");
+    // bootstrap --wipe is a full fresh boot (stop -> regenerate wallet + genesis
+    // -> wipe chain state -> launch), so there is no separate launch step.
     const boot = await runScript("bootstrap", ["--wipe"]);
     if (!boot || boot.exit_code !== 0) {
-      appendLocal("── wipe sequence aborted: bootstrap did not complete cleanly ──");
-      return;
+      appendLocal("── wipe sequence aborted: the fresh boot did not complete cleanly ──");
     }
-    await runScript("launch");
   }, [appendLocal, busy, runScript, wipeConfirm]);
 
   return (
@@ -5499,8 +5521,9 @@ function SimulationView() {
         <div>
           <div className="view-title">Simulation</div>
           <div className="view-caption">
-            Control the local 3-validator fleet — scripts run from Scripts/testnet with streamed
-            output. Stop or start individual nodes in Network.
+            Control the local testnet (bootnode · validator1 · rpcnode) — the driver in
+            Scripts/testnet streams its output here. Start/resume preserves the chain; WIPE resets
+            it. Stop or start individual nodes in Network.
           </div>
         </div>
         <div className={pids === null ? "badge" : pids > 0 ? "badge badge-ok" : "badge badge-danger"}>
@@ -5518,7 +5541,7 @@ function SimulationView() {
             onClick={() => void runScript("launch")}
           >
             {running === "launch" ? <span className="spinner" /> : null}
-            Start / restart fleet
+            Start / resume fleet
           </button>
           <button
             type="button"
@@ -5546,16 +5569,18 @@ function SimulationView() {
           </button>
         </div>
         <div className="hint" style={{ marginTop: 8 }}>
-          Start / restart launches all three validators. To run just one, stop the other two in
-          Network — the wallet only needs one reachable node. Restart waits ~2 min for
-          config/peer re-wiring; rebuilt binaries only take effect after a restart.
+          Start / resume relaunches all three nodes against their existing chain state (a first
+          run falls back to a fresh boot). To run just one, stop the others in Network — the
+          wallet only needs one reachable node. A restart waits ~2 min while the mine gate's
+          anchor floor passes and peers re-graft; rebuilt binaries only take effect after a
+          restart.
         </div>
       </section>
 
       <section className="card" style={{ marginBottom: 14 }}>
         <div className="card-title">Wipe + re-bootstrap</div>
         <div className="hint" style={{ marginTop: 6 }}>
-          Destroys all chain state and regenerates the three validator wallets + genesis. Typed
+          Destroys all chain state and regenerates the validator wallet + V2 genesis. Typed
           confirmation required.
         </div>
         <div className="console-row">
@@ -5574,7 +5599,7 @@ function SimulationView() {
             onClick={() => void runWipeSequence()}
           >
             {busy ? <span className="spinner" /> : null}
-            Stop → wipe → bootstrap → launch
+            Wipe + fresh boot
           </button>
         </div>
       </section>
