@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Qanto UI preview</title>
+    <!--
+      DEV-ONLY UI harness. Renders the real React app in a plain browser by
+      implementing the small slice of Tauri IPC it uses, backed by a LIVE local
+      testnet node (127.0.0.1:8081). Used for visual QA of the desktop UI
+      without packaging the Tauri shell. Never shipped in the bundle.
+    -->
+    <script>
+      (() => {
+        const DEFAULT_API = "127.0.0.1:8081";
+        const CHAIN_ID = 1234;
+
+        const base = (apiAddr) => String(apiAddr || DEFAULT_API).replace(/^https?:\/\//, "");
+        const json = async (apiAddr, path) => {
+          const res = await fetch(`http://${base(apiAddr)}${path}`);
+          if (!res.ok) throw new Error(`${path} -> ${res.status}`);
+          return res.json();
+        };
+
+        // The wallet address and validator id are DISCOVERED from the running
+        // node rather than hardcoded, so this harness works against any local
+        // testnet instead of only the machine whose genesis it was written on.
+        // `wallet_status` and the balance handlers are async, so the discovery
+        // promise is awaited before any handler that needs those values runs.
+        let ADDRESS = "";
+        let VALIDATOR = "";
+        const discover = (async () => {
+          try {
+            const genesis = await json(null, "/genesis");
+            VALIDATOR = String(genesis.genesis_validator || "");
+            const validators = await json(null, "/validators?limit=1");
+            const first = Array.isArray(validators?.validators)
+              ? validators.validators[0]
+              : null;
+            // The /validators rows expose the validator id; the wallet address
+            // is the account that actually holds the balance, so fall back to
+            // the genesis validator's derived account when available.
+            ADDRESS = String(first?.address || first?.validator_id || VALIDATOR || "");
+            if (ADDRESS && !/^[0-9a-fA-F]{64}$/.test(ADDRESS)) {
+              // Not an account address (64 hex chars) — leave it empty so the
+              // UI renders its empty state instead of querying a bogus path.
+              ADDRESS = "";
+            }
+          } catch (err) {
+            console.warn("[preview] could not discover node identity:", err);
+          }
+        })();
+
+        /** "1234.000000001" -> "1234000000001" (base units, precision-safe). */
+        const toBaseUnits = (decimal) => {
+          const clean = String(decimal ?? "0").replace(/,/g, "");
+          const [intPart, fracPart = ""] = clean.split(".");
+          const frac = (fracPart + "000000000").slice(0, 9);
+          return (BigInt(intPart || "0") * 1000000000n + BigInt(frac || "0")).toString();
+        };
+
+        const handlers = {
+          wallet_status: async () => {
+            await discover;
+            return {
+              exists: true,
+              corrupt: false,
+              keystore_path: ".testnet/keystore",
+              unlocked: true,
+              has_pin: false,
+              address: ADDRESS,
+              validator_id: VALIDATOR,
+              network_chain_id: CHAIN_ID,
+              unlocked_secs_remaining: 3600,
+              lockout_secs_remaining: null,
+              failed_unlocks: 0,
+            };
+          },
+          pin_status: () => false,
+          has_wallet: () => true,
+          get_settings: () => ({ custom_nodes: [], linked_accounts: [] }),
+          save_settings: (args) => ({ custom_nodes: [], linked_accounts: [], ...args }),
+          get_build_info: () => ({
+            version: "0.3.0",
+            commit: "bbef475a6",
+            branch: "main",
+            dirty: false,
+            commit_date: "2026-11-03",
+          }),
+          check_for_updates: () => ({
+            branch: "main",
+            upstream: "origin/main",
+            behind: 0,
+            ahead: 0,
+            dirty: 0,
+            incoming: [],
+            fetch_error: null,
+          }),
+          get_hardware_profile: () => ({
+            total_ram_bytes: 17179869184,
+            available_ram_bytes: 8589934592,
+            cpu_cores: 10,
+            cpu_usage_pct: 12.4,
+            ram_tier: "power",
+            ram_recommended_workers: 3,
+            recommended_workers: 3,
+            cpu_limited: false,
+            light_mode_recommended: false,
+            summary: "16.0 GB RAM and 10 CPU cores support up to 3 worker(s).",
+          }),
+          get_watchdog_status: () => ({
+            enabled: true,
+            auto_pause: true,
+            threshold_pct: 90,
+            window_secs: 60,
+            sample_secs: 2,
+            cpu_usage_pct: 12.4,
+            high_cpu_secs: 0,
+            active_workers: 3,
+            paused_worker: null,
+            message: "Watching 3 workers",
+            last_event_unix: 0,
+          }),
+          get_mining_status: () => json(null, "/mining"),
+          get_mining_status_at: (args) => json(args.apiAddr, "/mining"),
+          get_node_stats: (args) => json(args.apiAddr, "/stats"),
+          get_explorer_stats: (args) => json(args.apiAddr, "/explorer/stats"),
+          get_node_snapshot: async (args) => {
+            const s = await json(args.apiAddr, "/stats");
+            return {
+              reachable: true,
+              latest_block_height: s.latest_block_height ?? 0,
+              peer_count: s.peer_count ?? 0,
+              uptime_secs: 0,
+              version: "0.3.0",
+              blocks_last_minute: s.blocks_last_minute ?? 0,
+            };
+          },
+          get_recent_blocks: async (args) => {
+            const limit = args.limit ?? 20;
+            const list = await json(null, `/blocks?limit=${limit}`);
+            const ids = Array.isArray(list.block_ids) ? list.block_ids : [];
+            return Promise.all(
+              ids.map(async (id) => {
+                const b = await json(null, `/block/${id}`);
+                return {
+                  id: b.id,
+                  height: b.height,
+                  timestamp: b.timestamp,
+                  validator: b.validator,
+                  miner: b.miner,
+                  difficulty: b.difficulty,
+                  tx_count: Array.isArray(b.transactions) ? b.transactions.length : 0,
+                  reward: String(b.reward ?? 0),
+                };
+              }),
+            );
+          },
+          get_wallet_balance: async (args) => {
+            await discover;
+            const b = await json(null, `/balance/${args.address}`);
+            return { balance: toBaseUnits(b.balance), unconfirmed_balance: "0" };
+          },
+          get_transaction_history: async (args) => {
+            const pageSize = args.pageSize ?? 50;
+            const offset = ((args.page ?? 1) - 1) * pageSize;
+            const data = await json(null, `/transactions?limit=${pageSize}&offset=${offset}`);
+            const rows = Array.isArray(data.transactions) ? data.transactions : [];
+            const items = rows
+              .filter(
+                (t) =>
+                  !args.address || t.sender === args.address || t.receiver === args.address,
+              )
+              .map((t) => ({
+                tx_hash: t.id,
+                sender: t.sender,
+                receiver: t.receiver,
+                amount_base_units: String(t.amount),
+                block_timestamp: t.timestamp,
+                confirmations: 0,
+                is_finalized: false,
+                in_mempool: false,
+                status: "confirmed",
+              }));
+            return { items };
+          },
+          max_send_amount: async () => {
+            await discover;
+            const b = await json(null, `/balance/${ADDRESS}`);
+            const total = BigInt(toBaseUnits(b.balance));
+            const fee = 1500001n;
+            return {
+              amount: (total > fee ? total - fee : 0n).toString(),
+              fee: fee.toString(),
+            };
+          },
+          node_max_withdrawal: async () => {
+            await discover;
+            const b = await json(null, `/balance/${ADDRESS}`);
+            const total = BigInt(toBaseUnits(b.balance));
+            const fee = 1500001n;
+            return { amount: (total > fee ? total - fee : 0n).toString() };
+          },
+          api_get: async (args) => {
+            const res = await fetch(`http://${base(args.apiAddr)}${args.path}`);
+            const body = await res.text();
+            return { status: res.status, body, truncated: false };
+          },
+          fleet_processes: () => ({ running: 3, pids: [] }),
+          read_log_tail: () => ({ lines: [], truncated: false }),
+          discover_peers: () => ({
+            peers: [],
+            source: "preview",
+            sources: [],
+            cache_path: "",
+            updated_at: Math.floor(Date.now() / 1000),
+            message: "preview harness",
+          }),
+          claim_airdrop: (args) => ({ address: args.address, claimed: false, epoch: 0 }),
+          subscribe_transactions: () => null,
+          lock_wallet: () => null,
+          "plugin:event|listen": () => 1,
+          "plugin:event|unlisten": () => null,
+          "plugin:event|emit": () => null,
+        };
+
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+          unregisterListener: () => {},
+        };
+
+        window.__TAURI_INTERNALS__ = {
+          invoke: async (cmd, args) => {
+            const handler = handlers[cmd];
+            if (!handler) {
+              console.warn("[preview] unmocked command:", cmd);
+              return null;
+            }
+            return handler(args || {});
+          },
+          transformCallback: (callback) => {
+            const id = Math.floor(Math.random() * 1e9);
+            window[`_${id}`] = callback;
+            return id;
+          },
+          unregisterCallback: (id) => {
+            delete window[`_${id}`];
+          },
+          convertFileSrc: (path) => path,
+        };
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
