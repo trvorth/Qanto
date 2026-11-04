@@ -658,12 +658,6 @@ pub const DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC: u64 = 1_250_000;
 /// Default per-peer inbound bandwidth cap (8 Mbps = 1_000_000 bytes/s).
 pub const DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC: u64 = 1_000_000;
 
-// Convenience aliases for callers / hidden tests that use shorter names.
-pub const DEFAULT_GLOBAL_BANDWIDTH_BPS: u64 = DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC;
-pub const DEFAULT_PER_PEER_BANDWIDTH_BPS: u64 = DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC;
-pub const DEFAULT_BANDWIDTH_GLOBAL_BPS: u64 = DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC;
-pub const DEFAULT_BANDWIDTH_PER_PEER_BPS: u64 = DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC;
-
 /// Why a peer is penalized. Drives penalty length: rate violations are
 /// transient (short penalty, chain liveness preserved); authentication
 /// failures (forged HMAC/signature) are adversarial (24h).
@@ -765,35 +759,19 @@ impl OutboundGossipQuota {
 pub struct BandwidthBudget {
     /// Global outbound bucket (bytes/s). Wrapped in `Arc` because
     /// `RateLimiter::direct` is not `Clone`.
-    pub global:
-        Arc<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
-    /// Alias for `global` (outbound).
-    pub outbound:
-        Arc<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
-    /// Alias for `global` (outbound).
-    pub outbound_global:
+    global:
         Arc<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
     /// Per-peer inbound bucket (bytes/s), keyed by `PeerId`.
-    pub per_peer: Arc<RateLimiter<PeerId, DashMapStateStore<PeerId>, DefaultClock>>,
-    /// Alias for `per_peer` (inbound).
-    pub inbound: Arc<RateLimiter<PeerId, DashMapStateStore<PeerId>, DefaultClock>>,
-    /// Alias for `per_peer` (inbound).
-    pub inbound_per_peer: Arc<RateLimiter<PeerId, DashMapStateStore<PeerId>, DefaultClock>>,
+    per_peer: Arc<RateLimiter<PeerId, DashMapStateStore<PeerId>, DefaultClock>>,
 }
 
 impl BandwidthBudget {
     /// Construct with explicit quotas. Enables standalone unit testing
     /// without a live libp2p swarm.
     pub fn new(global_quota: Quota, per_peer_quota: Quota) -> Self {
-        let global = Arc::new(RateLimiter::direct(global_quota));
-        let per_peer = Arc::new(RateLimiter::keyed(per_peer_quota));
         Self {
-            global: global.clone(),
-            outbound: global.clone(),
-            outbound_global: global,
-            per_peer: per_peer.clone(),
-            inbound: per_peer.clone(),
-            inbound_per_peer: per_peer,
+            global: Arc::new(RateLimiter::direct(global_quota)),
+            per_peer: Arc::new(RateLimiter::keyed(per_peer_quota)),
         }
     }
 
@@ -816,10 +794,6 @@ impl BandwidthBudget {
     /// Consume `bytes` from the global outbound bucket. Returns `true` if
     /// the budget allowed the payload (false = over budget, drop).
     pub fn consume_outbound(&self, bytes: usize) -> bool {
-        self.consume_global(bytes)
-    }
-
-    pub fn consume_global(&self, bytes: usize) -> bool {
         if bytes == 0 {
             return true;
         }
@@ -830,29 +804,9 @@ impl BandwidthBudget {
         self.global.check_n(n).map(|r| r.is_ok()).unwrap_or(false)
     }
 
-    pub fn try_consume_outbound(&self, bytes: usize) -> bool {
-        self.consume_outbound(bytes)
-    }
-
-    pub fn allows_outbound(&self, bytes: usize) -> bool {
-        self.consume_outbound(bytes)
-    }
-
-    pub fn allows(&self, bytes: usize) -> bool {
-        self.consume_outbound(bytes)
-    }
-
-    pub fn consume(&self, bytes: usize) -> bool {
-        self.consume_outbound(bytes)
-    }
-
     /// Consume `bytes` from the per-peer inbound bucket. Returns `true` if
     /// allowed (false = peer over cap, refuse).
     pub fn consume_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
-        self.consume_per_peer(peer, bytes)
-    }
-
-    pub fn consume_per_peer(&self, peer: &PeerId, bytes: usize) -> bool {
         if bytes == 0 {
             return true;
         }
@@ -864,22 +818,6 @@ impl BandwidthBudget {
             .check_key_n(peer, n)
             .map(|r| r.is_ok())
             .unwrap_or(false)
-    }
-
-    pub fn try_consume_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
-        self.consume_inbound(peer, bytes)
-    }
-
-    pub fn allows_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
-        self.consume_inbound(peer, bytes)
-    }
-
-    pub fn consume_peer(&self, peer: &PeerId, bytes: usize) -> bool {
-        self.consume_inbound(peer, bytes)
-    }
-
-    pub fn check_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
-        self.consume_inbound(peer, bytes)
     }
 }
 #[derive(Clone)]
@@ -2903,8 +2841,6 @@ mod tests {
         assert!(budget.consume_outbound(10), "budget available");
         // Anything more in the same window is refused.
         assert!(!budget.consume_outbound(1), "over budget must drop");
-        // Generic consume alias.
-        assert!(!budget.consume(1), "over budget must drop");
     }
 
     #[test]
@@ -2947,9 +2883,12 @@ mod tests {
 
     #[test]
     fn default_bandwidth_cap_is_ten_mbps() {
-        use crate::p2p::{DEFAULT_GLOBAL_BANDWIDTH_BPS, DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC};
+        use crate::p2p::{
+            DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC, DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC,
+        };
+        // 10 Mbps expressed in bytes/s, and 8 Mbps per peer.
         assert_eq!(DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC, 1_250_000);
-        assert_eq!(DEFAULT_GLOBAL_BANDWIDTH_BPS, 1_250_000);
+        assert_eq!(DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC, 1_000_000);
     }
 
     use std::sync::Arc;
