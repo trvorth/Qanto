@@ -41,6 +41,7 @@ log_file_path = "./logs/qanto.log"
 level = "info"
 enable_block_celebrations = false
 celebration_log_level = "info"
+format = "text"
 
 [p2p]
 heartbeat_interval = 60

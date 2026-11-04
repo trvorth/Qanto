@@ -115,6 +115,24 @@ const MAX_PROPOSALS: usize = 10_000;
 const ADDRESS_REGEX: &str = r"^[0-9a-fA-F]{64}$";
 const MAX_SYNC_AGE_SECONDS: u64 = 3600;
 
+/// Ceiling for a single HTTP API request (readiness checklist row P1.1.5).
+///
+/// The API surface is administrative: it accepts transaction submission and
+/// exposes node state. Before this ceiling a single slow or stuck handler
+/// held its connection and task indefinitely — an unbounded resource sink
+/// reachable by anyone who can reach the API port.
+///
+/// 30 seconds is far above any honest API call (the node's own measured
+/// API latency is sub-millisecond to low-milliseconds) and comfortably above
+/// the slowest legitimate operation — a state-sync or checkpoint request that
+/// touches disk.
+///
+/// This applies to the plain HTTP API router ONLY. The WebSocket routes
+/// (`/ws`) and the GraphQL subscription route (`/graphql/ws`) are long-lived
+/// by design and are merged in after the API router, so they are never
+/// subject to this timeout.
+pub const API_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 // Performance-test mode: 32 BPS target (31ms per block)
 // Performance testing and default mining intervals are now configured via
 // config.toml These constants have been removed as they are unused
@@ -2648,6 +2666,19 @@ impl Node {
                         rate_limiter,
                         rate_limit_layer,
                     ))
+                    // Request timeout ceiling (readiness checklist row P1.1.5).
+                    //
+                    // Applied to the plain HTTP API router ONLY. The
+                    // WebSocket routes (`/ws`) and the GraphQL subscription
+                    // route (`/graphql/ws`) are LONG-LIVED connections and
+                    // are merged in AFTER this router, so they never pass
+                    // through this layer — a blanket timeout on the merged
+                    // router would kill every live subscription.
+                    //
+                    // The timeout fails CLOSED: a request that exceeds it
+                    // gets a 408 instead of hanging forever holding a
+                    // connection and its task.
+                    .layer(middleware::from_fn(api_timeout_middleware))
                     .with_state(app_state.clone());
 
                 // Use the pre-created GraphQL context
@@ -3089,6 +3120,40 @@ async fn rate_limit_layer(
         Err(StatusCode::TOO_MANY_REQUESTS)
     } else {
         Ok(next.run(req).await)
+    }
+}
+
+/// Per-request timeout ceiling for the HTTP API (readiness checklist row
+/// P1.1.5).
+///
+/// Without a ceiling, one stuck handler holds its connection and its task
+/// indefinitely — an unbounded resource sink reachable by anyone who can
+/// reach the API port. This middleware bounds the handler's execution and
+/// fails CLOSED with a 408 when the ceiling is exceeded.
+///
+/// It is layered onto the plain HTTP API router ONLY. The WebSocket route
+/// (`/ws`) and the GraphQL subscription route (`/graphql/ws`) are long-lived
+/// by design and are merged into the final router separately, so they never
+/// traverse this middleware.
+///
+/// Note this is implemented with `tokio::time::timeout` rather than
+/// `tower::timeout::TimeoutLayer`: axum's `Router` has an `Infallible`
+/// service error type, and tower 0.5's `TimeoutLayer` requires the inner
+/// service's error to be convertible into `BoxError` — a bound
+/// `Infallible` does not satisfy. Using `from_fn` keeps the layer's error
+/// type `Infallible` and lets this middleware return a well-formed HTTP
+/// error response instead of a service error.
+async fn api_timeout_middleware(req: HttpRequest<Body>, next: Next) -> axum::response::Response {
+    match timeout(API_REQUEST_TIMEOUT, next.run(req)).await {
+        Ok(response) => response,
+        Err(_elapsed) => {
+            warn!("API request exceeded the {API_REQUEST_TIMEOUT:?} timeout");
+            (
+                StatusCode::REQUEST_TIMEOUT,
+                format!("API request timed out after {API_REQUEST_TIMEOUT:?}"),
+            )
+                .into_response()
+        }
     }
 }
 

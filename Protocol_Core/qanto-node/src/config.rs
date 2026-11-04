@@ -198,7 +198,7 @@ pub struct Config {
     pub mempool: MempoolSectionConfig,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct LoggingConfig {
     pub level: String,
@@ -211,10 +211,46 @@ pub struct LoggingConfig {
     pub celebration_log_level: String,
     /// Optional throttle limit for celebration messages per minute
     pub celebration_throttle_per_min: Option<u32>,
+    /// Log output format: "text" (default) or "json" (readiness checklist
+    /// row P3.3.5).
+    ///
+    /// "text" preserves today's human-readable output byte-for-byte. "json"
+    /// emits one structured JSON object per log line, which is what a log
+    /// aggregator (Loki, Elastic, a SIEM) needs to index the node's output —
+    /// previously the node could only emit plain text, so structured logging
+    /// required a fragile regex scrape.
+    ///
+    /// An unknown value is REJECTED by `Config::validate()` rather than
+    /// silently falling back to "text": a typo in a log-format setting must
+    /// not silently disable the structured logs an operator asked for.
+    #[serde(default = "default_log_format")]
+    pub format: String,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+            enable_block_celebrations: false,
+            celebration_log_level: "info".to_string(),
+            celebration_throttle_per_min: None,
+            format: "text".to_string(),
+        }
+    }
 }
 
 fn default_celebration_log_level() -> String {
     "info".to_string()
+}
+
+/// The default log output format — human-readable text, matching the node's
+/// historical behaviour.
+pub const LOG_FORMAT_TEXT: &str = "text";
+/// Structured JSON log output, one object per line.
+pub const LOG_FORMAT_JSON: &str = "json";
+
+fn default_log_format() -> String {
+    LOG_FORMAT_TEXT.to_string()
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -241,7 +277,69 @@ pub struct P2pConfig {
     pub mesh_n: usize,
     pub mesh_n_high: usize,
     pub mesh_outbound_min: usize,
+    /// Maximum number of simultaneously ESTABLISHED inbound connections.
+    ///
+    /// This is the cap that actually bounds inbound exposure. The pre-existing
+    /// `MAX_PEERS = 128` bound applies only to the static peer LIST and does
+    /// NOT limit how many peers can connect to this node — a remote peer
+    /// opens a TCP connection to the listen address regardless of that list.
+    ///
+    /// Default is 64: comfortably above what the gossipsub mesh needs
+    /// (`mesh_n = 4`, `mesh_n_high = 8`, so a node participates in at most a
+    /// few dozen mesh slots) and above the 3-validator private-testnet
+    /// topology, while still bounding file-descriptor and memory growth
+    /// under a connection flood.
+    #[serde(default = "default_max_established_incoming")]
+    pub max_established_incoming: u32,
+    /// Maximum number of simultaneously ESTABLISHED outbound connections.
+    #[serde(default = "default_max_established_outgoing")]
+    pub max_established_outgoing: u32,
+    /// Maximum number of PENDING (not yet established) inbound connections.
+    ///
+    /// This bounds the accept backlog, which is what an unauthenticated
+    /// flood attacks: the attacker holds half-open connections open without
+    /// completing the noise/yamux handshake.
+    #[serde(default = "default_max_pending_incoming")]
+    pub max_pending_incoming: u32,
+    /// Maximum number of ESTABLISHED connections in TOTAL (both directions).
+    ///
+    /// Set in addition to the per-direction caps to prevent an eclipse
+    /// attack, where an attacker fills every inbound slot and the node ends
+    /// up with no outbound peers to hear the real network from.
+    #[serde(default = "default_max_established_total")]
+    pub max_established_total: u32,
+    /// Maximum number of ESTABLISHED connections from a SINGLE peer.
+    ///
+    /// Stops one peer from holding many connections and consuming the whole
+    /// budget.
+    #[serde(default = "default_max_established_per_peer")]
+    pub max_established_per_peer: u32,
 }
+
+fn default_max_established_incoming() -> u32 {
+    64
+}
+fn default_max_established_outgoing() -> u32 {
+    32
+}
+fn default_max_pending_incoming() -> u32 {
+    32
+}
+fn default_max_established_total() -> u32 {
+    128
+}
+fn default_max_established_per_peer() -> u32 {
+    8
+}
+
+/// The smallest inbound connection cap the node will accept.
+///
+/// A cap below this cannot serve the gossipsub mesh even in the 3-validator
+/// private-testnet topology: each node needs a few established inbound peers
+/// to hold mesh slots for the block/tx/state topics. Operators who set a
+/// smaller value get a loud startup failure rather than a silently wedged
+/// node that produces no blocks.
+pub const MIN_MAX_ESTABLISHED_INBOUND: u32 = 4;
 
 impl Default for P2pConfig {
     fn default() -> Self {
@@ -251,6 +349,11 @@ impl Default for P2pConfig {
             mesh_n: 4,                // Reduced from 8 to 4
             mesh_n_high: 8,           // Reduced from 16 to 8
             mesh_outbound_min: 2,     // Reduced from 4 to 2
+            max_established_incoming: default_max_established_incoming(),
+            max_established_outgoing: default_max_established_outgoing(),
+            max_pending_incoming: default_max_pending_incoming(),
+            max_established_total: default_max_established_total(),
+            max_established_per_peer: default_max_established_per_peer(),
         }
     }
 }
@@ -341,6 +444,7 @@ impl Default for Config {
                 enable_block_celebrations: false,
                 celebration_log_level: "info".to_string(),
                 celebration_throttle_per_min: None,
+                format: "text".to_string(),
             },
             p2p: P2pConfig::default(),
             rpc: RpcConfig {
@@ -586,6 +690,7 @@ impl Config {
                 enable_block_celebrations: true,
                 celebration_log_level: "info".to_string(),
                 celebration_throttle_per_min: Some(10),
+                format: "text".to_string(),
             },
             p2p: P2pConfig {
                 heartbeat_interval: 15000, // Longer intervals for free-tier
@@ -593,6 +698,14 @@ impl Config {
                 mesh_n: 2,
                 mesh_n_high: 4,
                 mesh_outbound_min: 1,
+                // Free-tier profile keeps the mesh tiny, so the connection
+                // caps can stay small too — but they must still exceed the
+                // mesh size, hence the same defaults as the standard profile.
+                max_established_incoming: default_max_established_incoming(),
+                max_established_outgoing: default_max_established_outgoing(),
+                max_pending_incoming: default_max_pending_incoming(),
+                max_established_total: default_max_established_total(),
+                max_established_per_peer: default_max_established_per_peer(),
             },
             rpc: RpcConfig {
                 address: "127.0.0.1:50051".to_string(),
@@ -698,6 +811,7 @@ impl Config {
                 enable_block_celebrations: false,
                 celebration_log_level: "error".to_string(),
                 celebration_throttle_per_min: Some(1),
+                format: "text".to_string(),
             },
             p2p: P2pConfig {
                 heartbeat_interval: 100, // Very fast heartbeat for rapid consensus (100ms)
@@ -705,6 +819,15 @@ impl Config {
                 mesh_n: 16,
                 mesh_n_high: 32,
                 mesh_outbound_min: 8,
+                // Performance profile uses a LARGER mesh (mesh_n_high = 32), so
+                // the connection caps are raised accordingly: the inbound cap
+                // must stay above the mesh size or gossipsub cannot fill its
+                // slots and the node drops out of the overlay.
+                max_established_incoming: 256,
+                max_established_outgoing: 128,
+                max_pending_incoming: 64,
+                max_established_total: 512,
+                max_established_per_peer: 16,
             },
             rpc: RpcConfig {
                 address: "127.0.0.1:50051".to_string(),
@@ -1084,6 +1207,68 @@ impl Config {
             ));
         }
 
+        // Log format must be one of the two supported values. Reject an
+        // unknown value rather than silently falling back to "text": a typo
+        // in this setting must not silently disable the structured logs an
+        // operator asked for (readiness checklist row P3.3.5).
+        if self.logging.format != LOG_FORMAT_TEXT && self.logging.format != LOG_FORMAT_JSON {
+            return Err(ConfigError::Validation(format!(
+                "logging.format must be '{}' or '{}' (got '{}')",
+                LOG_FORMAT_TEXT, LOG_FORMAT_JSON, self.logging.format
+            )));
+        }
+
+        // P2P connection caps (DoS hardening, checklist row P1.1.6).
+        //
+        // A cap that is too small cannot serve the gossipsub mesh: the node
+        // would silently fail to fill its mesh slots, stop receiving blocks
+        // and transactions, and wedge while still appearing to run. Fail
+        // loudly at startup instead of degrading quietly in production.
+        if self.p2p.max_established_incoming < MIN_MAX_ESTABLISHED_INBOUND {
+            return Err(ConfigError::Validation(format!(
+                "p2p.max_established_inbound must be >= {MIN_MAX_ESTABLISHED_INBOUND} (got {}) — \
+                 a smaller inbound cap cannot fill the gossipsub mesh and would wedge the node",
+                self.p2p.max_established_incoming
+            )));
+        }
+        if self.p2p.max_established_outgoing == 0 {
+            return Err(ConfigError::Validation(
+                "p2p.max_established_outgoing must be > 0 — the node dials peers to join the mesh"
+                    .to_string(),
+            ));
+        }
+        if self.p2p.max_pending_incoming == 0 {
+            return Err(ConfigError::Validation(
+                "p2p.max_pending_incoming must be > 0 — a zero accept backlog drops every inbound \
+                 connection"
+                    .to_string(),
+            ));
+        }
+        if self.p2p.max_established_per_peer == 0 {
+            return Err(ConfigError::Validation(
+                "p2p.max_established_per_peer must be > 0 — otherwise a single peer could hold \
+                 every connection slot"
+                    .to_string(),
+            ));
+        }
+        // The total cap must leave room for the per-direction caps to be
+        // meaningful, and must be at least the inbound cap (otherwise the
+        // total silently overrides it).
+        if self.p2p.max_established_total < self.p2p.max_established_incoming {
+            return Err(ConfigError::Validation(format!(
+                "p2p.max_established_total ({}) must be >= p2p.max_established_inbound ({})",
+                self.p2p.max_established_total, self.p2p.max_established_incoming
+            )));
+        }
+        // The inbound cap must not starve the mesh it is meant to serve.
+        if (self.p2p.max_established_incoming as usize) < self.p2p.mesh_n_high {
+            return Err(ConfigError::Validation(format!(
+                "p2p.max_established_inbound ({}) must be >= p2p.mesh_n_high ({}) — otherwise \
+                 gossipsub cannot fill its mesh and the node drops out of the overlay",
+                self.p2p.max_established_incoming, self.p2p.mesh_n_high
+            )));
+        }
+
         // Validate that paths don't contain dangerous characters
         let dangerous_chars = ['<', '>', '|', '&', ';', '`', '$'];
         for path in [
@@ -1241,6 +1426,160 @@ mod tests {
         );
     }
 
+    /// REGRESSION (checklist row P1.1.6): the default P2P connection caps
+    /// must be present, sane, and large enough to serve the gossipsub mesh
+    /// the node depends on.
+    ///
+    /// Before the fix there was NO inbound connection cap at all — only the
+    /// static `MAX_PEERS = 128` peer-list bound, which does not constrain
+    /// inbound connections at all.
+    #[test]
+    fn default_connection_caps_are_sane_and_cover_the_mesh() {
+        let p2p = P2pConfig::default();
+
+        assert!(
+            p2p.max_established_incoming > 0,
+            "an inbound connection cap must exist"
+        );
+        assert!(
+            p2p.max_established_incoming as usize >= p2p.mesh_n_high,
+            "the inbound cap ({}) must cover the gossipsub mesh size ({}) or the node drops out \
+             of the overlay",
+            p2p.max_established_incoming,
+            p2p.mesh_n_high
+        );
+        assert!(
+            p2p.max_established_total >= p2p.max_established_incoming,
+            "the total cap must not silently override the inbound cap"
+        );
+        assert!(
+            p2p.max_established_per_peer > 0,
+            "a single peer must not be able to hold every slot"
+        );
+        assert!(
+            p2p.max_pending_incoming > 0,
+            "the accept backlog must not be zero"
+        );
+
+        // The 3-validator private-testnet topology must fit comfortably:
+        // each node sees the other two, plus room for the mesh.
+        assert!(
+            p2p.max_established_incoming >= MIN_MAX_ESTABLISHED_INBOUND,
+            "the default inbound cap must serve the 3-node topology"
+        );
+    }
+
+    /// REGRESSION (checklist row P1.1.6): a connection cap that would starve
+    /// the gossipsub mesh must be REJECTED at startup, not accepted and
+    /// silently wedge the node.
+    #[test]
+    fn rejects_connection_caps_that_would_wedge_the_mesh() {
+        let mut config = Config::default();
+
+        // An inbound cap below the absolute floor.
+        config.p2p.max_established_incoming = MIN_MAX_ESTABLISHED_INBOUND - 1;
+        let err = config
+            .validate()
+            .expect_err("an inbound cap below the floor must be rejected");
+        assert!(
+            err.to_string().contains("max_established_inbound"),
+            "expected the inbound-cap error, got: {err}"
+        );
+
+        // An inbound cap that cannot cover the mesh size.
+        let mut config = Config::default();
+        config.p2p.max_established_incoming = 1;
+        config.p2p.mesh_n_high = 8;
+        let err = config
+            .validate()
+            .expect_err("an inbound cap below mesh_n_high must be rejected");
+        assert!(
+            err.to_string().contains("max_established_inbound"),
+            "expected the mesh-starvation error, got: {err}"
+        );
+
+        // A zero outbound cap: the node could never dial a peer.
+        let mut config = Config::default();
+        config.p2p.max_established_outgoing = 0;
+        let err = config
+            .validate()
+            .expect_err("a zero outbound cap must be rejected");
+        assert!(
+            err.to_string().contains("max_established_outgoing"),
+            "expected the outbound-cap error, got: {err}"
+        );
+
+        // A total cap below the inbound cap silently overrides it.
+        let mut config = Config::default();
+        config.p2p.max_established_total = 1;
+        let err = config
+            .validate()
+            .expect_err("a total cap below the inbound cap must be rejected");
+        assert!(
+            err.to_string().contains("max_established_total"),
+            "expected the total-cap error, got: {err}"
+        );
+
+        // The defaults themselves must validate.
+        let mut config = Config::default();
+        config.p2p.max_established_incoming = P2pConfig::default().max_established_incoming;
+        config
+            .validate()
+            .expect("the default connection caps must be valid");
+    }
+
+    /// REGRESSION: an existing config file that predates the connection-cap
+    /// fields must still load — the new fields carry serde defaults, so
+    /// operators are not forced to edit their config.toml on upgrade.
+    #[test]
+    fn legacy_config_without_connection_caps_still_loads() {
+        let temp_dir = tempdir().expect("tempdir");
+        let config_path = temp_dir.path().join("config.toml");
+
+        // Serialize the default config, then strip the new fields to emulate
+        // a config.toml written before the caps existed.
+        let serialized = toml::to_string(&Config::default()).unwrap();
+        let stripped: String = serialized
+            .lines()
+            .filter(|line| {
+                !line.starts_with("max_established_incoming")
+                    && !line.starts_with("max_established_outgoing")
+                    && !line.starts_with("max_pending_incoming")
+                    && !line.starts_with("max_established_total")
+                    && !line.starts_with("max_established_per_peer")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !stripped.contains("max_established_incoming"),
+            "the fixture must actually omit the new fields"
+        );
+        fs::write(&config_path, stripped).expect("write config");
+
+        let loaded = Config::load(config_path.to_str().unwrap()).expect("legacy config must load");
+        let defaults = P2pConfig::default();
+        assert_eq!(
+            loaded.p2p.max_established_incoming,
+            defaults.max_established_incoming
+        );
+        assert_eq!(
+            loaded.p2p.max_established_outgoing,
+            defaults.max_established_outgoing
+        );
+        assert_eq!(
+            loaded.p2p.max_pending_incoming,
+            defaults.max_pending_incoming
+        );
+        assert_eq!(
+            loaded.p2p.max_established_total,
+            defaults.max_established_total
+        );
+        assert_eq!(
+            loaded.p2p.max_established_per_peer,
+            defaults.max_established_per_peer
+        );
+    }
+
     #[test]
     fn round_trips_default_config_under_strict_schema() {
         let temp_dir = tempdir().expect("tempdir");
@@ -1358,6 +1697,19 @@ mod tests {
     /// — binding a public interface is a legitimate sentry/relay choice.
     /// This pins that decision so a future change to a hard error is a
     /// conscious one.
+    #[test]
+    fn rejects_unknown_log_format() {
+        let mut config = Config::default();
+        config.logging.format = "xml".to_string();
+        let err = config
+            .validate()
+            .expect_err("an unknown log format must be rejected");
+        assert!(
+            err.to_string().contains("logging.format"),
+            "expected the log-format error, got: {err}"
+        );
+    }
+
     #[test]
     fn public_admin_bind_warns_but_does_not_fail_validation() {
         let mut config = Config::default();

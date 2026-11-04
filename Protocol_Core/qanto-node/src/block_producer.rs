@@ -661,6 +661,7 @@ mod tests {
             enable_block_celebrations: false,
             celebration_log_level: "info".to_string(),
             celebration_throttle_per_min: Some(10),
+            format: "text".to_string(),
         };
 
         let saga_pallet = Arc::new(PalletSaga::new(
@@ -750,6 +751,7 @@ mod tests {
             enable_block_celebrations: false,
             celebration_log_level: "info".to_string(),
             celebration_throttle_per_min: Some(10),
+            format: "text".to_string(),
         };
 
         let saga_pallet = Arc::new(PalletSaga::new(
@@ -858,6 +860,7 @@ mod tests {
                 enable_block_celebrations: false,
                 celebration_log_level: "info".to_string(),
                 celebration_throttle_per_min: Some(10),
+                format: "text".to_string(),
             },
         };
         let miner = Arc::new(Miner::new(miner_config).expect("Failed to create miner"));

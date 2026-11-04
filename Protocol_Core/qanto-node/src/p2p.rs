@@ -152,6 +152,13 @@ pub struct NodeBehaviour {
     kademlia: KadBehaviour<MemoryStore>,
     // QDS request-response behaviour
     qds: RequestResponseBehaviour<QDSCodec>,
+    // Inbound/outbound connection caps (DoS hardening, checklist row P1.1.6).
+    //
+    // This behaviour has `ToSwarm = Infallible` — it never produces an
+    // event, it only DENIES connections that exceed the configured limits.
+    // It must be composed into the behaviour tree for the limits to apply
+    // (see the libp2p-connection-limits docs).
+    connection_limits: libp2p::connection_limits::Behaviour,
 }
 
 #[derive(Debug)]
@@ -175,6 +182,20 @@ impl From<KadEvent> for NodeBehaviourEvent {
 impl From<RequestResponseEvent<QDSRequest, QDSResponse>> for NodeBehaviourEvent {
     fn from(event: RequestResponseEvent<QDSRequest, QDSResponse>) -> Self {
         NodeBehaviourEvent::RequestResponse(event)
+    }
+}
+
+/// The connection-limits behaviour has `ToSwarm = Infallible`: it never
+/// produces an event, it only denies connections that exceed the configured
+/// caps. The derive macro still requires the behaviour's event type to be
+/// convertible into this crate's event enum, so provide the (unreachable)
+/// conversion.
+///
+/// `Infallible` cannot be constructed, so this arm is genuinely dead code —
+/// it exists purely to satisfy the `NetworkBehaviour` derive.
+impl From<Infallible> for NodeBehaviourEvent {
+    fn from(event: Infallible) -> Self {
+        match event {}
     }
 }
 
@@ -781,6 +802,24 @@ impl P2PServer {
             gossipsub: gossipsub_behaviour,
             kademlia: kademlia_behaviour,
             qds: qds_behaviour,
+            // Inbound/outbound connection caps (DoS hardening, checklist row
+            // P1.1.6). Without these, any remote peer can open connections
+            // to this node's listen address until file descriptors and
+            // memory are exhausted — the static `MAX_PEERS` peer-list bound
+            // does not constrain inbound connections at all.
+            connection_limits: libp2p::connection_limits::Behaviour::new(
+                libp2p::connection_limits::ConnectionLimits::default()
+                    .with_max_established_incoming(Some(config.p2p_settings.max_established_incoming))
+                    .with_max_established_outgoing(Some(config.p2p_settings.max_established_outgoing))
+                    .with_max_pending_incoming(Some(config.p2p_settings.max_pending_incoming))
+                    // The TOTAL cap is what prevents an eclipse attack: an
+                    // attacker that fills every inbound slot must not be
+                    // able to leave the node with no outbound peers.
+                    .with_max_established(Some(config.p2p_settings.max_established_total))
+                    .with_max_established_per_peer(Some(
+                        config.p2p_settings.max_established_per_peer,
+                    )),
+            ),
         };
 
         // Transport composition (custom, NOT SwarmBuilder::with_websocket —

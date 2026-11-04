@@ -151,34 +151,80 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     config.validate()?;
 
     // Initialize tracing (console + optional file) using config.logging.level
+    //
+    // The output FORMAT is selectable (readiness checklist row P3.3.5):
+    // "text" (default) is the historical human-readable output; "json" emits
+    // one structured JSON object per line, which is what a log aggregator
+    // (Loki, Elastic, a SIEM) needs to index the node's output. Previously
+    // the node could only emit plain text, so structured logging required a
+    // fragile regex scrape.
+    //
+    // The two formatters are DIFFERENT TYPES (`fmt::Layer` vs
+    // `fmt::Layer<..., Json>`), so the subscriber chain is built separately
+    // for each format rather than sharing one layer.
     let env_filter =
         EnvFilter::try_new(config.logging.level.clone()).unwrap_or_else(|_| EnvFilter::new("info"));
-    let console_layer = fmt::layer().with_target(true);
+    let log_format = config.logging.format.clone();
 
-    if let Some(ref log_path) = config.log_file_path {
-        if let Some(parent) = Path::new(log_path).parent() {
-            // Ensure parent directory exists for log file
-            let _ = create_dir_all(parent);
+    if log_format == crate::config::LOG_FORMAT_JSON {
+        // Structured JSON output.
+        let console_layer = fmt::layer().json().with_target(true);
+
+        if let Some(ref log_path) = config.log_file_path {
+            if let Some(parent) = Path::new(log_path).parent() {
+                // Ensure parent directory exists for log file
+                let _ = create_dir_all(parent);
+            }
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)?;
+            let file = Arc::new(Mutex::new(file));
+            let file_layer = fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_target(true)
+                .with_writer(move || LockedWriter { file: file.clone() });
+            tracing_subscriber::registry()
+                .with(env_filter)
+                .with(console_layer)
+                .with(file_layer)
+                .init();
+        } else {
+            tracing_subscriber::registry()
+                .with(env_filter)
+                .with(console_layer)
+                .init();
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)?;
-        let file = Arc::new(Mutex::new(file));
-        let file_layer = fmt::layer()
-            .with_ansi(false)
-            .with_target(true)
-            .with_writer(move || LockedWriter { file: file.clone() });
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(console_layer)
-            .with(file_layer)
-            .init();
     } else {
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(console_layer)
-            .init();
+        // Human-readable text output — the historical behaviour, unchanged.
+        let console_layer = fmt::layer().with_target(true);
+
+        if let Some(ref log_path) = config.log_file_path {
+            if let Some(parent) = Path::new(log_path).parent() {
+                // Ensure parent directory exists for log file
+                let _ = create_dir_all(parent);
+            }
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)?;
+            let file = Arc::new(Mutex::new(file));
+            let file_layer = fmt::layer()
+                .with_ansi(false)
+                .with_target(true)
+                .with_writer(move || LockedWriter { file: file.clone() });
+            tracing_subscriber::registry()
+                .with(env_filter)
+                .with(console_layer)
+                .with(file_layer)
+                .init();
+        } else {
+            tracing_subscriber::registry()
+                .with(env_filter)
+                .with(console_layer)
+                .init();
+        }
     }
 
     // Validate configuration addresses
