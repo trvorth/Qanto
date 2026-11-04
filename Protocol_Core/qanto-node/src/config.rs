@@ -429,7 +429,12 @@ fn default_max_pending_incoming() -> u32 {
     32
 }
 fn default_max_established_total() -> u32 {
-    128
+    // The readiness criterion for this row is "default <= 100 connections",
+    // so the TOTAL default must itself satisfy it. 96 is the largest total
+    // that is <= 100 while still leaving headroom above the 64-inbound and
+    // 32-outbound per-direction caps (64 + 32 = 96), so the total cap binds
+    // exactly when both directions are saturated.
+    96
 }
 fn default_max_established_per_peer() -> u32 {
     8
@@ -1702,6 +1707,65 @@ mod tests {
         assert_eq!(
             loaded.p2p.max_established_per_peer,
             defaults.max_established_per_peer
+        );
+    }
+
+    /// REGRESSION (readiness row P1.1.6): the criterion for this row is
+    /// "Max P2P connections configurable; default <= 100". The TOTAL default
+    /// must itself satisfy that bound — a per-direction cap of 64 inbound
+    /// does not make a 128-connection total compliant. This test pins the
+    /// documented default so a future change cannot silently push the total
+    /// back over the criterion while the row still claims PASS.
+    #[test]
+    fn default_connection_total_is_within_the_readiness_criterion() {
+        let defaults = P2pConfig::default();
+        assert!(
+            defaults.max_established_total <= 100,
+            "the readiness criterion requires a default of <= 100 connections; the total default \
+             is {}",
+            defaults.max_established_total
+        );
+        // The per-direction caps must also fit inside the total, or the total
+        // cap would be unsatisfiable.
+        assert!(
+            defaults.max_established_total >= defaults.max_established_incoming,
+            "the total cap must not be lower than the inbound cap"
+        );
+        assert!(
+            defaults.max_established_total >= defaults.max_established_outgoing,
+            "the total cap must not be lower than the outbound cap"
+        );
+    }
+
+    /// REGRESSION: an existing config file written before the JSON log-format
+    /// option existed must still load. `LoggingConfig` uses
+    /// `#[serde(deny_unknown_fields)]`, so a field without a default would
+    /// make every pre-existing config.toml fail to parse and stop the node
+    /// from starting.
+    #[test]
+    fn legacy_config_without_logging_format_still_loads() {
+        let temp_dir = tempdir().expect("tempdir");
+        let config_path = temp_dir.path().join("config.toml");
+
+        let serialized = toml::to_string(&Config::default()).unwrap();
+        let stripped: String = serialized
+            .lines()
+            .filter(|line| !line.starts_with("format"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !stripped.contains("format"),
+            "the fixture must actually omit the logging format field"
+        );
+        fs::write(&config_path, stripped).expect("write config");
+
+        let loaded = Config::load(config_path.to_str().unwrap())
+            .expect("a legacy config without logging.format must still load");
+        assert_eq!(loaded.logging.format, LOG_FORMAT_TEXT);
+        assert_eq!(
+            loaded.logging.format,
+            LoggingConfig::default().format,
+            "the fallback must be the documented default, not an empty string"
         );
     }
 

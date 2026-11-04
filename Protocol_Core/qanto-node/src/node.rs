@@ -3209,13 +3209,40 @@ async fn rate_limit_layer(
 /// type `Infallible` and lets this middleware return a well-formed HTTP
 /// error response instead of a service error.
 async fn api_timeout_middleware(req: HttpRequest<Body>, next: Next) -> axum::response::Response {
-    match timeout(API_REQUEST_TIMEOUT, next.run(req)).await {
+    api_timeout_with(next.run(req), API_REQUEST_TIMEOUT).await
+}
+
+/// The deadline-enforcement body of [`api_timeout_middleware`], with the
+/// deadline as a parameter so the behaviour can be tested without waiting
+/// the full 30 seconds.
+///
+/// The deadline is applied with `tokio::time::timeout`, which races the
+/// handler future against a sleep. Two consequences are worth stating:
+///
+/// 1. A handler that awaits (a slow async operation) IS cancelled when the
+///    deadline passes, and the request is failed closed with a 408. This is the
+///    resource-exhaustion protection the ceiling exists for.
+/// 2. A handler that BLOCKS the executor thread (a synchronous call, e.g.
+///    `QantoStorage::create_checkpoint`, which copies the data directory) is
+///    NOT preemptible by `tokio::time::timeout` — the timer cannot fire
+///    while the thread is blocked. Such a handler runs to completion. The
+///    ceiling therefore bounds ASYNC handler latency, not blocking work; the
+///    blocking checkpoint endpoint is bounded by the operator's patience and
+///    the checkpoint task's own schedule instead.
+async fn api_timeout_with<F>(
+    handler: F,
+    deadline: std::time::Duration,
+) -> axum::response::Response
+where
+    F: std::future::Future<Output = axum::response::Response>,
+{
+    match timeout(deadline, handler).await {
         Ok(response) => response,
         Err(_elapsed) => {
-            warn!("API request exceeded the {API_REQUEST_TIMEOUT:?} timeout");
+            warn!("API request exceeded the {deadline:?} timeout");
             (
                 StatusCode::REQUEST_TIMEOUT,
-                format!("API request timed out after {API_REQUEST_TIMEOUT:?}"),
+                format!("API request timed out after {deadline:?}"),
             )
                 .into_response()
         }
@@ -6777,5 +6804,63 @@ mod explorer_tests {
         let (avg, median) = explorer_latency_stats(vec![900, 100, 500, 300, 700]);
         assert_eq!(avg, Some(500.0));
         assert_eq!(median, Some(500.0));
+    }
+}
+
+/// Tests for the HTTP API request-timeout ceiling (readiness row P1.1.5).
+#[cfg(test)]
+mod api_timeout_tests {
+    use std::time::Duration;
+
+    use super::{api_timeout_with, API_REQUEST_TIMEOUT};
+    use axum::{body::Body, http::StatusCode};
+
+    /// The ceiling must actually be 30 seconds — the documented value the
+    /// readiness row cites.
+    #[test]
+    fn api_request_timeout_is_thirty_seconds() {
+        assert_eq!(API_REQUEST_TIMEOUT, Duration::from_secs(30));
+    }
+
+    /// A handler that finishes INSIDE the deadline is passed through
+    /// untouched — the ceiling must not interfere with ordinary requests.
+    #[tokio::test]
+    async fn a_fast_handler_is_not_affected() {
+        let response = api_timeout_with(
+            async { axum::response::Response::new(Body::empty()) },
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// A handler that EXCEEDS the deadline is failed CLOSED with 408 — the
+    /// connection and its task are released instead of hanging forever.
+    ///
+    /// The production deadline is 30 s, so this test drives the SAME helper
+    /// with a short deadline: the behaviour under test is the real fail-closed
+    /// path, not a re-implementation of it.
+    #[tokio::test]
+    async fn a_handler_that_exceeds_the_deadline_is_failed_closed_with_408() {
+        const SHORT_DEADLINE: Duration = Duration::from_millis(150);
+
+        let response = api_timeout_with(
+            async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                axum::response::Response::new(Body::empty())
+            },
+            SHORT_DEADLINE,
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains("timed out"),
+            "the 408 body must explain the timeout, got: {:?}",
+            String::from_utf8_lossy(&body)
+        );
     }
 }

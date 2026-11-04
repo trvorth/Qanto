@@ -371,14 +371,29 @@ impl WalletService for RpcService {
 ///
 /// Mirrors the 30 s deadline applied to the plain HTTP API so that no
 /// gRPC endpoint can hang indefinitely. Applied at the transport level via
-/// [`tonic::transport::Server::timeout`], which wraps every request handler
-/// (unary *and* streaming) in this crate.
+/// [`tonic::transport::Server::timeout`].
 ///
-/// Note: this crate exposes two long-lived server-streaming RPCs
-/// (`subscribe_balance` and `subscribe_transactions_by_address`). The
-/// builder-level deadline applies to those streams too; callers that need
-/// indefinite subscriptions must reconnect. See the crate-level note in
-/// [`start`].
+/// # Scope: handler setup, not stream lifetime
+///
+/// tonic implements this as its `GrpcTimeout` layer, whose
+/// `ResponseFuture::poll` polls the INNER service future FIRST and only
+/// falls through to the deadline when that future is still pending. A
+/// server-streaming handler returns its response head immediately (the
+/// body streams afterwards), so the inner future resolves at once and the
+/// deadline never engages for the STREAM itself.
+///
+/// This crate exposes two long-lived server-streaming RPCs
+/// (`subscribe_balance` and `subscribe_transactions_by_address`), and two
+/// real clients depend on them (`qanto-desktop-wallet/src-tauri/src/tx.rs`
+/// and `qantowallet`). If the deadline DID cancel them, every subscription
+/// would silently die after 30 s. It does not — proven by
+/// `server_timeout_does_not_cancel_a_long_lived_stream`, which runs a
+/// server with a 1 s timeout and asserts the client still receives a
+/// stream item well after that deadline.
+///
+/// The deadline therefore bounds how long a handler may take to START
+/// responding, which is exactly the resource-exhaustion concern it exists
+/// to address.
 pub const GRPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum size in bytes of a single decoded (inbound) gRPC message.
@@ -401,12 +416,13 @@ pub const GRPC_MAX_ENCODING_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 /// # Timeouts and message sizes
 ///
 /// Every request handler is wrapped in [`GRPC_REQUEST_TIMEOUT`] (30 s) via
-/// [`tonic::transport::Server::timeout`]. This applies to *all* RPCs in this
-/// crate, including the two long-lived server-streaming RPCs
-/// `subscribe_balance` and `subscribe_transactions_by_address`: a subscription
-/// that runs longer than 30 s is cancelled by the deadline and the client must
-/// reconnect. This matches the HTTP API's 30 s ceiling and avoids unbounded
-/// handler lifetimes; per-RPC deadline overrides are intentionally not used.
+/// [`tonic::transport::Server::timeout`]. The deadline bounds how long a
+/// handler may take to START responding; it does NOT bound the lifetime of
+/// the two long-lived server-streaming RPCs `subscribe_balance` and
+/// `subscribe_transactions_by_address`, because a streaming handler returns
+/// its response head immediately and the deadline therefore never engages
+/// for the stream body. See [`GRPC_REQUEST_TIMEOUT`] for the mechanism and
+/// `server_timeout_does_not_cancel_a_long_lived_stream` for the proof.
 ///
 /// Inbound/outbound messages are capped at
 /// [`GRPC_MAX_DECODING_MESSAGE_SIZE`] / [`GRPC_MAX_ENCODING_MESSAGE_SIZE`]
@@ -635,5 +651,99 @@ mod tests {
                     .max_decoding_message_size(GRPC_MAX_DECODING_MESSAGE_SIZE)
                     .max_encoding_message_size(GRPC_MAX_ENCODING_MESSAGE_SIZE),
             );
+    }
+
+    /// REGRESSION: the server-wide request timeout must NOT terminate a
+    /// long-lived server-streaming subscription.
+    ///
+    /// `Server::timeout` installs tonic's `GrpcTimeout` layer, whose
+    /// `ResponseFuture::poll` checks the INNER future FIRST and only falls
+    /// through to the sleep when the inner future is still pending. A
+    /// server-streaming handler returns its response head IMMEDIATELY (the
+    /// body streams afterwards), so the inner future resolves at once and the
+    /// timeout never engages — the subscription is not cancelled.
+    ///
+    /// This matters because two real clients depend on these streams
+    /// (`qanto-desktop-wallet/src-tauri/src/tx.rs` uses
+    /// `subscribe_transactions_by_address`; `qantowallet` uses
+    /// `subscribe_balance`). If the timeout DID cancel them, every
+    /// subscription would silently die after 30 s and the wallet would stop
+    /// showing live updates — a liveness defect introduced by the timeout
+    /// meant to add one.
+    ///
+    /// The test uses a SHORT timeout (1s) so the whole thing runs in
+    /// seconds, and asserts the client still receives a stream item well
+    /// AFTER that deadline.
+    #[tokio::test]
+    async fn server_timeout_does_not_cancel_a_long_lived_stream() {
+        use tokio::net::TcpListener;
+
+        let backend = Arc::new(TestBackend::new(0, (0, 0)));
+        let svc = RpcService::new(backend.clone());
+
+        // Bind an ephemeral port so the test never collides with a running
+        // node's gRPC listener.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+
+        // A 1s server timeout: if it applied to the stream, the client would
+        // be disconnected at ~1s instead of receiving the item at ~1.2s.
+        const TEST_STREAM_TIMEOUT: Duration = Duration::from_secs(1);
+
+        let router = tonic::transport::Server::builder()
+            .timeout(TEST_STREAM_TIMEOUT)
+            .add_service(
+                QantoRpcServer::new(svc)
+                    .max_decoding_message_size(GRPC_MAX_DECODING_MESSAGE_SIZE)
+                    .max_encoding_message_size(GRPC_MAX_ENCODING_MESSAGE_SIZE),
+            );
+
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+            let _ = router
+                .serve_with_incoming_shutdown(incoming, async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+
+        // Let the server come up.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let mut client =
+            generated::qanto_rpc_client::QantoRpcClient::connect(format!("http://{addr}"))
+                .await
+                .expect("gRPC client connect");
+
+        let mut stream = client
+            .subscribe_balance(generated::SubscribeBalanceRequest {
+                address_filter: String::new(),
+            })
+            .await
+            .expect("subscribe_balance must be accepted")
+            .into_inner();
+
+        // Push an update AFTER the server timeout has already elapsed. If the
+        // timeout cancelled the stream, this send would arrive on a dead
+        // stream and the recv below would error instead of yielding the item.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        backend
+            .balance_sender
+            .send(BalanceUpdate {
+                address: "a".repeat(64),
+                base_units: "42".to_string(),
+                timestamp: 0,
+            })
+            .expect("send balance update");
+
+        let received = tokio::time::timeout(Duration::from_secs(5), stream.message())
+            .await
+            .expect("stream item must arrive within 5s")
+            .expect("stream must not error")
+            .expect("stream must yield a message");
+        assert_eq!(received.base_units, "42");
+
+        let _ = stop_tx.send(());
     }
 }

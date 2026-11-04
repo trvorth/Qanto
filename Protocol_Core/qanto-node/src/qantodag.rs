@@ -10234,23 +10234,63 @@ mod bridge_gate_ordering_tests {
     /// (SCORECARD domain 4: "a consensus rule must be a pure function of
     /// height ... never of node-local mutable state").
     ///
-    /// This test pins the property directly: mutating the node-local SAGA
-    /// rule to an arbitrary value must NOT change the subsidy that consensus
-    /// uses, so both nodes continue to agree on block validity.
+    /// This test drives the REAL consensus path (`is_valid_block`), not just
+    /// the constant accessor. A block is built whose declared reward is the
+    /// PROTOCOL subsidy, then the node-local SAGA rule is diverged to a
+    /// wildly different value. The block must STILL validate: if any
+    /// consensus site still read the node-local rule, the validator would
+    /// compute a different expected reward and reject the block — which is
+    /// exactly the split this fix prevents. A test that only asserted
+    /// `base_block_subsidy_base_units() == CONSTANT` could not detect a
+    /// partial fix where one call site still read SAGA.
     #[tokio::test]
     async fn block_subsidy_is_independent_of_node_local_governance_state() {
         let dag = QantoDAG::new_dummy_for_verification();
-
-        // The subsidy consensus uses is the protocol constant.
         let protocol_subsidy = base_block_subsidy_base_units();
+
+        // --- Build a coinbase-only block whose reward is the PROTOCOL subsidy.
+        let mut genesis = QantoBlock::new_test_block("subsidy-genesis".to_string());
+        genesis.chain_id = 0;
+        genesis.height = 0;
+        dag.blocks.insert(genesis.id.clone(), genesis.clone());
+        dag.tips.entry(0).or_default().insert(genesis.id.clone());
+
+        let mut block = QantoBlock::new_test_block("subsidy-test".to_string());
+        block.height = 1;
+        block.difficulty = GENESIS_DIFFICULTY as u64;
+        block.parents = vec![genesis.id.clone()];
+        block.state_parent = genesis.id;
+        let (_pk, sk) = generate_pq_keypair(None).expect("test PQ keypair");
+        let validator_id = block.bind_test_signer(&sk, 0).expect("bind test signer");
+        block.id.clear();
+        block.signature = QuantumResistantSignature::default();
+        // Real PoW, mirroring the production mine-then-seal flow.
+        let target = Miner::calculate_target_from_difficulty(
+            (GENESIS_DIFFICULTY / crate::difficulty_retarget::SLOW_START_DIVISOR) as u64,
+        );
+        let mut mined = false;
+        for nonce in 0u64..50_000_000 {
+            block.nonce = nonce;
+            let pow_hash = block.hash_for_pow();
+            if Miner::hash_meets_target(pow_hash.as_bytes(), &target) {
+                mined = true;
+                break;
+            }
+        }
+        assert!(mined, "test must find a nonce satisfying the PoW target");
+        block.seal(&sk).expect("seal after mining");
+        dag.validators.insert(validator_id, 50_000_000_000);
+        let utxos: Arc<RwLock<HashMap<String, UTXO>>> = Arc::new(RwLock::new(HashMap::new()));
+
+        // The block declares the PROTOCOL subsidy (the coinbase amount the
+        // producer computes from `base_block_subsidy_base_units()`).
         assert_eq!(
-            protocol_subsidy,
-            qanto_consensus_primitives::consensus_parameters::BASE_BLOCK_SUBSIDY_BASE_UNITS
+            block.reward, protocol_subsidy,
+            "the test block must declare the protocol subsidy"
         );
 
-        // Simulate a node that had enacted a governance proposal changing the
-        // subsidy in its LOCAL (unpersisted) rule map — exactly the state a
-        // node would hold after `tally_proposals` ran with a mutated rule.
+        // --- Diverge the node-local governance rule, as a node that had
+        // enacted a subsidy-changing vote would hold.
         dag.saga.economy.epoch_rules.write().await.insert(
             "base_block_subsidy".to_string(),
             crate::saga::EpochRule {
@@ -10259,16 +10299,8 @@ mod bridge_gate_ordering_tests {
             },
         );
 
-        // Consensus must be unaffected: the subsidy is still the protocol
-        // constant, so every node computes the same expected reward.
-        assert_eq!(
-            base_block_subsidy_base_units(),
-            protocol_subsidy,
-            "node-local governance state must not influence the consensus subsidy"
-        );
-
-        // And the local rule genuinely differs from the protocol value, so
-        // the assertion above is not vacuous.
+        // The local rule genuinely differs from the protocol value, so the
+        // assertion below is not vacuous.
         let local_value = dag
             .saga
             .economy
@@ -10286,6 +10318,19 @@ mod bridge_gate_ordering_tests {
             (local_value as u128).saturating_mul(crate::QANTO_SCALE),
             protocol_subsidy,
             "the divergent local value must differ from the protocol subsidy"
+        );
+
+        // --- The consensus path must be UNAFFECTED: the block still validates.
+        //
+        // Before the fix, the validator read the diverged local rule, computed
+        // an expected reward of 999 QAN instead of 100 QAN, and REJECTED this
+        // block — the split, observable at the validation gate.
+        let res = dag.is_valid_block(&block, &utxos).await;
+        assert!(
+            res.is_ok(),
+            "a node-local governance change must not affect block validity; the validator must \
+             compute the expected reward from the protocol constant. Got: {:?}",
+            res.err()
         );
     }
 
