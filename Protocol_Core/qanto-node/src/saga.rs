@@ -4215,10 +4215,35 @@ impl PalletSaga {
     /// move within one order of magnitude of its genesis value, but cannot
     /// be set to zero (which would silently disable issuance) nor to an
     /// absurd multiple.
-    fn mutable_rule_bounds() -> HashMap<String, (f64, f64)> {
+    /// `pub(crate)` so the consensus-purity regression test in `qantodag.rs`
+    /// can assert that no consensus-visible rule is governance-mutable.
+    pub(crate) fn mutable_rule_bounds() -> HashMap<String, (f64, f64)> {
         let mut m = HashMap::new();
         // Monetary policy
-        m.insert("base_block_subsidy".to_string(), (1.0, 1000.0));
+        //
+        // CONSENSUS-VISIBLE RULES ARE NOT GOVERNANCE-MUTABLE.
+        //
+        // `base_block_subsidy` gates block VALIDITY: `is_valid_block` rejects
+        // any block whose declared reward does not equal
+        // `total_fees + base_block_subsidy`. The consensus path therefore
+        // reads the pure protocol constant
+        // `qanto_consensus_primitives::consensus_parameters::BASE_BLOCK_SUBSIDY_BASE_UNITS`
+        // and never this map.
+        //
+        // It is deliberately ABSENT from this whitelist. While it was present,
+        // `tally_proposals` could write a per-node `f64` into the map, and
+        // because the map is neither persisted nor chain-derived, two nodes
+        // could hold different subsidy values for the same height and reject
+        // each other's blocks — a consensus split of the same class as the
+        // 2026-10-10 h=72,081 wedge (SCORECARD domain 4). Changing the
+        // subsidy is now an explicit protocol change (QIP/QCP), not a
+        // governance vote.
+        //
+        // The `base_reward` rule below is a DIFFERENT rule (SAGA's dynamic
+        // reward model) and is likewise not consensus-visible: it is read
+        // only by `calculate_dynamic_reward`, which the live accept path
+        // does not use.
+        //
         // Governance mechanics
         m.insert("proposal_vote_threshold".to_string(), (10.0, 1000.0));
         m.insert("council_size".to_string(), (1.0, 21.0));

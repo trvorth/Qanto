@@ -33,6 +33,49 @@ pub enum SchemaVersion {
 /// genesis.
 pub const ACTIVATION_HEIGHT: u64 = 1;
 
+/// Fixed-point scale used by QANTO amounts: 1e9 base units == 1 QAN.
+pub const QANTO_SCALE: u128 = 1_000_000_000;
+
+/// The base block subsidy, in QAN (whole units), as a PURE FUNCTION of the
+/// protocol — never of node-local state.
+///
+/// # Why this constant exists (consensus-purity fix)
+///
+/// The block reward used to be read from
+/// `saga.economy.epoch_rules["base_block_subsidy"]`, a node-local, in-memory
+/// `f64` map that the SAGA governance tally mutates directly (`tally_proposals`
+/// writes `rule.value = *new_value` on an enacted `UpdateRule` proposal). That
+/// map is:
+///
+/// 1. **not persisted** — it is rebuilt from defaults on every restart, so a
+///    node that had enacted a subsidy change reverts to the default while peers
+///    keep the changed value;
+/// 2. **not chain-derived** — the value is never committed to a block, so two
+///    nodes can hold different values for the same height;
+/// 3. **f64** — the value was truncated by `as u128` on the way into the reward
+///    arithmetic, so it was neither exact nor portable.
+///
+/// Because the subsidy gates block VALIDITY (`is_valid_block` compares
+/// `block.reward` against `total_fees + base_subsidy`), any divergence
+/// between nodes makes them reject each other's blocks — a consensus split.
+/// This is the same defect class as the 2026-10-10 h=72,081 chain wedge
+/// recorded in `Docs/SCORECARD.md` domain 4, where a consensus rule read
+/// node-local mutable state instead of being a pure function of the block.
+///
+/// The subsidy is therefore now a protocol constant. Changing it is a
+/// consensus change and must go through a QIP/QCP that changes this constant
+/// (and, for a live network, an activation height) — exactly like every other
+/// consensus parameter in this module.
+pub const BASE_BLOCK_SUBSIDY_QAN: u128 = 100;
+
+/// The base block subsidy in base units (1e9 = 1 QAN), as a pure function of
+/// the protocol.
+///
+/// This is the ONLY subsidy value that consensus paths may use. Do not read
+/// it from node-local governance state; see [`BASE_BLOCK_SUBSIDY_QAN`] for
+/// the full rationale.
+pub const BASE_BLOCK_SUBSIDY_BASE_UNITS: u128 = BASE_BLOCK_SUBSIDY_QAN * QANTO_SCALE;
+
 /// Check if V2 consensus rules are active for the given height and parameters.
 /// Returns true only when ACTIVATION_HEIGHT > 0, height >= ACTIVATION_HEIGHT,
 /// and params.version == V2.

@@ -86,6 +86,33 @@ pub const CONTRACT_ADDRESS: &str =
     "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394";
 pub const INITIAL_BLOCK_REWARD: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN; // 50 QAN in base units
 const TEMPORAL_CONSENSUS_WINDOW: u64 = 600;
+
+/// The base block subsidy, in base units, as a PURE FUNCTION of the protocol.
+///
+/// This is the single source of truth for the subsidy on BOTH the producer
+/// side (`create_candidate_block`) and the validator side (`is_valid_block`).
+///
+/// # Consensus purity
+///
+/// The subsidy used to be read from
+/// `saga.economy.epoch_rules["base_block_subsidy"]` — a node-local, in-memory,
+/// `f64` map that the SAGA governance tally mutates directly and that is NOT
+/// persisted and NOT chain-derived. Because the subsidy gates block VALIDITY
+/// (`is_valid_block` rejects a block whose `reward != total_fees +
+/// base_subsidy`), two nodes holding different subsidy values for the same
+/// height reject each other's blocks: a consensus split. That is the same
+/// defect class as the 2026-10-10 h=72,081 chain wedge recorded in
+/// `Docs/SCORECARD.md` domain 4 (a consensus rule that read node-local mutable
+/// state instead of being a pure function of the block).
+///
+/// The value now lives in
+/// `qanto_consensus_primitives::consensus_parameters::BASE_BLOCK_SUBSIDY_BASE_UNITS`,
+/// so changing it is an explicit protocol change (QIP/QCP) rather than an
+/// invisible per-node divergence.
+#[inline]
+pub const fn base_block_subsidy_base_units() -> u128 {
+    qanto_consensus_primitives::consensus_parameters::BASE_BLOCK_SUBSIDY_BASE_UNITS
+}
 const MAX_BLOCKS_PER_MINUTE: u64 = 32 * 60;
 const MIN_VALIDATOR_STAKE: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN;
 const CACHE_SIZE: usize = 10_000; // Increased cache size for better performance
@@ -3215,15 +3242,17 @@ impl QantoDAG {
                 "Block reward is lower than the transferred fee total".to_string(),
             )
         })?;
-        // Allow non-zero subsidy up to the configured base_block_subsidy
-        let base_subsidy_for_check = {
-            let rules = self.saga.economy.epoch_rules.read().await;
-            rules
-                .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| {
-                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
-                })
-        };
+        // Allow non-zero subsidy up to the protocol's base block subsidy.
+        //
+        // CONSENSUS PURITY: this MUST be a pure function of the protocol, not
+        // of node-local governance state. It previously read
+        // `saga.economy.epoch_rules["base_block_subsidy"]` — an in-memory,
+        // non-persisted, f64 map that the SAGA governance tally mutates
+        // directly. Two nodes could therefore hold different subsidy values
+        // for the same height and reject each other's blocks (the same
+        // defect class as the 2026-10-10 h=72,081 wedge). See
+        // `qanto_consensus_primitives::consensus_parameters::BASE_BLOCK_SUBSIDY_BASE_UNITS`.
+        let base_subsidy_for_check = base_block_subsidy_base_units();
         if subsidy > base_subsidy_for_check {
             return Err(QantoDAGError::InvalidBlock(format!(
                 "Block subsidy {subsidy} exceeds maximum allowed {base_subsidy_for_check}"
@@ -3247,14 +3276,10 @@ impl QantoDAG {
         // The block reward is newly minted QAN that appears as credit
         // in the coinbase transaction without a corresponding debit. Allow
         // the imbalance up to the full block reward (fees + subsidy).
-        let base_subsidy = {
-            let rules = self.saga.economy.epoch_rules.read().await;
-            rules
-                .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| {
-                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
-                })
-        };
+        //
+        // CONSENSUS PURITY: pure protocol constant, never node-local state.
+        // See `base_block_subsidy_base_units` for the full rationale.
+        let base_subsidy = base_block_subsidy_base_units();
         let max_surplus = total_fees.saturating_add(base_subsidy);
         let credit_surplus = total_credits.saturating_sub(total_debits);
         if credit_surplus > max_surplus {
@@ -4331,14 +4356,13 @@ impl QantoDAG {
         // ensures miners are compensated for security work even when the
         // mempool is empty, and it is calibrated to match the long-run
         // emission schedule (halving period).
-        let base_subsidy = {
-            let rules = self.saga.economy.epoch_rules.read().await;
-            rules
-                .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| {
-                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
-                })
-        };
+        //
+        // CONSENSUS PURITY: the subsidy is a pure protocol constant. It used
+        // to be read from `saga.economy.epoch_rules["base_block_subsidy"]` —
+        // node-local, in-memory, f64 governance state — so a producer and a
+        // validator could disagree on the reward and reject each other's
+        // blocks. See `base_block_subsidy_base_units` for the full rationale.
+        let base_subsidy = base_block_subsidy_base_units();
         let reward = total_fees.saturating_add(base_subsidy);
 
         // Generate proper homomorphic encryption keys for coinbase output
@@ -4848,15 +4872,14 @@ impl QantoDAG {
                 })
             })?;
 
-        // Base block subsidy from SAGA epoch rules (testnet: 100 QAN/block)
-        let base_subsidy = {
-            let rules = self.saga.economy.epoch_rules.read().await;
-            rules
-                .get("base_block_subsidy")
-                .map_or(crate::QANTO_SCALE * 100, |r| {
-                    (r.value as u128).saturating_mul(crate::QANTO_SCALE)
-                })
-        };
+        // Base block subsidy from the protocol constants (testnet: 100 QAN/block).
+        //
+        // CONSENSUS PURITY: this is the VALIDATOR side of the reward check
+        // (`block.reward != expected_reward_total` below). It must equal the
+        // PRODUCER side exactly, so both read the same pure protocol constant
+        // rather than node-local governance state. See
+        // `base_block_subsidy_base_units` for the full rationale.
+        let base_subsidy = base_block_subsidy_base_units();
         let expected_reward_total = total_fees.saturating_add(base_subsidy);
 
         debug!(
@@ -10102,6 +10125,95 @@ mod bridge_gate_ordering_tests {
             res.is_ok(),
             "coinbase-only block must still pass the kind gates, got: {:?}",
             res.err()
+        );
+    }
+
+    /// REGRESSION (consensus purity): the base block subsidy must be a pure
+    /// function of the protocol, never of node-local governance state.
+    ///
+    /// The subsidy gates block VALIDITY — `is_valid_block` rejects any block
+    /// whose declared reward does not equal `total_fees + base_subsidy`. It
+    /// used to be read from `saga.economy.epoch_rules["base_block_subsidy"]`,
+    /// an in-memory, non-persisted, `f64` map that the SAGA governance tally
+    /// mutates directly. Because that map is neither persisted nor
+    /// chain-derived, two nodes could hold DIFFERENT subsidy values for the
+    /// same height and therefore reject each other's blocks — a consensus
+    /// split of the same class as the 2026-10-10 h=72,081 chain wedge
+    /// (SCORECARD domain 4: "a consensus rule must be a pure function of
+    /// height ... never of node-local mutable state").
+    ///
+    /// This test pins the property directly: mutating the node-local SAGA
+    /// rule to an arbitrary value must NOT change the subsidy that consensus
+    /// uses, so both nodes continue to agree on block validity.
+    #[tokio::test]
+    async fn block_subsidy_is_independent_of_node_local_governance_state() {
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        // The subsidy consensus uses is the protocol constant.
+        let protocol_subsidy = base_block_subsidy_base_units();
+        assert_eq!(
+            protocol_subsidy,
+            qanto_consensus_primitives::consensus_parameters::BASE_BLOCK_SUBSIDY_BASE_UNITS
+        );
+
+        // Simulate a node that had enacted a governance proposal changing the
+        // subsidy in its LOCAL (unpersisted) rule map — exactly the state a
+        // node would hold after `tally_proposals` ran with a mutated rule.
+        dag.saga.economy.epoch_rules.write().await.insert(
+            "base_block_subsidy".to_string(),
+            crate::saga::EpochRule {
+                value: 999.0,
+                description: "node-local divergence attempt".to_string(),
+            },
+        );
+
+        // Consensus must be unaffected: the subsidy is still the protocol
+        // constant, so every node computes the same expected reward.
+        assert_eq!(
+            base_block_subsidy_base_units(),
+            protocol_subsidy,
+            "node-local governance state must not influence the consensus subsidy"
+        );
+
+        // And the local rule genuinely differs from the protocol value, so
+        // the assertion above is not vacuous.
+        let local_value = dag
+            .saga
+            .economy
+            .epoch_rules
+            .read()
+            .await
+            .get("base_block_subsidy")
+            .map(|r| r.value)
+            .unwrap_or_default();
+        assert_eq!(
+            local_value, 999.0,
+            "test must actually diverge the node-local rule for this to be meaningful"
+        );
+        assert_ne!(
+            (local_value as u128).saturating_mul(crate::QANTO_SCALE),
+            protocol_subsidy,
+            "the divergent local value must differ from the protocol subsidy"
+        );
+    }
+
+    /// REGRESSION (consensus purity): a governance vote must NOT be able to
+    /// enact a change to the consensus-visible subsidy.
+    ///
+    /// `base_block_subsidy` was previously in
+    /// `PalletSaga::mutable_rule_bounds()`, which is the whitelist
+    /// `tally_proposals` consults before writing an `UpdateRule` proposal
+    /// into the live rule map. Because the map is node-local and
+    /// non-persisted, enacting such a proposal is what made the consensus
+    /// split possible in the first place. The subsidy is now a
+    /// protocol constant, so the rule must NOT be governance-mutable.
+    #[tokio::test]
+    async fn consensus_visible_subsidy_is_not_governance_mutable() {
+        let bounds = PalletSaga::mutable_rule_bounds();
+        assert!(
+            !bounds.contains_key("base_block_subsidy"),
+            "base_block_subsidy gates block validity and must not be governance-mutable; a \
+             per-node enactment would let nodes disagree on valid rewards"
         );
     }
 }
