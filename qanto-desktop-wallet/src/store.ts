@@ -291,10 +291,12 @@ export const { clearSessionError, clearMnemonic } = sessionSlice.actions;
 function formatBaseUnitsToQNTO(baseUnits: string): string {
   const smallestUnits = 1_000_000_000n;
   const raw = BigInt(baseUnits);
-  const intPart = raw / smallestUnits;
-  const frac9 = raw % smallestUnits;
+  const intPart = (raw / smallestUnits).toString();
+  const frac9 = (raw % smallestUnits).toString().padStart(9, "0");
+  // Group thousands so a 10-billion-QNTO balance stays readable.
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-  return `${intPart.toString()}.${frac9.toString().padStart(9, "0")} QNTO`;
+  return `${grouped}.${frac9} QNTO`;
 }
 
 export const refreshBalance = createAsyncThunk<

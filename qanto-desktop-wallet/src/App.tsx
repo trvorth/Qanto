@@ -11,6 +11,7 @@ import {
 } from "./store";
 import Onboarding from "./Onboarding";
 import WorkersView from "./WorkersView";
+import MinerTerminal from "./MinerTerminal";
 import { QantoLogo } from "./Logo";
 import {
   NODE_PRESETS,
@@ -39,6 +40,7 @@ type NavKey =
   | "receive"
   | "transactions"
   | "mining"
+  | "terminal"
   | "network"
   | "pipeline"
   | "simulation"
@@ -472,6 +474,37 @@ function IconMiner(active: boolean) {
   );
 }
 
+function IconTerminal(active: boolean) {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={active ? "nav-icon nav-icon-active" : "nav-icon"}
+    >
+      <rect
+        x="3"
+        y="4.5"
+        width="18"
+        height="15"
+        rx="2.4"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M7 9.4 9.9 12 7 14.6"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path d="M12.2 15h4.6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconNetwork(active: boolean) {
   return (
     <svg
@@ -698,6 +731,9 @@ function Overview({ recentTransactions, onNavigate }: OverviewProps) {
   const totalNumber = effectiveBalance.total.replace(/\s*QNTO$/, "");
   const availableNumber = effectiveBalance.available.replace(/\s*QNTO$/, "");
   const pendingNumber = effectiveBalance.pending.replace(/\s*QNTO$/, "");
+  // Split the hero amount so the integer stays large and the 9-decimal tail
+  // renders smaller — otherwise a 10-billion-QNTO balance clips in the card.
+  const [balanceInt, balanceFrac] = totalNumber.split(".");
 
   const spark = useMemo(() => {
     if (blocks.length < 2) return null;
@@ -808,7 +844,12 @@ function Overview({ recentTransactions, onNavigate }: OverviewProps) {
               <span className="badge badge-info">QNTO</span>
             )}
           </div>
-          <div className="hero-amount">{totalNumber}</div>
+          <div className="hero-amount">
+            <span className="hero-amount-int">{balanceInt}</span>
+            {balanceFrac !== undefined ? (
+              <span className="hero-amount-frac">.{balanceFrac}</span>
+            ) : null}
+          </div>
           <div className="hero-split">
             <div>
               <span>Available</span>
@@ -1234,9 +1275,10 @@ function parseQntoToBaseUnits(amount: string): bigint | null {
 function formatBaseUnitsToQNTO(baseUnits: string): string {
   const smallestUnits = 1_000_000_000n;
   const raw = BigInt(baseUnits);
-  const intPart = raw / smallestUnits;
-  const frac9 = raw % smallestUnits;
-  return `${intPart.toString()}.${frac9.toString().padStart(9, "0")} QNTO`;
+  const intPart = (raw / smallestUnits).toString();
+  const frac9 = (raw % smallestUnits).toString().padStart(9, "0");
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${grouped}.${frac9} QNTO`;
 }
 
 function baseUnitsToQntoAmount(baseUnits: string): string {
@@ -6066,6 +6108,7 @@ function App() {
       { key: "receive", label: "Receive", icon: IconReceive, section: "Wallet" },
       { key: "transactions", label: "Transactions", icon: IconTx, section: "Wallet" },
       { key: "mining", label: "Miner", icon: IconMiner, section: "Monitor" },
+      { key: "terminal", label: "Terminal", icon: IconTerminal, section: "Monitor" },
       { key: "network", label: "Network", icon: IconNetwork, section: "Monitor" },
       { key: "explorer", label: "Explorer", icon: IconExplorer, section: "Monitor" },
       { key: "pipeline", label: "Pipeline", icon: IconPipeline, section: "Monitor" },
@@ -6155,6 +6198,13 @@ function App() {
             endpointHealth={endpointHealth}
             activeEndpointIndex={activeEndpointIndex}
             onSaveEndpoints={handleSaveMiningEndpoints}
+          />
+        );
+      case "terminal":
+        return (
+          <MinerTerminal
+            endpoints={minerEndpoints}
+            online={snapshot?.reachable === true && !snapshotError}
           />
         );
       case "network":

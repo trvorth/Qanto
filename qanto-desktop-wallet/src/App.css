@@ -2671,7 +2671,13 @@ input[type="checkbox"] {
   position: relative;
   z-index: 1;
   margin-top: 10px;
-  font-size: clamp(44px, 5vw, 62px);
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: clamp(30px, 3.5vw, 50px);
   font-weight: 720;
   line-height: 1.04;
   letter-spacing: -0.045em;
@@ -2680,6 +2686,15 @@ input[type="checkbox"] {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+.hero-amount-int {
+  white-space: nowrap;
+}
+.hero-amount-frac {
+  font-size: 0.5em;
+  letter-spacing: -0.02em;
+  opacity: 0.85;
+  white-space: nowrap;
 }
 
 .hero-split {
@@ -3755,5 +3770,176 @@ input[type="checkbox"] {
   }
   .hardware-actions {
     align-items: flex-start;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Miner terminal (peakminer-style live monitor)
+   ───────────────────────────────────────────────────────────── */
+.miner-term {
+  --term-bg: #05070c;
+  --term-line: rgba(120, 132, 180, 0.2);
+  --term-fg: #c9d1d9;
+  --term-bright: #e6edf3;
+  --term-dim: #6e7681;
+  --term-green: #3fb950;
+  --term-cyan: #39d0d8;
+  --term-amber: #d29922;
+  background: var(--term-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  padding: 14px 16px 10px;
+  color: var(--term-fg);
+  font-family: "SFMono-Regular", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+
+.miner-term-band {
+  display: flex;
+  align-items: baseline;
+  gap: 22px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--term-line);
+  white-space: nowrap;
+  overflow-x: auto;
+}
+.miner-term-total {
+  color: var(--term-bright);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.miner-term-stat {
+  color: var(--term-fg);
+}
+.miner-term-spacer {
+  flex: 1 1 auto;
+}
+.miner-term-version {
+  color: var(--term-dim);
+}
+
+.miner-term-log {
+  height: 148px;
+  overflow-y: auto;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--term-line);
+  scrollbar-width: thin;
+  /* Soften the partial line at the scroll edge, terminal-style. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 100%);
+}
+.miner-term-log-line {
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.miner-term-ok {
+  color: var(--term-green);
+}
+.miner-term-info {
+  color: var(--term-cyan);
+}
+.miner-term-warn {
+  color: var(--term-amber);
+}
+.miner-term-dim {
+  color: var(--term-dim);
+}
+
+.miner-term-pool {
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--term-line);
+}
+.miner-term-pool-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  align-items: baseline;
+}
+.miner-term-pool-row .miner-term-dim {
+  min-width: 58px;
+}
+.miner-term-value {
+  color: var(--term-bright);
+  margin-right: 14px;
+}
+
+.miner-term-tablewrap {
+  padding-top: 6px;
+  overflow-x: auto;
+}
+.miner-term-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 760px;
+}
+.miner-term-table th {
+  color: var(--term-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 10px;
+  font-weight: 500;
+  text-align: left;
+  padding: 0 8px 6px;
+  border-bottom: 1px solid var(--term-line);
+  white-space: nowrap;
+}
+.miner-term-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid rgba(120, 132, 180, 0.06);
+  white-space: nowrap;
+}
+.miner-term-table tbody tr:hover {
+  background: rgba(120, 140, 220, 0.06);
+}
+.miner-term-row-down td {
+  opacity: 0.55;
+}
+.miner-term-table tfoot td {
+  border-top: 1px solid var(--term-line);
+  border-bottom: none;
+  color: var(--term-bright);
+  font-weight: 600;
+  padding-top: 6px;
+}
+
+.miner-term .col-idx {
+  color: var(--term-dim);
+  text-align: right;
+  width: 26px;
+}
+.miner-term .col-name {
+  color: var(--term-bright);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.miner-term .col-num,
+.miner-term .col-reward {
+  text-align: right;
+}
+.miner-term .col-phase {
+  white-space: nowrap;
+}
+
+.miner-term-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--term-line);
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+@media (max-width: 900px) {
+  .miner-term {
+    padding: 12px 10px 8px;
+  }
+  .miner-term-log {
+    height: 120px;
   }
 }
