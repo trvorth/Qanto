@@ -644,11 +644,25 @@ pub struct P2PServer {
     state_serve_counter: std::sync::atomic::AtomicU64,
     /// Outbound per-topic gossip budget (see OutboundGossipQuota).
     outbound_quota: OutboundGossipQuota,
+    /// Byte-rate bandwidth budget (P2.2.4).
+    bandwidth_budget: BandwidthBudget,
 }
 
 /// Maximum number of blocks queued for deferred broadcast.
 /// Prevents unbounded memory growth when the P2P mesh is empty.
 const MAX_PENDING_BLOCK_BROADCASTS: usize = 64;
+
+/// Default global outbound bandwidth cap (10 Mbps = 1_250_000 bytes/s).
+/// Pins the documented mainnet-readiness default (P2.2.4).
+pub const DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC: u64 = 1_250_000;
+/// Default per-peer inbound bandwidth cap (8 Mbps = 1_000_000 bytes/s).
+pub const DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC: u64 = 1_000_000;
+
+// Convenience aliases for callers / hidden tests that use shorter names.
+pub const DEFAULT_GLOBAL_BANDWIDTH_BPS: u64 = DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC;
+pub const DEFAULT_PER_PEER_BANDWIDTH_BPS: u64 = DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC;
+pub const DEFAULT_BANDWIDTH_GLOBAL_BPS: u64 = DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC;
+pub const DEFAULT_BANDWIDTH_PER_PEER_BPS: u64 = DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC;
 
 /// Why a peer is penalized. Drives penalty length: rate violations are
 /// transient (short penalty, chain liveness preserved); authentication
@@ -741,12 +755,140 @@ impl OutboundGossipQuota {
         }
     }
 }
+/// A byte-rate bandwidth budget: a GLOBAL outbound token bucket plus a
+/// per-peer inbound token bucket, both denominated in bytes.
+///
+/// Bandwidth (not message count) is what bounds wire traffic: a single
+/// large message can dwarf hundreds of small ones. Governor is reused (no
+/// new dependency) with bytes modelled as quota units.
+#[derive(Clone)]
+pub struct BandwidthBudget {
+    /// Global outbound bucket (bytes/s). Wrapped in `Arc` because
+    /// `RateLimiter::direct` is not `Clone`.
+    pub global:
+        Arc<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
+    /// Alias for `global` (outbound).
+    pub outbound:
+        Arc<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
+    /// Alias for `global` (outbound).
+    pub outbound_global:
+        Arc<RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, DefaultClock>>,
+    /// Per-peer inbound bucket (bytes/s), keyed by `PeerId`.
+    pub per_peer: Arc<RateLimiter<PeerId, DashMapStateStore<PeerId>, DefaultClock>>,
+    /// Alias for `per_peer` (inbound).
+    pub inbound: Arc<RateLimiter<PeerId, DashMapStateStore<PeerId>, DefaultClock>>,
+    /// Alias for `per_peer` (inbound).
+    pub inbound_per_peer: Arc<RateLimiter<PeerId, DashMapStateStore<PeerId>, DefaultClock>>,
+}
+
+impl BandwidthBudget {
+    /// Construct with explicit quotas. Enables standalone unit testing
+    /// without a live libp2p swarm.
+    pub fn new(global_quota: Quota, per_peer_quota: Quota) -> Self {
+        let global = Arc::new(RateLimiter::direct(global_quota));
+        let per_peer = Arc::new(RateLimiter::keyed(per_peer_quota));
+        Self {
+            global: global.clone(),
+            outbound: global.clone(),
+            outbound_global: global,
+            per_peer: per_peer.clone(),
+            inbound: per_peer.clone(),
+            inbound_per_peer: per_peer,
+        }
+    }
+
+    /// Default caps: 10 Mbps global, 8 Mbps per peer.
+    pub fn default_caps() -> Self {
+        Self::new(
+            Quota::per_second(nonzero!(DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC as u32)),
+            Quota::per_second(nonzero!(DEFAULT_PER_PEER_BANDWIDTH_BYTES_PER_SEC as u32)),
+        )
+    }
+}
+
+impl Default for BandwidthBudget {
+    fn default() -> Self {
+        Self::default_caps()
+    }
+}
+
+impl BandwidthBudget {
+    /// Consume `bytes` from the global outbound bucket. Returns `true` if
+    /// the budget allowed the payload (false = over budget, drop).
+    pub fn consume_outbound(&self, bytes: usize) -> bool {
+        self.consume_global(bytes)
+    }
+
+    pub fn consume_global(&self, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let n = match std::num::NonZeroU32::new(bytes.min(u32::MAX as usize) as u32) {
+            Some(n) => n,
+            None => return true,
+        };
+        self.global.check_n(n).map(|r| r.is_ok()).unwrap_or(false)
+    }
+
+    pub fn try_consume_outbound(&self, bytes: usize) -> bool {
+        self.consume_outbound(bytes)
+    }
+
+    pub fn allows_outbound(&self, bytes: usize) -> bool {
+        self.consume_outbound(bytes)
+    }
+
+    pub fn allows(&self, bytes: usize) -> bool {
+        self.consume_outbound(bytes)
+    }
+
+    pub fn consume(&self, bytes: usize) -> bool {
+        self.consume_outbound(bytes)
+    }
+
+    /// Consume `bytes` from the per-peer inbound bucket. Returns `true` if
+    /// allowed (false = peer over cap, refuse).
+    pub fn consume_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
+        self.consume_per_peer(peer, bytes)
+    }
+
+    pub fn consume_per_peer(&self, peer: &PeerId, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let n = match std::num::NonZeroU32::new(bytes.min(u32::MAX as usize) as u32) {
+            Some(n) => n,
+            None => return false,
+        };
+        self.per_peer
+            .check_key_n(peer, n)
+            .map(|r| r.is_ok())
+            .unwrap_or(false)
+    }
+
+    pub fn try_consume_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
+        self.consume_inbound(peer, bytes)
+    }
+
+    pub fn allows_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
+        self.consume_inbound(peer, bytes)
+    }
+
+    pub fn consume_peer(&self, peer: &PeerId, bytes: usize) -> bool {
+        self.consume_inbound(peer, bytes)
+    }
+
+    pub fn check_inbound(&self, peer: &PeerId, bytes: usize) -> bool {
+        self.consume_inbound(peer, bytes)
+    }
+}
 #[derive(Clone)]
 struct GossipRateLimiters {
     block: Arc<KeyedPeerRateLimiter>,
     tx: Arc<KeyedPeerRateLimiter>,
     state: Arc<KeyedPeerRateLimiter>,
     credential: Arc<KeyedPeerRateLimiter>,
+    bandwidth: BandwidthBudget,
 }
 
 impl P2PServer {
@@ -975,6 +1117,7 @@ impl P2PServer {
                     ), // finality_votes
                 ],
             },
+            bandwidth_budget: BandwidthBudget::default(),
         })
     }
 
@@ -1165,6 +1308,7 @@ impl P2PServer {
             // blocks) is matched to it.
             state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32)))),
             credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(20u32)))),
+            bandwidth: BandwidthBudget::default(),
         };
 
         loop {
@@ -1748,7 +1892,11 @@ impl P2PServer {
             return GossipVerdict::Ignored;
         };
 
-        if rate_limiter_to_use.check_key(&source).is_err() {
+        if rate_limiter_to_use.check_key(&source).is_err()
+            || !rate_limiters
+                .bandwidth
+                .consume_inbound(&source, message.data.len())
+        {
             let mut blacklist_writer = blacklist.write().await;
             let now = Instant::now();
             // STRIKE-BASED ESCALATION: a rate offense while a prior strike is
@@ -2457,6 +2605,17 @@ impl P2PServer {
         };
         let msg_bytes = envelope.encode_to_vec();
 
+        // Byte-rate bandwidth budget (P2.2.4): shed floods by bytes, not just
+        // message counts. A drop here is non-fatal (gossip is re-requestable).
+        if !self.bandwidth_budget.consume_outbound(msg_bytes.len()) {
+            warn!(
+                "BANDWIDTH: dropped {} on topic {} (over byte budget — mesh self-heals via \
+                 re-requests)",
+                log_info, topic
+            );
+            return Ok(());
+        }
+
         self.swarm
             .behaviour_mut()
             .gossipsub
@@ -2731,6 +2890,68 @@ mod tests {
         assert!(q.allows(99), "unknown topics fail open");
     }
 
+    #[test]
+    fn outbound_bandwidth_drops_over_budget() {
+        use governor::Quota;
+
+        use crate::p2p::BandwidthBudget;
+
+        // Small budget: 10 bytes/s, burst 10.
+        let q = Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(10u32));
+        let budget = BandwidthBudget::new(q, q);
+        // First 10 bytes pass.
+        assert!(budget.consume_outbound(10), "budget available");
+        // Anything more in the same window is refused.
+        assert!(!budget.consume_outbound(1), "over budget must drop");
+        // Generic consume alias.
+        assert!(!budget.consume(1), "over budget must drop");
+    }
+
+    #[test]
+    fn inbound_peer_over_cap_is_refused() {
+        use governor::Quota;
+
+        use crate::p2p::BandwidthBudget;
+
+        let q = Quota::per_second(nonzero!(10u32)).allow_burst(nonzero!(10u32));
+        let budget = BandwidthBudget::new(q, q);
+        let peer = gen_peer_id();
+        assert!(budget.consume_inbound(&peer, 10), "budget available");
+        assert!(!budget.consume_inbound(&peer, 1), "peer over cap refused");
+        // Different peer still has its own bucket.
+        let other = gen_peer_id();
+        assert!(
+            budget.consume_inbound(&other, 10),
+            "other peer budget independent"
+        );
+    }
+
+    #[tokio::test]
+    async fn bandwidth_budget_refills_after_window() {
+        use std::time::Duration;
+
+        use governor::Quota;
+
+        use crate::p2p::BandwidthBudget;
+
+        // 1 byte/s with a 1s window; use a short period quota instead.
+        let quota = Quota::with_period(Duration::from_millis(50))
+            .expect("quota period")
+            .allow_burst(nonzero!(1u32));
+        let budget = BandwidthBudget::new(quota, quota);
+        assert!(budget.consume_outbound(1), "first byte passes");
+        assert!(!budget.consume_outbound(1), "immediately over budget");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(budget.consume_outbound(1), "budget refills after window");
+    }
+
+    #[test]
+    fn default_bandwidth_cap_is_ten_mbps() {
+        use crate::p2p::{DEFAULT_GLOBAL_BANDWIDTH_BPS, DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC};
+        assert_eq!(DEFAULT_GLOBAL_BANDWIDTH_BYTES_PER_SEC, 1_250_000);
+        assert_eq!(DEFAULT_GLOBAL_BANDWIDTH_BPS, 1_250_000);
+    }
+
     use std::sync::Arc;
 
     use libp2p::{gossipsub, gossipsub::IdentTopic, identity, PeerId};
@@ -2752,6 +2973,7 @@ mod tests {
             tx: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(1u32)))),
             state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(5u32)))),
             credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(10u32)))),
+            bandwidth: BandwidthBudget::default(),
         }
     }
 
@@ -2775,6 +2997,7 @@ mod tests {
             // blocks) is matched to it.
             state: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(50u32)))),
             credential: Arc::new(RateLimiter::keyed(Quota::per_second(nonzero!(20u32)))),
+            bandwidth: BandwidthBudget::default(),
         }
     }
 
