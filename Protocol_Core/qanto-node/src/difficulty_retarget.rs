@@ -97,17 +97,6 @@ pub fn difficulty_retarget_active_at_height(height: u64, activation_height: u64)
     height >= activation_height
 }
 
-/// Aliases for the override variant, kept for compatibility with callers that
-/// use a different naming convention.
-#[inline]
-pub fn difficulty_retarget_active_at_with(height: u64, activation_height: u64) -> bool {
-    difficulty_retarget_active_at_height(height, activation_height)
-}
-#[inline]
-pub fn difficulty_retarget_active(height: u64, activation_height: u64) -> bool {
-    difficulty_retarget_active_at_height(height, activation_height)
-}
-
 /// Difficulty state initialized at the activation height. Called from
 /// `QantoDAG::add_block` when the first post-activation block arrives so the
 /// retarget starts from a clean, documented baseline instead of inheriting
@@ -126,12 +115,6 @@ pub fn difficulty_state_at_activation(activation_height: u64) -> DifficultyState
     }
 }
 
-/// Difficulty state initialized at activation, ignoring the height argument
-/// (alias kept for callers/tests that use a no-arg form).
-pub fn difficulty_state_at_activation_height(activation_height: u64) -> DifficultyState {
-    difficulty_state_at_activation(activation_height)
-}
-
 /// Gated required-difficulty helper that takes an explicit activation height.
 /// Returns `GENESIS_DIFFICULTY` when inactive, otherwise delegates to
 /// [`get_required_difficulty`]. Production callers use the activation-agnostic
@@ -147,13 +130,7 @@ pub fn get_required_difficulty_at(
         get_required_difficulty(state, height)
     }
 }
-pub fn get_required_difficulty_with_activation(
-    state: &DifficultyState,
-    height: u64,
-    activation_height: u64,
-) -> u128 {
-    get_required_difficulty_at(state, height, activation_height)
-}
+
 /// Difficulty retarget state.
 ///
 /// # Persistence
