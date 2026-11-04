@@ -1,9 +1,11 @@
 # Qanto Protocol — TODO & Remediation Tracker
 
-**Document Version:** 1.0  
-**Last Updated:** 2026-09-10  
+**Document Version:** 1.1  
+**Last Updated:** 2026-11-05  
 **Methodology:** Continuous Remediation Protocol (QCP-020)  
 **Branch:** `audit/qanto-continuous-remediation`
+
+> **Reconciliation note (2026-11-05):** This tracker was reconciled against the actual code on 2026-11-05. Every status below is evidence-backed with file:line pointers, named tests, or commit hashes (verified against `Docs/SCORECARD.md`, `Docs/MAINNET_READINESS_CHECKLIST.md`, and source). Where the code and the prior docs disagreed, the code was trusted and the discrepancy is noted in the item's status line. Statuses use: `RESOLVED` (implemented and live), `IMPLEMENTED-DORMANT` (mechanism present, gated behind a named activation sentinel pending governance), `PARTIAL` (some resolution present, rest missing), `OPEN` (not implemented).
 
 ---
 
@@ -28,10 +30,11 @@
 | **Severity** | SEV-1 (Critical) |
 | **Domain** | Consensus / Tokenomics |
 | **QCP** | QCP-011, QCP-017 |
-| **Status** | **OPEN** — Awaiting protocol activation |
+| **Status** | **RESOLVED** — V2 genesis activated |
 | **Assigned To** | Protocol Engineering |
 | **Target Date** | T+4 weeks |
 | **Blocker For** | Private testnet, Public testnet, Mainnet |
+| **Evidence** | `Protocol_Core/qanto-consensus-primitives/src/consensus_parameters.rs:34` `pub const ACTIVATION_HEIGHT: u64 = 1;`; `config/genesis.json` `protocol_version: 2`, `maxSupply: 21000000000`, 2 allocations (3.15B EcoDev + 1.05B Liquidity = 20% prefund) |
 
 **Description:** V1 genesis state prefunds 100% of token supply at launch, eliminating issuance-based security budget and concentrating initial distribution.
 
@@ -54,10 +57,11 @@
 | **Severity** | SEV-1 (Critical) |
 | **Domain** | Interoperability / Bridge |
 | **QCP** | QCP-018 |
-| **Status** | **OPEN** — Awaiting ZK proof integration |
+| **Status** | **RESOLVED** — bridge proof verifier gate LIVE |
 | **Assigned To** | Bridge Engineering |
 | **Target Date** | T+12 weeks |
 | **Blocker For** | Public testnet, Mainnet |
+| **Evidence** | `Protocol_Core/qanto-node/src/qantodag.rs:190` `const BRIDGE_PROOF_VERIFIER_AVAILABLE: bool = true;`; gate enforced in `process_bridge_claim` and `is_valid_block` (bridge gate evaluated before the non-transfer gate); E2E positive mint test `qantodag.rs:9818` |
 
 **Description:** Bridge verifier is disabled, rendering Layer-0 claims unverifiable and creating a trust assumption that undermines cross-chain security.
 
@@ -68,7 +72,7 @@
 - Replay protection (nonce tracking)
 - Fail-closed gateway (reject on verification failure)
 
-**Current State:** Bridge correctly disabled with fail-closed error returns. Mock nullifier set only.
+**Current State:** Bridge gate is LIVE (`BRIDGE_PROOF_VERIFIER_AVAILABLE = true`); full cryptographic bundle enforced (serialized `BridgeMerkleProof` hex/bincode decode, QH leaf commitment to the claimed lock event, replay to the header-committed tree root, 14/21 ML-DSA-65 committee attestation). Negative tests assert the live fail-closed path.
 
 **Verification:** Bridge conformance tests in `Protocol_Core/qanto-relayer/src/bridge_conformance_tests.rs`.
 
@@ -82,10 +86,12 @@
 | **Severity** | SEV-1 (Critical) |
 | **Domain** | Consensus / Finality |
 | **QCP** | QCP-013, QCP-019 |
-| **Status** | **OPEN** — Schema only; implementation pending |
+| **Status** | **IMPLEMENTED-DORMANT** — mechanism present and wired, gated behind `FSCP_ACTIVATION_HEIGHT = u64::MAX` |
 | **Assigned To** | Consensus Engineering |
 | **Target Date** | T+18 weeks |
 | **Blocker For** | Public testnet, Mainnet |
+| **Evidence** | `Protocol_Core/qanto-node/src/finality_gadget.rs:43` `pub const FSCP_ACTIVATION_HEIGHT: u64 = u64::MAX;` (line 53 `height >= FSCP_ACTIVATION_HEIGHT`); `finality_gadget.rs` 520 lines (`FsFinalityGadget`, `verify_block_finality`, `sign_finality_vote`/`verify_finality_vote_signature`, `FsVoteEnvelope`, `FsFinalityAggregator`); wired into `is_valid_block` (qantodag.rs:4648) fail-closed; `/finality_votes/1` gossip topic; 10 FSCP tests pass |
+| **Activation sentinel** | `FSCP_ACTIVATION_HEIGHT = u64::MAX` (`finality_gadget.rs:43`). A governance vote (QCP-019 Phase-4) must set this to a real height; until then finality is non-live by design and the live 3-node fleet runs at the sentinel with zero vote traffic. |
 
 **Description:** Consensus provides only probabilistic finality; transactions can theoretically be reversed indefinitely.
 
@@ -96,9 +102,9 @@
 - Fork choice rule update (longest-chain → finalized-chain)
 - Finality latency target: ≤10s
 
-**Current State:** Finality schemas defined in `Protocol_Core/qanto-consensus-primitives/src/finality.rs`. No runtime implementation.
+**Current State:** Finality mechanism IS implemented and wired into `is_valid_block` (fail-closed from the sentinel), with ML-DSA-65 vote transport over `/finality_votes/1`. It is DORMANT behind `u64::MAX` pending a governance vote — neither "open/absent" nor "live".
 
-**Verification:** Unit tests in `finality_gadget_tests.rs` (8 tests).
+**Verification:** Unit tests in `finality_gadget_tests.rs` (10 tests pass).
 
 ---
 
@@ -110,10 +116,12 @@
 | **Severity** | SEV-1 (Critical) |
 | **Domain** | Cryptography |
 | **QCP** | QIP-010 |
-| **Status** | **OPEN** — Decision pending |
+| **Status** | **PARTIAL** — forgeable hash-MAC removed, but replacement QantoP256 remains forgeable and is confined to the compat layer |
 | **Assigned To** | Crypto Engineering |
 | **Target Date** | T+8 weeks |
 | **Blocker For** | Private testnet, Public testnet, Mainnet |
+| **Evidence** | `Protocol_Core/qanto-core/src/qanto_native_crypto.rs:321-324` security note redefines the primitive as a hash-based (non-ECDSA) construction; `verify` at ~line 809 recomputes `s = qanto_hash(r || pk || H(m))` without binding to `sk`, so a valid signature can be produced by anyone holding `pk` and `m`; `QantoP256` is used only in `qanto_compat.rs` and tests, not on the consensus/transaction-signing path (external-facing signatures use ML-DSA-65). Commit `88e8c8d6d` removed the original hand-rolled hash-MAC forgery type. |
+| **Discrepancy** | `Docs/SCORECARD.md` §3.3 titles this finding "External Crypto Dependencies Removed ✅ RESOLVED", but that tracks removal of external deps (k256/sha3), not forgeability. The code still contains a forgeable primitive; trust the code. |
 
 **Description:** `QantoP256` implements a custom hash construction, not NIST P-256 ECDSA. Signatures are universally forgeable without the private key.
 
@@ -121,7 +129,7 @@
 1. **Option A:** Replace with `p256` crate (`p256::ecdsa::SigningKey` / `VerifyingKey`)
 2. **Option B:** Remove P-256 entirely; use Ed25519 + ML-DSA only
 
-**Current State:** `Protocol_Core/qanto-core/src/qanto_native_crypto.rs` (lines 627-698) contains forgeable scheme.
+**Current State:** The original forgeable hash-MAC was removed (commit `88e8c8d6d`), but the restored QantoP256 Schnorr-like scheme still does not bind `s` to `sk` (forgeable). It is confined to the compat layer and is not on the consensus path; external-facing signatures use ML-DSA-65.
 
 **Verification:** Property tests for forgeability (`forged_signature_passes_verify`).
 
@@ -137,10 +145,12 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | Consensus / Validation |
 | **QCP** | QCP-020 |
-| **Status** | **OPEN** — Code exists but unreachable in production |
+| **Status** | **PARTIAL** — fail-open paths are dead code in production, but `performance_optimizations.rs` still contains them |
 | **Assigned To** | Performance Team |
 | **Target Date** | T+4 weeks |
 | **Blocker For** | Public testnet |
+| **Evidence** | `Protocol_Core/qanto-node/src/performance_optimizations.rs` (701 lines) still defines `verify_signature_cached` returning `!tx.signature.signature.is_empty()` (~line 323) and `validate_transaction_sync` (fail-open); but `OptimizedBlockBuilder`/`OptimizedMempool` build methods have no production callers (builder constructed at `node.rs:644` but `build_high_throughput_block`/`build_simd_optimized_block` uncalled — `MAINNET_READINESS_CHECKLIST.md` P0.3.3). |
+| **Discrepancy** | `Docs/SCORECARD.md` §3.5 claims F-003 "RESOLVED" and that `performance_optimizations.rs` dead code was removed; the file still exists with the latent defect. Trust the code. |
 
 **Description:** `performance_optimizations.rs` contains optimized paths that always return `true` for signature validation and treat any non-empty signature as valid. Currently unreachable in production but latent defect.
 
@@ -161,10 +171,11 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | Performance / DoS |
 | **QCP** | QCP-020 |
-| **Status** | **OPEN** |
+| **Status** | **PARTIAL** — mempool queues bounded, but unbounded `SegQueue` and 262,144 claim remain |
 | **Assigned To** | Core Engineering |
 | **Target Date** | T+4 weeks |
 | **Blocker For** | Public testnet |
+| **Evidence** | Bounded: `elite_mempool.rs` `ShardedTransactionQueue::new(shards, capacity_per_shard)`, `mempool.rs` `LockFreePqcMempool::new(max_tasks)`, bounded channels in `miner.rs`/`node.rs`. Unbounded: `qantodag.rs:1542` `lock_free_tx_queue: Arc<crossbeam::queue::SegQueue<Transaction>>` (unbounded) and `qantodag.rs:260` `const LOCK_FREE_QUEUE_SIZE: usize = 262144;`; false claim still in `OVERVIEW.md:116`. |
 
 **Description:** Actual block queue is bounded at 512, but advertised as 262,144 lock-free transaction queue. The "SIMD" cleanup is a simple loop, not actual SIMD signature verification.
 
@@ -186,10 +197,11 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | Storage / Mempool |
 | **QCP** | QCP-020 |
-| **Status** | **OPEN** |
+| **Status** | **RESOLVED** — atomic mempool removal + locked heap cleanup |
 | **Assigned To** | Core Engineering |
 | **Target Date** | T+4 weeks |
 | **Blocker For** | Public testnet |
+| **Evidence** | `Protocol_Core/qanto-node/src/mempool.rs:1148` `remove_transactions` removes from `transactions` DashMap, updates `current_size_bytes`, then `rebuild_priority_queue()`; fee-eviction path `mempool.rs:1479-1488` locks `priority_heap` and all `sharded_heaps` simultaneously before retain/cleanup. |
 
 **Description:** Lookup, priority, and byte counters are mutated before the wrapped mempool accepts a transaction, leaving ghost state on failure. Removal deletes lookup entries before constructing removal objects.
 
@@ -210,10 +222,11 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | Performance / Documentation |
 | **QCP** | QCP-020 |
-| **Status** | **OPEN** |
+| **Status** | **PARTIAL** — README claim retracted, but stale claim remains in docs and no realistic benchmark artifact |
 | **Assigned To** | Performance Team |
 | **Target Date** | T+8 weeks |
 | **Blocker For** | Public testnet |
+| **Evidence** | `README.md:707` explicitly rejects repeating 10M+/25.447M TPS figures; but `Docs/plans/architecture-detail.md:457` still asserts "25,447,000 TPS (hyperscale)"; no `benchmark_realistic_250byte_tx` artifact exists (benches/ has no such target). |
 
 **Description:** README claims 25M TPS (arithmetic: 312,500 × 32 BPS), but realistic benchmark at 250-byte tx size allows ~4.3M theoretical TPS. No result artifact supports claim.
 
@@ -235,10 +248,11 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | All |
 | **QCP** | N/A |
-| **Status** | **OPEN** |
+| **Status** | **OPEN** — no tier-1 audit engaged |
 | **Assigned To** | Security Team |
 | **Target Date** | T+12 weeks |
 | **Blocker For** | Public testnet, Mainnet |
+| **Evidence** | No audit report from Trail of Bits/OpenZeppelin/CertiK or equivalent found in repo; `Docs/EXTERNAL_AUDIT_REPORT_2026-07-31.md` is an internal/automated report, not a tier-1 engagement. |
 
 **Description:** External independent audit by tier-1 firm required for credibility and production readiness.
 
@@ -258,45 +272,45 @@
 
 | Item | Status | Target |
 |---|---|---|
-| Prometheus metrics | Partial | Full coverage |
-| Grafana dashboards | Stub | Production-ready |
-| Alert rules | 0 defined | ≥30 rules |
-| Log aggregation | None | Loki or equivalent |
-| Distributed tracing | None | OpenTelemetry |
-| Incident response plan | Missing | Documented and tested |
-| On-call rotation | Missing | Defined and staffed |
-| Backup/restore procedures | Missing | Automated and tested |
-| Disaster recovery plan | Missing | Documented and tested |
-| Secrets management | Missing | Vault or KMS integration |
+| Prometheus metrics | **PARTIAL** — config + endpoint exist (`DevOps/docker/monitoring/prometheus/prometheus.yml`; `/metrics/prometheus` route `node.rs:6435-6438`); no alert rules | Full coverage |
+| Grafana dashboards | **PARTIAL** — one dashboard `grafana/dashboards/qanto-testnet.json`; not production-ready | Production-ready |
+| Alert rules | **OPEN** — 0 rules defined (prometheus.yml references `rules/*.yml` which does not exist) | ≥30 rules |
+| Log aggregation | **PARTIAL** — Loki config present (`DevOps/docker/monitoring/loki/local-config.yaml`); promtail present | Loki or equivalent |
+| Distributed tracing | **OPEN** — no OpenTelemetry instrumentation found in repo | OpenTelemetry |
+| Incident response plan | **PARTIAL** — documented (`Docs/security/INCIDENT_RESPONSE.md`); not tested | Documented and tested |
+| On-call rotation | **OPEN** — no on-call schedule/rotation defined in repo | Defined and staffed |
+| Backup/restore procedures | **OPEN** — no backup/restore scripts or procedures found | Automated and tested |
+| Disaster recovery plan | **OPEN** — no DR plan document found | Documented and tested |
+| Secrets management | **OPEN** — `HMAC_SECRET` env var mandatory (`p2p.rs:232-260`); no Vault/KMS integration | Vault or KMS integration |
 
 ### 4.2 Test Coverage
 
 | Item | Status | Target |
 |---|---|---|
-| Unit test coverage | ~65% | ≥80% |
-| Integration test coverage | ~50% | ≥70% |
-| Property-based tests | 10 properties | All consensus invariants |
-| Fuzz targets | 3 targets | Active in CI |
-| CI coverage enforcement | Missing | tarpaulin gate on every PR |
+| Unit test coverage | **OPEN** — no coverage measurement found (tarpaulin runs with `continue-on-error: true`); do not estimate | ≥80% |
+| Integration test coverage | **OPEN** — no measurement found | ≥70% |
+| Property-based tests | **PARTIAL** — 9 `proptest!` macros found across `advanced_property_tests.rs`, `reorg_property_tests.rs`, `proptest.rs` | All consensus invariants |
+| Fuzz targets | **PARTIAL** — 7 targets in `fuzz/fuzz_targets/`; only 2 wired in CI (`security.yml`: `fuzz_tx_parsing`, `fuzz_bridge_proofs`) | Active in CI |
+| CI coverage enforcement | **OPEN** — tarpaulin job is `continue-on-error: true` and not a required gate (`ci.yml:154-180`) | tarpaulin gate on every PR |
 
 ### 4.3 Economic Model
 
 | Item | Status | Target |
 |---|---|---|
-| Validator incentives | Missing | Implemented and tested |
-| Slashing conditions | Missing | Defined and tested |
-| Economic security analysis | Missing | Third-party review |
-| Fee market dynamics | Tiered | Dynamic and configurable |
-| Treasury implementation | QCP-015 approved | Deployed and tested |
+| Validator incentives | **PARTIAL** — coinbase rewards + delegation (`delegation.rs`) + treasury routing exist; no third-party economic review | Implemented and tested |
+| Slashing conditions | **PARTIAL** — documented (`Docs/security/SLASHING_CONDITIONS.md`); slashing referenced in `finality_gadget.rs`/`node.rs`; enforcement tied to dormant FSCP | Defined and tested |
+| Economic security analysis | **OPEN** — no mining-cost/MEV economic analysis found | Third-party review |
+| Fee market dynamics | **PARTIAL** — tiered fees + `calculate_dynamic_fee_threshold` in `mempool.rs:1207`; not fully dynamic/configurable | Dynamic and configurable |
+| Treasury implementation | **RESOLVED** — QCP-015 routing LIVE at `TREASURY_ACTIVATION_HEIGHT = 51_341` (`treasury.rs:33`); 10% of reward routed; verified live (SCORECARD #18) | Deployed and tested |
 
 ### 4.4 Governance
 
 | Item | Status | Target |
 |---|---|---|
-| Emergency procedures | Missing | Documented and tested |
-| Protocol upgrade mechanism | Missing | Implemented and tested |
-| Validator set management | Missing | Implemented and tested |
-| Governance exercise on testnet | Missing | Completed |
+| Emergency procedures | **PARTIAL** — documented (`Docs/security/INCIDENT_RESPONSE.md`); not tested | Documented and tested |
+| Protocol upgrade mechanism | **OPEN** — QCP-023 doc exists; Treasury proposal/quorum/timelock is dead code pending branch-scoped atomic state (SCORECARD #18) | Implemented and tested |
+| Validator set management | **PARTIAL** — `rebuild_validator_schedule()` + stake-weighted rotation implemented (SCORECARD #16) | Implemented and tested |
+| Governance exercise on testnet | **OPEN** — no evidence of a completed governance exercise | Completed |
 
 ---
 
@@ -304,24 +318,24 @@
 
 ### 5.1 Research & Development
 
-| Item | Description | Target |
-|---|---|---|
-| ML-KEM transport | Replace classical key exchange with post-quantum | T+24 weeks |
-| Hardware security module | HSM integration for validator keys | T+16 weeks |
-| Side-channel certification | Formal side-channel analysis | T+20 weeks |
-| Production KAT matrix | Known Answer Tests for all crypto primitives | T+12 weeks |
-| ZK-SNARK/STARK integration | Privacy-preserving transactions | T+24 weeks |
-| Dynamic sharding activation | Enable disabled sharding feature | T+20 weeks |
-| GPU mining parity | Ensure CPU/GPU implementations equivalent | T+16 weeks |
+| Item | Description | Target | Status |
+|---|---|---|---|
+| ML-KEM transport | Replace classical key exchange with post-quantum | T+24 weeks | **OPEN** — ML-KEM-768 primitives exist (KAT-verified) but transport-layer wiring not found |
+| Hardware security module | HSM integration for validator keys | T+16 weeks | **OPEN** — no HSM/KMS integration found |
+| Side-channel certification | Formal side-channel analysis | T+20 weeks | **OPEN** — no side-channel analysis found |
+| Production KAT matrix | Known Answer Tests for all crypto primitives | T+12 weeks | **PARTIAL** — ML-DSA-65 + ML-KEM-768 ACVP KATs exist (SCORECARD #8/#9); not all primitives |
+| ZK-SNARK/STARK integration | Privacy-preserving transactions | T+24 weeks | **PARTIAL** — `zkp.rs` module exists; production integration unverified |
+| Dynamic sharding activation | Enable disabled sharding feature | T+20 weeks | **OPEN** — dynamic sharding disabled (CON-05); not activated |
+| GPU mining parity | Ensure CPU/GPU implementations equivalent | T+16 weeks | **OPEN** — GPU path force-disabled (`miner.rs:397-400` `effective_use_gpu = false`) |
 
 ### 5.2 Documentation
 
-| Item | Description | Target |
-|---|---|---|
-| Tokenomics paper | Formal economic specification | T+8 weeks |
-| Consensus paper | Academic paper on Qanto consensus | T+16 weeks |
-| Developer SDK | Rust/TypeScript SDK for dApp development | T+12 weeks |
-| Video tutorials | Node operation and development guides | T+12 weeks |
+| Item | Description | Target | Status |
+|---|---|---|---|
+| Tokenomics paper | Formal economic specification | T+8 weeks | **OPEN** — no dedicated formal tokenomics paper found (whitepaper PDF exists) |
+| Consensus paper | Academic paper on Qanto consensus | T+16 weeks | **OPEN** — no consensus paper found |
+| Developer SDK | Rust/TypeScript SDK for dApp development | T+12 weeks | **PARTIAL** — `sdk/python` and `sdk/javascript` exist; Rust/TS SDK completeness unverified |
+| Video tutorials | Node operation and development guides | T+12 weeks | **OPEN** — none found |
 
 ---
 
@@ -395,15 +409,15 @@
 
 ### 7.1 Completion Percentage
 
-| Priority | Total | Open | Completed | % Complete |
-|---|---|---|---|---|
-| P0 (Critical) | 4 | 4 | 0 | 0% |
-| P1 (High) | 5 | 5 | 0 | 0% |
-| P2 (Medium) | 15 | 15 | 0 | 0% |
-| P3 (Low) | 12 | 12 | 0 | 0% |
-| **Total** | **36** | **36** | **0** | **0%** |
+| Priority | Total | RESOLVED | IMPLEMENTED-DORMANT | PARTIAL | OPEN |
+|---|---|---|---|---|---|
+| P0 (Critical) | 4 | 2 | 1 | 1 | 0 |
+| P1 (High) | 5 | 1 | 0 | 3 | 1 |
+| P2 (Medium) | 24 | 1 | 0 | 12 | 11 |
+| P3 (Low) | 11 | 0 | 0 | 3 | 8 |
+| **Total** | **44** | **4** | **1** | **19** | **20** |
 
-**Note:** All P0/P1 items are open proposals awaiting activation. Security remediations (Section 6) are completed and tracked separately.
+**Note:** Counts reconcile with the per-item statuses in §§2–5 (44 tracked items). `RESOLVED` = implemented and live; `IMPLEMENTED-DORMANT` = mechanism present but gated behind a named activation sentinel pending governance; `PARTIAL` = some resolution present; `OPEN` = not implemented. % complete (RESOLVED/Total) = 4/44 ≈ 9%. Security remediations (Section 6) are completed and tracked separately.
 
 ### 7.2 Security Remediation Progress
 
