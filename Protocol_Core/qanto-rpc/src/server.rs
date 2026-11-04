@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, pin::Pin, sync::Arc};
+use std::{net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
@@ -367,10 +367,50 @@ impl WalletService for RpcService {
     }
 }
 
+/// Maximum wall-clock time allowed for a single gRPC request handler.
+///
+/// Mirrors the 30 s deadline applied to the plain HTTP API so that no
+/// gRPC endpoint can hang indefinitely. Applied at the transport level via
+/// [`tonic::transport::Server::timeout`], which wraps every request handler
+/// (unary *and* streaming) in this crate.
+///
+/// Note: this crate exposes two long-lived server-streaming RPCs
+/// (`subscribe_balance` and `subscribe_transactions_by_address`). The
+/// builder-level deadline applies to those streams too; callers that need
+/// indefinite subscriptions must reconnect. See the crate-level note in
+/// [`start`].
+pub const GRPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum size in bytes of a single decoded (inbound) gRPC message.
+///
+/// tonic's default is 4 MiB; setting an explicit value documents the limit
+/// rather than leaving it implied by the library default.
+pub const GRPC_MAX_DECODING_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
+
+/// Maximum size in bytes of a single encoded (outbound) gRPC message.
+///
+/// tonic's default for encoding is unbounded (`usize::MAX`); cap it at the
+/// same 4 MiB as decoding so a runaway response cannot exhaust memory.
+pub const GRPC_MAX_ENCODING_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
+
 /// Start the gRPC server, serving both [`QantoRpcServer`] and
 /// [`WalletServiceServer`].
 ///
 /// The server listens on `addr` and dispatches incoming calls to `backend`.
+///
+/// # Timeouts and message sizes
+///
+/// Every request handler is wrapped in [`GRPC_REQUEST_TIMEOUT`] (30 s) via
+/// [`tonic::transport::Server::timeout`]. This applies to *all* RPCs in this
+/// crate, including the two long-lived server-streaming RPCs
+/// `subscribe_balance` and `subscribe_transactions_by_address`: a subscription
+/// that runs longer than 30 s is cancelled by the deadline and the client must
+/// reconnect. This matches the HTTP API's 30 s ceiling and avoids unbounded
+/// handler lifetimes; per-RPC deadline overrides are intentionally not used.
+///
+/// Inbound/outbound messages are capped at
+/// [`GRPC_MAX_DECODING_MESSAGE_SIZE`] / [`GRPC_MAX_ENCODING_MESSAGE_SIZE`]
+/// (4 MiB) on both services.
 ///
 /// # Errors
 ///
@@ -383,14 +423,25 @@ pub async fn start(
     let svc = RpcService::new(backend);
 
     Server::builder()
-        .add_service(QantoRpcServer::new(svc.clone()))
-        .add_service(WalletServiceServer::new(svc))
+        .timeout(GRPC_REQUEST_TIMEOUT)
+        .add_service(
+            QantoRpcServer::new(svc.clone())
+                .max_decoding_message_size(GRPC_MAX_DECODING_MESSAGE_SIZE)
+                .max_encoding_message_size(GRPC_MAX_ENCODING_MESSAGE_SIZE),
+        )
+        .add_service(
+            WalletServiceServer::new(svc)
+                .max_decoding_message_size(GRPC_MAX_DECODING_MESSAGE_SIZE)
+                .max_encoding_message_size(GRPC_MAX_ENCODING_MESSAGE_SIZE),
+        )
         .serve(addr)
         .await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use generated::{
         BalanceUpdate, FeeBreakdown, GetBalanceRequest, Output, QantoBlock,
         QuantumResistantSignature, SubmitTransactionRequest, Transaction, WalletGetBalanceRequest,
@@ -556,5 +607,33 @@ mod tests {
 
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
         assert!(err.message().contains("invalid monetary value"));
+    }
+
+    #[test]
+    fn grpc_timeout_and_message_size_constants() {
+        assert_eq!(GRPC_REQUEST_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(GRPC_MAX_DECODING_MESSAGE_SIZE, 4 * 1024 * 1024);
+        assert_eq!(GRPC_MAX_ENCODING_MESSAGE_SIZE, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn server_builder_applies_timeout_and_size_limits() {
+        // Construct the builder chain (without binding/serving) to prove the
+        // timeout and message-size APIs compose with the generated services.
+        let backend = Arc::new(TestBackend::new(0, (0, 0)));
+        let svc = RpcService::new(backend);
+
+        let _router = tonic::transport::Server::builder()
+            .timeout(GRPC_REQUEST_TIMEOUT)
+            .add_service(
+                QantoRpcServer::new(svc.clone())
+                    .max_decoding_message_size(GRPC_MAX_DECODING_MESSAGE_SIZE)
+                    .max_encoding_message_size(GRPC_MAX_ENCODING_MESSAGE_SIZE),
+            )
+            .add_service(
+                WalletServiceServer::new(svc)
+                    .max_decoding_message_size(GRPC_MAX_DECODING_MESSAGE_SIZE)
+                    .max_encoding_message_size(GRPC_MAX_ENCODING_MESSAGE_SIZE),
+            );
     }
 }
