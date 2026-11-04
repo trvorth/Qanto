@@ -736,6 +736,22 @@ impl Node {
         // Get the cancellation token from resource cleanup system
         let shutdown_token = self.resource_cleanup.get_cancellation_token();
 
+        // Pruned-node honesty warning (readiness rows P2.1.1/P2.1.3).
+        //
+        // When an operator disables archival mode and configures a nonzero
+        // prune depth, the node becomes a PRUNED node: it reclaims block bytes
+        // below the threshold and can no longer independently validate deep
+        // history, relying on state sync instead. This is a deliberate
+        // operator choice, but it must not happen silently.
+        if !self.config.pruning.archive_mode && self.config.pruning.prune_depth > 0 {
+            warn!(
+                "PRUNED NODE MODE: archive_mode=false with prune_depth={} — this node cannot \
+                 independently validate deep history and must rely on state sync. Archival nodes \
+                 keep archive_mode=true (the default).",
+                self.config.pruning.prune_depth
+            );
+        }
+
         // Register runtime shutdown hooks
         let resource_cleanup_clone = self.resource_cleanup.clone();
         let _ = self
@@ -851,6 +867,55 @@ impl Node {
                                     rotate_checkpoints(&data_dir, max_checkpoints);
                                 }
                                 Err(e) => warn!("⚠️ Periodic checkpoint failed: {}", e),
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
+
+        // --- Periodic Block Pruning Task (P2.1.1/P2.1.3) ---
+        //
+        // Reclaims block bytes below the configured prune depth so storage
+        // growth is bounded on pruned nodes. Archival nodes (the default) never
+        // prune. The task is not spawned at all when pruning is disabled, and
+        // it does NOT prune during shutdown.
+        if !self.config.pruning.archive_mode && self.config.pruning.prune_depth > 0 {
+            let dag_clone = self.dag.clone();
+            let prune_depth = self.config.pruning.prune_depth;
+            let pruning_interval_secs = self.config.pruning.pruning_interval_secs;
+            let data_dir = self.config.data_dir.clone();
+            let shutdown_clone = shutdown_token.clone();
+            join_set.spawn(async move {
+                let interval = Duration::from_secs(pruning_interval_secs);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown_clone.cancelled() => {
+                            // No pruning on the shutdown path.
+                            break;
+                        }
+                        _ = tokio::time::sleep(interval) => {
+                            match dag_clone.prune_old_blocks(prune_depth).await {
+                                Ok(pruned) => {
+                                    // Report data-dir size so operators can watch
+                                    // storage growth. (No dedicated metrics gauge
+                                    // exists with a clean hook in this crate, so
+                                    // the size is logged here instead — see the
+                                    // implementation notes.)
+                                    let data_dir_size = compute_dir_size_bytes(
+                                        std::path::Path::new(&data_dir),
+                                    );
+                                    info!(
+                                        "Pruning cycle complete: pruned {} old blocks; \
+                                         data dir size = {} bytes",
+                                        pruned, data_dir_size
+                                    );
+                                }
+                                Err(e) => {
+                                    warn!("Periodic block pruning failed: {}", e);
+                                }
                             }
                         }
                     }
@@ -3397,6 +3462,21 @@ struct BalanceResponse {
 /// directories / 88GB observed on a test node). Sorted by filename — the
 /// timestamp suffix makes filename order chronological within each prefix;
 /// to keep the newest across BOTH prefixes, sort by parsed timestamp.
+fn compute_dir_size_bytes(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total = total.saturating_add(compute_dir_size_bytes(&p));
+            } else if let Ok(meta) = p.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 fn rotate_checkpoints(data_dir: &str, max: usize) {
     if let Ok(entries) = std::fs::read_dir(data_dir) {
         let mut checkpoints: Vec<(u64, std::path::PathBuf)> = entries

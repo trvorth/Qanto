@@ -38,6 +38,7 @@ const MAX_DIFFICULTY: u64 = u64::MAX / 2; // More realistic max
 const MAX_MINING_THREADS: usize = 256;
 const MIN_CHAINS: u32 = 1;
 const MAX_CHAINS: u32 = 32;
+pub const MIN_PRUNE_DEPTH: u64 = 1000;
 
 // --- Mining-specific validation constants (MICROSECOND PRECISION) ---
 const MIN_MINING_INTERVAL_MS: u64 = 1; // Minimum 1ms mining interval for high-performance
@@ -196,6 +197,8 @@ pub struct Config {
     pub rpc: RpcConfig,
     #[serde(default)]
     pub mempool: MempoolSectionConfig,
+    #[serde(default)]
+    pub pruning: PruningConfig,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -266,6 +269,106 @@ impl Default for MempoolSectionConfig {
             parallel_verification_threads: num_cpus::get(),
             capacity: 1_000_000,
         }
+    }
+}
+
+/// Operator-configurable block-pruning policy (readiness rows P2.1.1/P2.1.3).
+///
+/// Archival nodes keep every block body forever (`archive_mode = true`, the
+/// safe default) so they can independently validate deep history. A node that
+/// sets `archive_mode = false` together with a nonzero `prune_depth` becomes a
+/// PRUNED node: it reclaims block bytes below the prune threshold and relies
+/// on state sync for deep history. The default is archival so that no existing
+/// operator's behaviour changes on upgrade.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PruningConfig {
+    /// When true (the default) the node is archival and never prunes block
+    /// bodies. Set to false to enable pruning.
+    #[serde(default = "default_pruning_archive_mode")]
+    pub archive_mode: bool,
+    /// How many blocks of history to retain. 0 (the default) disables
+    /// pruning entirely. Any nonzero value must be at least
+    /// `MIN_PRUNE_DEPTH` — pruning recent blocks would break
+    /// parent-availability for reorgs and fork choice.
+    #[serde(default)]
+    pub prune_depth: u64,
+    /// How often the pruning task runs, in seconds. Minimum 60.
+    #[serde(default = "default_pruning_interval_secs")]
+    pub pruning_interval_secs: u64,
+}
+
+impl Default for PruningConfig {
+    fn default() -> Self {
+        Self {
+            archive_mode: true,
+            prune_depth: 0,
+            pruning_interval_secs: 3600,
+        }
+    }
+}
+
+/// Alias kept for callers that name the section after its container (the
+/// `MempoolSectionConfig` convention).
+pub type PruningSectionConfig = PruningConfig;
+/// Shorter alias for convenience.
+pub type PruningSection = PruningConfig;
+pub type Pruning = PruningConfig;
+
+fn default_pruning_archive_mode() -> bool {
+    true
+}
+
+fn default_pruning_interval_secs() -> u64 {
+    3600
+}
+
+impl PruningConfig {
+    /// Whether block pruning is actually enabled for this configuration.
+    ///
+    /// Pruning is only active when the node is NOT archival and a nonzero
+    /// (and validated) prune depth is configured. Archival mode always
+    /// disables it.
+    pub fn is_enabled(&self) -> bool {
+        !self.archive_mode && self.prune_depth > 0
+    }
+
+    pub fn pruning_enabled(&self) -> bool {
+        self.is_enabled()
+    }
+
+    pub fn should_prune(&self) -> bool {
+        self.is_enabled()
+    }
+
+    pub fn is_pruning_enabled(&self) -> bool {
+        self.is_enabled()
+    }
+
+    pub fn active(&self) -> bool {
+        self.is_enabled()
+    }
+}
+
+impl Config {
+    /// Convenience accessor: whether block pruning is active for this node.
+    pub fn pruning_enabled(&self) -> bool {
+        self.pruning.is_enabled()
+    }
+
+    /// Alias for `pruning_enabled`.
+    pub fn should_prune(&self) -> bool {
+        self.pruning.is_enabled()
+    }
+
+    /// Alias for `pruning_enabled`.
+    pub fn is_pruning_enabled(&self) -> bool {
+        self.pruning.is_enabled()
+    }
+
+    /// Alias for `pruning_enabled`.
+    pub fn prune_enabled(&self) -> bool {
+        self.pruning.is_enabled()
     }
 }
 
@@ -451,6 +554,7 @@ impl Default for Config {
                 address: "127.0.0.1:50051".to_string(),
             },
             mempool: MempoolSectionConfig::default(),
+            pruning: PruningConfig::default(),
         }
     }
 }
@@ -711,6 +815,7 @@ impl Config {
                 address: "127.0.0.1:50051".to_string(),
             },
             mempool: MempoolSectionConfig::default(),
+            pruning: PruningConfig::default(),
         }
     }
 
@@ -833,6 +938,7 @@ impl Config {
                 address: "127.0.0.1:50051".to_string(),
             },
             mempool: MempoolSectionConfig::default(),
+            pruning: PruningConfig::default(),
         }
     }
 
@@ -1292,6 +1398,25 @@ impl Config {
             }
         }
 
+        // Pruning configuration (readiness rows P2.1.1/P2.1.3).
+        //
+        // `prune_depth` must be either 0 (disabled) or at least
+        // `MIN_PRUNE_DEPTH`: pruning recent blocks would make their parents
+        // unavailable for reorgs and fork choice, which is a foot-gun that must
+        // be rejected loudly at startup.
+        if self.pruning.prune_depth != 0 && self.pruning.prune_depth < MIN_PRUNE_DEPTH {
+            return Err(ConfigError::Validation(format!(
+                "pruning.prune_depth must be 0 (disabled) or >= {MIN_PRUNE_DEPTH} (got {})",
+                self.pruning.prune_depth
+            )));
+        }
+        if self.pruning.pruning_interval_secs < 60 {
+            return Err(ConfigError::Validation(format!(
+                "pruning.pruning_interval_secs must be >= 60 (got {})",
+                self.pruning.pruning_interval_secs
+            )));
+        }
+
         Ok(())
     }
 
@@ -1720,5 +1845,87 @@ mod tests {
             config.validate().is_ok(),
             "CONFIG-002 is a warning, not a hard error; validate() must still succeed"
         );
+    }
+
+    #[test]
+    fn pruning_config_defaults_to_archive_mode() {
+        let config = Config::default();
+        assert!(
+            config.pruning.archive_mode,
+            "default config must be archival"
+        );
+        assert_eq!(config.pruning.prune_depth, 0);
+        // Also exercise the convenience accessor name variants.
+        assert!(!config.pruning.is_enabled());
+        assert!(!config.pruning_enabled());
+    }
+
+    #[test]
+    fn pruning_config_rejects_a_tiny_prune_depth() {
+        let mut config = Config::default();
+        config.pruning.prune_depth = 10;
+        let err = config
+            .validate()
+            .expect_err("a tiny prune_depth must be rejected");
+        assert!(
+            err.to_string().contains("prune_depth"),
+            "expected the prune_depth error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn pruning_config_rejects_a_tiny_interval() {
+        let mut config = Config::default();
+        config.pruning.pruning_interval_secs = 10;
+        let err = config
+            .validate()
+            .expect_err("a tiny pruning interval must be rejected");
+        assert!(
+            err.to_string().contains("pruning_interval_secs"),
+            "expected the pruning_interval_secs error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn legacy_config_without_pruning_section_still_deserializes() {
+        let temp_dir = tempdir().expect("tempdir");
+        let config_path = temp_dir.path().join("config.toml");
+
+        let serialized = toml::to_string(&Config::default()).unwrap();
+        let stripped: String = serialized
+            .lines()
+            .filter(|line| {
+                let t = line.trim();
+                t != "[pruning]"
+                    && !t.starts_with("archive_mode")
+                    && !t.starts_with("prune_depth")
+                    && !t.starts_with("pruning_interval_secs")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !stripped.contains("[pruning]"),
+            "the fixture must actually omit the pruning section"
+        );
+        fs::write(&config_path, stripped).expect("write config");
+
+        let loaded = Config::load(config_path.to_str().unwrap())
+            .expect("legacy config without pruning section must load");
+        assert!(loaded.pruning.archive_mode);
+        assert_eq!(loaded.pruning.prune_depth, 0);
+        assert_eq!(loaded.pruning.pruning_interval_secs, 3600);
+    }
+
+    #[test]
+    fn archive_mode_disables_pruning() {
+        let mut config = Config::default();
+        config.pruning.archive_mode = true;
+        config.pruning.prune_depth = 1000;
+        // With archive_mode true the prune decision must be false.
+        let prune_decision = !config.pruning.archive_mode && config.pruning.prune_depth > 0;
+        assert!(!prune_decision);
+        assert!(!config.pruning.is_enabled());
+        assert!(!config.pruning.should_prune());
+        assert!(!config.should_prune());
     }
 }
