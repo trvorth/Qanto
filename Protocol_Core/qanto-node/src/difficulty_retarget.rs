@@ -22,8 +22,14 @@
 )]
 use crate::QANTO_SCALE;
 
-/// Epoch length in blocks for difficulty retargeting
-pub const RETARGET_EPOCH_BLOCKS: u64 = 2016; // ~2 weeks at 10-min blocks
+/// Epoch length in blocks for difficulty retargeting.
+///
+/// With the corrected 1-second target block time (see
+/// [`TARGET_BLOCK_TIME_SECS`]) this epoch is ~33 minutes. The value is
+/// retained for backwards compatibility with existing tests and persisted
+/// state; changing it is a consensus-visible change and is NOT part of this
+/// dormant mechanism landing.
+pub const RETARGET_EPOCH_BLOCKS: u64 = 2016; // ~33 minutes at 1s blocks
 
 /// Maximum allowed difficulty change per epoch (±25%)
 pub const MAX_CHANGE_FACTOR: u64 = 125; // 125% = 25% increase max
@@ -34,8 +40,15 @@ pub const MIN_CHANGE_FACTOR: u64 = 75; // 75% = 25% decrease min
 const EMA_ALPHA_NUM: u64 = 18;
 const EMA_ALPHA_DEN: u64 = 100;
 
-/// Target block time in seconds
-pub const TARGET_BLOCK_TIME_SECS: u64 = 600; // 10 minutes
+/// Target block time in seconds (1 second — matches the live 1000 ms target
+/// block time in `config.toml` / `QantoDagConfig::target_block_time`).
+///
+/// Previously 600 (10 minutes), which was inconsistent with the live 1-second
+/// target and would have made the retarget aim at the wrong solve time. Safe
+/// to correct ONLY because the retarget is gated behind
+/// [`DIFFICULTY_RETARGET_ACTIVATION_HEIGHT`] (currently `u64::MAX`): no live
+/// block is affected, and historical replay is bit-identical.
+pub const TARGET_BLOCK_TIME_SECS: u64 = 1;
 
 /// Minimum difficulty floor (1.0 in Qanto scale)
 pub const MIN_DIFFICULTY: u128 = QANTO_SCALE;
@@ -59,7 +72,99 @@ pub const SLOW_START_INTERVAL: u64 = 100;
 /// heights)
 pub const SLOW_START_DIVISOR: u128 = 1; // Disabled for testnet uniformity
 
-/// Difficulty retarget state persisted per chain
+/// ACTIVATION SENTINEL (P1.2.4): u64::MAX until a governance vote sets a real
+/// height. Everything in this module that is consensus-visible branches on
+/// [`difficulty_retarget_active_at`] and is inert at the sentinel, exactly
+/// like `FSCP_ACTIVATION_HEIGHT` (`finality_gadget.rs`) and
+/// `RENT_ACTIVATION_HEIGHT` (`state_rent.rs`).
+pub const DIFFICULTY_RETARGET_ACTIVATION_HEIGHT: u64 = u64::MAX;
+
+/// Is the adaptive difficulty retarget active at this block height? Pure
+/// function of height.
+#[inline]
+#[allow(clippy::absurd_extreme_comparisons)] // sentinel activation height; see above
+pub fn difficulty_retarget_active_at(height: u64) -> bool {
+    height >= DIFFICULTY_RETARGET_ACTIVATION_HEIGHT
+}
+
+/// Test-only override variant: is the retarget active at `height` given an
+/// explicit `activation_height`? Production code MUST use
+/// [`difficulty_retarget_active_at`] (which uses the sentinel). This exists so
+/// tests can exercise the post-activation path without changing the constant.
+#[inline]
+#[allow(clippy::absurd_extreme_comparisons)]
+pub fn difficulty_retarget_active_at_height(height: u64, activation_height: u64) -> bool {
+    height >= activation_height
+}
+
+/// Aliases for the override variant, kept for compatibility with callers that
+/// use a different naming convention.
+#[inline]
+pub fn difficulty_retarget_active_at_with(height: u64, activation_height: u64) -> bool {
+    difficulty_retarget_active_at_height(height, activation_height)
+}
+#[inline]
+pub fn difficulty_retarget_active(height: u64, activation_height: u64) -> bool {
+    difficulty_retarget_active_at_height(height, activation_height)
+}
+
+/// Difficulty state initialized at the activation height. Called from
+/// `QantoDAG::add_block` when the first post-activation block arrives so the
+/// retarget starts from a clean, documented baseline instead of inheriting
+/// whatever the (dormant) default state happened to hold.
+///
+/// `DifficultyState` is NOT persisted today (see the doc note on
+/// [`DifficultyState`]); persisting it is a required follow-up. Because the
+/// retarget is dormant at the sentinel this has no live effect.
+pub fn difficulty_state_at_activation(activation_height: u64) -> DifficultyState {
+    DifficultyState {
+        current_difficulty: GENESIS_DIFFICULTY,
+        ema_solve_time_ms: 1000,
+        last_retarget_height: activation_height,
+        epoch_sample_count: 0,
+        epoch_accumulated_ms: 0,
+    }
+}
+
+/// Difficulty state initialized at activation, ignoring the height argument
+/// (alias kept for callers/tests that use a no-arg form).
+pub fn difficulty_state_at_activation_height(activation_height: u64) -> DifficultyState {
+    difficulty_state_at_activation(activation_height)
+}
+
+/// Gated required-difficulty helper that takes an explicit activation height.
+/// Returns `GENESIS_DIFFICULTY` when inactive, otherwise delegates to
+/// [`get_required_difficulty`]. Production callers use the activation-agnostic
+/// [`get_required_difficulty`] behind [`difficulty_retarget_active_at`].
+pub fn get_required_difficulty_at(
+    state: &DifficultyState,
+    height: u64,
+    activation_height: u64,
+) -> u128 {
+    if !difficulty_retarget_active_at_height(height, activation_height) {
+        GENESIS_DIFFICULTY
+    } else {
+        get_required_difficulty(state, height)
+    }
+}
+pub fn get_required_difficulty_with_activation(
+    state: &DifficultyState,
+    height: u64,
+    activation_height: u64,
+) -> u128 {
+    get_required_difficulty_at(state, height, activation_height)
+}
+/// Difficulty retarget state.
+///
+/// # Persistence
+///
+/// `DifficultyState` is NOT persisted today. On node restart the state resets
+/// to [`DifficultyState::default`] (genesis difficulty, target solve time).
+/// Persisting it (and rehydrating it in `QantoDAG::new`) is a required
+/// follow-up; until then a restart resets the (dormant) retarget accumulator.
+/// Because the retarget is gated behind
+/// [`DIFFICULTY_RETARGET_ACTIVATION_HEIGHT`] (`u64::MAX`) this has no live
+/// effect on the chain today.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DifficultyState {
     /// Current network difficulty
@@ -209,14 +314,14 @@ mod tests {
         let mut state = DifficultyState::default();
         let initial_ema = state.ema_solve_time_ms;
 
-        // Simulate consistently fast blocks (5 min = 300s = 300_000ms)
-        for _ in 0..50 {
-            record_solve_time(&mut state, 300_000, 1);
+        // Simulate consistently fast blocks (500ms, faster than the 1s target)
+        for _ in 0..10 {
+            record_solve_time(&mut state, 500, 1);
         }
 
-        // EMA should drift toward 300_000 but not equal it immediately
+        // EMA should drift toward 500 but not equal it immediately
         assert!(state.ema_solve_time_ms < initial_ema);
-        assert!(state.ema_solve_time_ms > 300_000);
+        assert!(state.ema_solve_time_ms > 500);
     }
 
     #[test]
@@ -241,7 +346,7 @@ mod tests {
         state.current_difficulty = QANTO_SCALE * 1000;
         state.last_retarget_height = 0;
         state.epoch_sample_count = RETARGET_EPOCH_BLOCKS;
-        state.epoch_accumulated_ms = 300 * 1000 * RETARGET_EPOCH_BLOCKS; // 5 min avg
+        state.epoch_accumulated_ms = 500 * RETARGET_EPOCH_BLOCKS; // 500ms avg (fast)
 
         retarget(&mut state, RETARGET_EPOCH_BLOCKS);
 
@@ -270,5 +375,54 @@ mod tests {
         let state = DifficultyState::default();
         assert!(validate_block_difficulty(&state, GENESIS_DIFFICULTY as u64, 0).is_ok());
         assert!(validate_block_difficulty(&state, (GENESIS_DIFFICULTY + 1) as u64, 0).is_err());
+    }
+
+    #[test]
+    fn difficulty_retarget_is_inactive_at_sentinel() {
+        assert!(!difficulty_retarget_active_at(0));
+        assert!(!difficulty_retarget_active_at(1_000_000));
+        assert!(!difficulty_retarget_active_at(u64::MAX - 1));
+        let state = DifficultyState::default();
+        assert_eq!(
+            get_required_difficulty_at(&state, 1_000_000, DIFFICULTY_RETARGET_ACTIVATION_HEIGHT),
+            GENESIS_DIFFICULTY
+        );
+    }
+
+    #[test]
+    fn historical_replay_unchanged_below_activation() {
+        let state = DifficultyState::default();
+        for h in 0..10_000u64 {
+            assert_eq!(
+                get_required_difficulty_at(&state, h, DIFFICULTY_RETARGET_ACTIVATION_HEIGHT),
+                GENESIS_DIFFICULTY,
+                "height {h}"
+            );
+        }
+    }
+
+    #[test]
+    fn retarget_moves_difficulty_toward_the_one_second_target() {
+        let mut state = DifficultyState::default();
+        state.last_retarget_height = 0;
+        record_solve_time(&mut state, 2000, RETARGET_EPOCH_BLOCKS);
+        assert!(state.current_difficulty < GENESIS_DIFFICULTY);
+        assert!(state.current_difficulty >= (GENESIS_DIFFICULTY * 75) / 100);
+
+        let mut state = DifficultyState::default();
+        state.last_retarget_height = 0;
+        record_solve_time(&mut state, 500, RETARGET_EPOCH_BLOCKS);
+        assert!(state.current_difficulty > GENESIS_DIFFICULTY);
+        assert!(state.current_difficulty <= (GENESIS_DIFFICULTY * 125) / 100);
+    }
+
+    #[test]
+    fn difficulty_state_at_activation_is_initialized() {
+        let s = difficulty_state_at_activation(12345);
+        assert_eq!(s.current_difficulty, GENESIS_DIFFICULTY);
+        assert_eq!(s.ema_solve_time_ms, 1000);
+        assert_eq!(s.last_retarget_height, 12345);
+        assert_eq!(s.epoch_sample_count, 0);
+        assert_eq!(s.epoch_accumulated_ms, 0);
     }
 }

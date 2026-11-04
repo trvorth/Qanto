@@ -214,6 +214,8 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         qdag_generator: StdArc::new(OptimizedQDagGenerator::new(OptimizedQDagConfig::default())),
         dev_fee_rate: 100_000_000,
         logging_config: LoggingConfig::default(),
+        tx_batch_size: 256,
+        adaptive_batch_threshold: None,
         last_fork_depth: StdArc::new(AtomicU64::new(0)),
         last_fork_lca: StdArc::new(tokio::sync::RwLock::new(String::new())),
         bridge_verifier: StdArc::new(

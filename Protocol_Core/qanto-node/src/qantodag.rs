@@ -48,7 +48,11 @@ use uuid::Uuid;
 use crate::optimized_qdag::{OptimizedQDagConfig, OptimizedQDagGenerator};
 use crate::{
     config::LoggingConfig,
-    difficulty_retarget::{get_required_difficulty, DifficultyState, GENESIS_DIFFICULTY},
+    difficulty_retarget::{
+        difficulty_retarget_active_at, difficulty_state_at_activation, get_required_difficulty,
+        record_solve_time, DifficultyState, DIFFICULTY_RETARGET_ACTIVATION_HEIGHT,
+        GENESIS_DIFFICULTY,
+    },
     emission::Emission,
     mempool::Mempool,
     metrics::QantoMetrics,
@@ -1552,6 +1556,15 @@ pub struct QantoDAG {
     pub performance_monitor: Arc<PerformanceMonitor>, /* Comprehensive performance monitoring and
                                                     * adaptive tuning */
     pub logging_config: LoggingConfig,
+    /// Producer-side effective transaction batch size (P3.1.2/P3.1.3). Clamped
+    /// at use site to `MAX_TRANSACTIONS_PER_BLOCK` (the consensus cap, 256).
+    /// Default = `MAX_TRANSACTIONS_PER_BLOCK`. Set via
+    /// [`QantoDAG::set_producer_limits`].
+    pub tx_batch_size: usize,
+    /// Adaptive batching threshold (tx count). `None` = disabled. When the
+    /// mempool is at/over this threshold the producer bursts to the consensus
+    /// cap. Set via [`QantoDAG::set_producer_limits`].
+    pub adaptive_batch_threshold: Option<u64>,
     /// Optimized Q-DAG generator for caching DAGs by epoch to prevent repeated
     /// generations
     pub qdag_generator: Arc<OptimizedQDagGenerator>, // Configuration for celebration logging
@@ -1732,6 +1745,8 @@ impl QantoDAG {
                 PerformanceMonitoringConfig::default(),
             )),
             logging_config,
+            tx_batch_size: MAX_TRANSACTIONS_PER_BLOCK,
+            adaptive_batch_threshold: None,
             qdag_generator: Arc::new(OptimizedQDagGenerator::new(OptimizedQDagConfig::default())),
             dev_fee_rate: 0,
             last_fork_depth: Arc::new(AtomicU64::new(0)),
@@ -2280,6 +2295,41 @@ impl QantoDAG {
     pub async fn get_current_difficulty(&self) -> u64 {
         let state = self.difficulty_state.read().await;
         state.current_difficulty as u64
+    }
+
+    /// Producer-side limits (P3.1.2/P3.1.3). `QantoDAG::new` does not receive
+    /// the full `Config`, so node.rs must call this after construction to wire
+    /// `config.tx_batch_size` / `config.adaptive_batch_threshold`. Safe
+    /// defaults are applied when `None` is passed (tx_batch_size = consensus
+    /// cap 256, adaptive batching disabled).
+    ///
+    /// REQUIRED FOLLOW-UP WIRING (node.rs, which we do not own):
+    ///   dag.set_producer_limits(config.tx_batch_size,
+    /// config.adaptive_batch_threshold).await;
+    pub fn set_producer_limits(
+        &mut self,
+        tx_batch_size: Option<usize>,
+        adaptive_batch_threshold: Option<u64>,
+    ) {
+        self.tx_batch_size = tx_batch_size.unwrap_or(MAX_TRANSACTIONS_PER_BLOCK);
+        self.adaptive_batch_threshold = adaptive_batch_threshold;
+    }
+
+    /// Effective producer tx cap for a given mempool size (P3.1.2/P3.1.3).
+    /// `base_cap = min(self.tx_batch_size, MAX_TRANSACTIONS_PER_BLOCK)`; bursts
+    /// to the consensus cap when adaptive batching is enabled and the mempool
+    /// is at/over the threshold.
+    pub fn effective_tx_cap(&self, mempool_size: usize) -> usize {
+        let base_cap = self.tx_batch_size.min(MAX_TRANSACTIONS_PER_BLOCK);
+        let burst = self
+            .adaptive_batch_threshold
+            .map(|thr| mempool_size >= thr as usize)
+            .unwrap_or(false);
+        if burst {
+            MAX_TRANSACTIONS_PER_BLOCK
+        } else {
+            base_cap
+        }
     }
 
     pub async fn get_latest_block_hash(&self) -> Option<String> {
@@ -3541,6 +3591,36 @@ impl QantoDAG {
         self.block_creation_timestamps
             .insert(block_for_db.id.clone(), block_for_db.timestamp);
 
+        // P1.2.4 — adaptive difficulty retarget (DORMANT at the sentinel).
+        // Only runs when the retarget is active at this block's height. The
+        // solve time is derived purely from block timestamps (consensus data),
+        // never wall clock, and clamped to resist timestamp manipulation.
+        if difficulty_retarget_active_at(block_for_db.height) {
+            // Initialize the state at the activation height on the first
+            // post-activation block.
+            {
+                let mut state = self.difficulty_state.write().await;
+                if state.last_retarget_height < DIFFICULTY_RETARGET_ACTIVATION_HEIGHT {
+                    *state = difficulty_state_at_activation(DIFFICULTY_RETARGET_ACTIVATION_HEIGHT);
+                }
+            }
+            // Parent-relative solve time in ms.
+            let parent_ts = block_for_db
+                .parents
+                .iter()
+                .filter_map(|p| self.blocks.get(p).map(|b| b.timestamp))
+                .max();
+            if let Some(pts) = parent_ts {
+                let raw_ms = block_for_db
+                    .timestamp
+                    .saturating_sub(pts)
+                    .saturating_mul(1000);
+                let solve_time_ms = raw_ms.clamp(1, 3_600_000);
+                let mut state = self.difficulty_state.write().await;
+                record_solve_time(&mut state, solve_time_ms, block_for_db.height);
+            }
+        }
+
         {
             let mut current_tips = self
                 .tips
@@ -4090,8 +4170,7 @@ impl QantoDAG {
                 mempool_guard.len().await
             );
             // Using generated miner_id
-            // Use the default maximum transactions per block for selection
-            let tx_cap = MAX_TRANSACTIONS_PER_BLOCK;
+            let tx_cap = self.effective_tx_cap(mempool_guard.len().await);
             let transactions = mempool_guard
                 .select_transactions_with_reservation(tx_cap, Some(miner_id.clone()))
                 .await;
@@ -4334,10 +4413,12 @@ impl QantoDAG {
         // is the correct answer.
         let state_difficulty = {
             let state = self.difficulty_state.read().await;
-            if state.current_difficulty == 0 {
-                GENESIS_DIFFICULTY as u64
-            } else {
+            // Consensus-visible gating (P1.2.4): before activation produce
+            // GENESIS_DIFFICULTY; after activation use state.current_difficulty.
+            if difficulty_retarget_active_at(height) && state.current_difficulty != 0 {
                 state.current_difficulty as u64
+            } else {
+                GENESIS_DIFFICULTY as u64
             }
         };
         let current_difficulty = difficulty_override.unwrap_or(state_difficulty);
@@ -4539,7 +4620,14 @@ impl QantoDAG {
         }
         // Validate difficulty using adaptive retarget
         let state = self.difficulty_state.read().await;
-        let required_difficulty = get_required_difficulty(&state, block.height);
+        // Consensus-visible gating: before activation the required difficulty
+        // is EXACTLY GENESIS_DIFFICULTY (not get_required_difficulty), so
+        // historical replay is bit-identical. See P1.2.4.
+        let required_difficulty = if difficulty_retarget_active_at(block.height) {
+            get_required_difficulty(&state, block.height)
+        } else {
+            GENESIS_DIFFICULTY
+        };
         if block.difficulty as u128 != required_difficulty {
             return Err(QantoDAGError::InvalidBlock(format!(
                 "Block difficulty does not match the adaptive network requirement: expected \
@@ -8364,6 +8452,8 @@ impl Clone for QantoDAG {
             performance_metrics: self.performance_metrics.clone(),
             mining_metrics: self.mining_metrics.clone(),
             logging_config: self.logging_config.clone(),
+            tx_batch_size: self.tx_batch_size,
+            adaptive_batch_threshold: self.adaptive_batch_threshold,
             // Advanced performance optimization fields
             simd_processor: self.simd_processor.clone(),
             lock_free_tx_queue: Arc::new(crossbeam::queue::SegQueue::new()),
@@ -8532,6 +8622,8 @@ impl QantoDAGOptimizations for QantoDAG {
             qdag_generator: Arc::new(OptimizedQDagGenerator::new(OptimizedQDagConfig::default())),
             dev_fee_rate: 100_000_000,
             logging_config: LoggingConfig::default(),
+            tx_batch_size: MAX_TRANSACTIONS_PER_BLOCK,
+            adaptive_batch_threshold: None,
             last_fork_depth: Arc::new(AtomicU64::new(0)),
             last_fork_lca: Arc::new(tokio::sync::RwLock::new(String::new())),
             bridge_verifier: Arc::new(
@@ -10215,5 +10307,34 @@ mod bridge_gate_ordering_tests {
             "base_block_subsidy gates block validity and must not be governance-mutable; a \
              per-node enactment would let nodes disagree on valid rewards"
         );
+    }
+}
+
+#[cfg(test)]
+mod producer_limits_tests {
+    use super::*;
+
+    #[test]
+    fn candidate_tx_count_respects_the_consensus_cap() {
+        let mut dag = QantoDAG::new_dummy_for_verification();
+        dag.set_producer_limits(Some(500), None);
+        assert_eq!(dag.effective_tx_cap(1000), MAX_TRANSACTIONS_PER_BLOCK);
+        assert!(dag.effective_tx_cap(1000) <= MAX_TRANSACTIONS_PER_BLOCK);
+    }
+
+    #[test]
+    fn adaptive_batching_disabled_by_default() {
+        let mut dag = QantoDAG::new_dummy_for_verification();
+        dag.set_producer_limits(Some(500), None);
+        assert_eq!(dag.effective_tx_cap(1000), 256);
+    }
+
+    #[test]
+    fn adaptive_batching_bursts_to_the_consensus_cap_under_pressure() {
+        let mut dag = QantoDAG::new_dummy_for_verification();
+        dag.set_producer_limits(Some(100), Some(50));
+        assert_eq!(dag.effective_tx_cap(10), 100);
+        assert_eq!(dag.effective_tx_cap(50), MAX_TRANSACTIONS_PER_BLOCK);
+        assert_eq!(dag.effective_tx_cap(100), MAX_TRANSACTIONS_PER_BLOCK);
     }
 }
