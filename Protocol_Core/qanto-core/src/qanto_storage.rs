@@ -490,26 +490,99 @@ impl CacheEntry {
     }
 }
 
-/// Write-ahead log
+/// Maximum size in bytes of a single WAL segment before rotation.
+///
+/// Once appending an entry would push the current segment past this limit,
+/// the segment is sealed and a new numbered segment is started. Keeping
+/// this a constant (rather than a runtime knob) means every node agrees
+/// on segment boundaries, which keeps recovery and checkpoint logic simple.
+#[cfg(not(test))]
+pub const WAL_SEGMENT_MAX_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
+
+/// In test builds the cap is tiny so rotation is exercisable without
+/// writing tens of megabytes. Production builds keep the 64 MiB default.
+#[cfg(test)]
+pub const WAL_SEGMENT_MAX_BYTES: u64 = 4096;
+
+/// Write-ahead log, split into numbered, append-only segments.
+///
+/// The log is no longer a single monotonically growing file: once a
+/// segment reaches `WAL_SEGMENT_MAX_BYTES` a new segment file is opened
+/// and the old one is sealed. Checkpoints retire segments that are fully
+/// covered by a durable checkpoint, bounding disk usage.
 #[derive(Debug)]
 struct WriteAheadLog {
     file: BufWriter<File>,
     sequence: u64,
+    segment_dir: PathBuf,
+    segment_id: u64,
+    bytes_in_segment: u64,
     #[allow(dead_code)] // May be used in future implementations
     path: PathBuf,
+    max_segment_bytes: u64,
 }
 
 impl WriteAheadLog {
-    fn new(path: PathBuf) -> Result<Self, QantoStorageError> {
+    /// Open (or create) the WAL in `dir`.
+    ///
+    /// Numbered segments `wal-NNNNNN.log` are used. A legacy single-file
+    /// `wal.log` is migrated by renaming it to `wal-000001.log` the first
+    /// time it is seen, so an existing node's history is preserved.
+    fn new(dir: PathBuf) -> Result<Self, QantoStorageError> {
+        std::fs::create_dir_all(&dir)?;
+
+        // Migration: a legacy `wal.log` that predates segmentation is
+        // adopted as the first segment rather than being orphaned.
+        let legacy = dir.join("wal.log");
+        let first = dir.join("wal-000001.log");
+        if legacy.exists() && !first.exists() {
+            std::fs::rename(&legacy, &first)?;
+        }
+
+        // Resume on the highest existing segment so appends continue in
+        // order; start at segment 1 when none exist yet.
+        let mut segment_id = 1u64;
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                if let Some(rest) = name.strip_prefix("wal-") {
+                    if let Some(num) = rest.strip_suffix(".log") {
+                        if let Ok(id) = num.parse::<u64>() {
+                            if id > segment_id {
+                                segment_id = id;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let path = dir.join(format!("wal-{:06}.log", segment_id));
+        let bytes_in_segment = if path.exists() {
+            std::fs::metadata(&path)?.len()
+        } else {
+            0
+        };
+
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
 
         Ok(Self {
             file: BufWriter::new(file),
             sequence: 0,
+            segment_dir: dir,
+            segment_id,
+            bytes_in_segment,
             path,
+            max_segment_bytes: WAL_SEGMENT_MAX_BYTES,
         })
     }
 
+    /// Append a single length-prefixed frame (u32 LE length + payload).
+    ///
+    /// Rotates to a new segment when the current one would exceed the cap.
+    /// Old segments are never deleted here; retirement happens only after a
+    /// durable checkpoint (see `retire_covered_segments`).
     fn append(&mut self, entry: &LogEntry) -> Result<u64, QantoStorageError> {
         self.sequence += 1;
 
@@ -520,11 +593,48 @@ impl WriteAheadLog {
 
         let data = serializer.finish();
 
+        let entry_len = 4u64 + data.len() as u64;
+
+        // Seal the current segment and rotate when appending would overflow
+        // it. An empty segment is allowed to hold an oversized single entry
+        // so that no entry is ever split across segments.
+        if self.bytes_in_segment > 0 && self.bytes_in_segment + entry_len > self.max_segment_bytes {
+            // Seal current segment.
+            self.file.flush()?;
+            self.file.get_mut().sync_all()?;
+
+            self.segment_id += 1;
+            let new_path = self
+                .segment_dir
+                .join(format!("wal-{:06}.log", self.segment_id));
+
+            // `create_new` guarantees we never silently clobber an
+            // existing segment. If a partial segment from a crashed
+            // rotation is present, resume appending to it instead.
+            let file = match OpenOptions::new()
+                .create_new(true)
+                .append(true)
+                .open(&new_path)
+            {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    OpenOptions::new().append(true).open(&new_path)?
+                }
+                Err(e) => return Err(QantoStorageError::from(e)),
+            };
+
+            self.file = BufWriter::new(file);
+            self.path = new_path;
+            self.bytes_in_segment = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        }
+
         // Write length prefix + data
         let len = data.len() as u32;
         self.file.write_all(&len.to_le_bytes())?;
         self.file.write_all(&data)?;
         self.file.flush()?;
+
+        self.bytes_in_segment += entry_len;
 
         Ok(self.sequence)
     }
@@ -541,6 +651,69 @@ impl WriteAheadLog {
         };
         self.append(&checkpoint)?;
         self.sync()
+    }
+
+    /// Write a durable manifest recording the segment id and byte offset
+    /// just past the most recent checkpoint marker, then fsync it.
+    ///
+    /// This manifest is the authorization for `retire_covered_segments`:
+    /// segments are only removed after the manifest is durable, so a crash
+    /// mid-cleanup leaves extra (harmlessly replayable) segments behind.
+    fn write_checkpoint_manifest(&mut self) -> Result<(), QantoStorageError> {
+        use std::io::Write;
+        let manifest_path = self.segment_dir.join("wal.checkpoint.manifest");
+        let content = format!(
+            "segment_id={}\nbyte_offset={}\n",
+            self.segment_id, self.bytes_in_segment
+        );
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&manifest_path)?;
+        f.write_all(content.as_bytes())?;
+        f.flush()?;
+        f.sync_all()?;
+        Ok(())
+    }
+
+    /// Retire (delete) segments strictly older than the current one.
+    ///
+    /// Must only be called after `checkpoint()` and a durable manifest.
+    /// Segments with id < current segment_id are removed; the current
+    /// segment and any newer ones are preserved.
+    fn retire_covered_segments(&mut self) -> Result<(), QantoStorageError> {
+        for entry in std::fs::read_dir(&self.segment_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                if let Some(rest) = name.strip_prefix("wal-") {
+                    if let Some(num) = rest.strip_suffix(".log") {
+                        if let Ok(id) = num.parse::<u64>() {
+                            if id < self.segment_id {
+                                let _ = std::fs::remove_file(&path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A legacy single file, if present, predates all segments and is
+        // fully covered once any segmented checkpoint exists.
+        let legacy = self.segment_dir.join("wal.log");
+        if legacy.exists() {
+            let _ = std::fs::remove_file(&legacy);
+        }
+        Ok(())
+    }
+
+    /// Perform a full checkpoint-retirement cycle: append the checkpoint
+    /// marker, fsync it, durably record the manifest, then retire older
+    /// segments. Exposed for callers that drive the WAL directly.
+    fn checkpoint_and_retire(&mut self) -> Result<(), QantoStorageError> {
+        self.checkpoint()?;
+        self.write_checkpoint_manifest()?;
+        self.retire_covered_segments()
     }
 }
 
@@ -1015,8 +1188,7 @@ impl QantoStorage {
 
         // Initialize WAL if enabled
         if config.wal_enabled {
-            let wal_path = config.data_dir.join("wal.log");
-            let wal = WriteAheadLog::new(wal_path)?;
+            let wal = WriteAheadLog::new(config.data_dir.clone())?;
             *storage.wal.lock().unwrap() = Some(wal);
         }
 
@@ -1399,13 +1571,16 @@ impl QantoStorage {
         // Step 1: Flush memtable to ensure all in-memory data is on disk
         self.flush_or_poison_unlocked()?;
 
-        // Step 2: Sync WAL with checkpoint marker
+        // Step 2: Sync WAL with checkpoint marker, durably record the
+        // checkpoint manifest, then retire segments fully covered by it.
         if let Some(ref mut wal) = *self
             .wal
             .lock()
             .map_err(|error| QantoStorageError::LockPoisoned(error.to_string()))?
         {
             wal.checkpoint()?;
+            wal.write_checkpoint_manifest()?;
+            wal.retire_covered_segments()?;
         }
 
         // Step 3: Create checkpoint directory
@@ -1530,61 +1705,62 @@ impl QantoStorage {
     }
 
     fn recover_from_wal(&self) -> Result<(), QantoStorageError> {
-        let wal_path = self.config.data_dir.join("wal.log");
-        if !wal_path.exists() {
-            return Ok(());
-        }
-
-        let file = File::open(&wal_path)?;
-        let mut reader = BufReader::new(file);
+        use std::fs;
 
         let mut pending_transactions: HashMap<u64, Vec<LogEntry>> = HashMap::new();
-        let mut max_sequence = 0;
+        let mut max_sequence = 0u64;
 
-        loop {
-            let mut len_bytes = [0u8; 4];
-            match reader.read_exact(&mut len_bytes) {
-                Ok(_) => {}
-                Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    break;
-                }
-                Err(e) => return Err(QantoStorageError::from(e)),
+        // Replay a single segment file with the fail-soft tail policy.
+        // Any corruption or torn tail stops recovery at that entry while
+        // preserving every entry replayed before it.
+        let replay_one = |path: &std::path::Path,
+                          pending: &mut HashMap<u64, Vec<LogEntry>>,
+                          max_seq: &mut u64|
+         -> Result<(), QantoStorageError> {
+            if !path.exists() {
+                return Ok(());
             }
+            let file = File::open(path)?;
+            let mut reader = BufReader::new(file);
 
-            let len = u32::from_le_bytes(len_bytes) as usize;
-            let mut payload = vec![0u8; len];
-            if let Err(e) = reader.read_exact(&mut payload) {
-                if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                    tracing::warn!(
-                        "Truncated WAL entry encountered at the tail of wal.log, stopping \
-                         recovery here"
-                    );
-                    break;
+            loop {
+                let mut len_bytes = [0u8; 4];
+                match reader.read_exact(&mut len_bytes) {
+                    Ok(_) => {}
+                    Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        break;
+                    }
+                    Err(e) => return Err(QantoStorageError::from(e)),
                 }
-                return Err(QantoStorageError::from(e));
-            }
 
-            // FAIL-SOFT WAL TAIL: a corrupt-but-complete-length entry (bad
-            // magic/version/header length — bit rot or a torn write healed
-            // over) must stop recovery AT THIS ENTRY, keeping every prior
-            // replayed entry — the same policy as the deserialization breaks
-            // below. Propagating the error here instead made a single corrupt
-            // entry prevent node startup entirely (observed as a liveness
-            // defect: valid entries earlier in the same WAL were lost).
-            let mut deserializer = match crate::qanto_serde::BinaryDeserializer::new(&payload) {
-                Ok(d) => d,
-                Err(e) => {
-                    tracing::warn!(
-                        "Corrupt WAL entry header encountered ({:?}), stopping recovery here — \
-                         all prior entries are preserved",
-                        e
-                    );
-                    break;
+                let len = u32::from_le_bytes(len_bytes) as usize;
+                let mut payload = vec![0u8; len];
+                if let Err(e) = reader.read_exact(&mut payload) {
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                        tracing::warn!(
+                            "Truncated WAL entry encountered at the tail of {:?}, stopping \
+                             recovery here",
+                            path
+                        );
+                        break;
+                    }
+                    return Err(QantoStorageError::from(e));
                 }
-            };
-            let sequence =
-                match <u64 as crate::qanto_serde::QantoDeserialize>::deserialize(&mut deserializer)
-                {
+
+                let mut deserializer = match crate::qanto_serde::BinaryDeserializer::new(&payload) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        tracing::warn!(
+                            "Corrupt WAL entry header encountered ({:?}), stopping recovery here \
+                             — all prior entries are preserved",
+                            e
+                        );
+                        break;
+                    }
+                };
+                let sequence = match <u64 as crate::qanto_serde::QantoDeserialize>::deserialize(
+                    &mut deserializer,
+                ) {
                     Ok(seq) => seq,
                     Err(e) => {
                         tracing::warn!(
@@ -1595,52 +1771,83 @@ impl QantoStorage {
                         break;
                     }
                 };
-            let entry = match <LogEntry as crate::qanto_serde::QantoDeserialize>::deserialize(
-                &mut deserializer,
-            ) {
-                Ok(entry) => entry,
-                Err(e) => {
-                    tracing::warn!(
-                        "Failed to deserialize LogEntry during WAL recovery: {:?}, stopping \
-                         recovery",
-                        e
-                    );
-                    break;
-                }
-            };
+                let entry = match <LogEntry as crate::qanto_serde::QantoDeserialize>::deserialize(
+                    &mut deserializer,
+                ) {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to deserialize LogEntry during WAL recovery: {:?}, stopping \
+                             recovery",
+                            e
+                        );
+                        break;
+                    }
+                };
 
-            max_sequence = max_sequence.max(sequence);
+                *max_seq = (*max_seq).max(sequence);
 
-            match entry {
-                LogEntry::Put { key, value } => {
-                    self.apply_put_direct(key, value)?;
-                }
-                LogEntry::Delete { key } => {
-                    self.apply_delete_direct(&key)?;
-                }
-                LogEntry::Transaction { id, entries } => {
-                    pending_transactions.insert(id, entries);
-                }
-                LogEntry::Commit { transaction_id } => {
-                    if let Some(entries) = pending_transactions.remove(&transaction_id) {
-                        for sub_entry in entries {
-                            match sub_entry {
-                                LogEntry::Put { key, value } => {
-                                    self.apply_put_direct(key, value)?;
+                match entry {
+                    LogEntry::Put { key, value } => {
+                        self.apply_put_direct(key, value)?;
+                    }
+                    LogEntry::Delete { key } => {
+                        self.apply_delete_direct(&key)?;
+                    }
+                    LogEntry::Transaction { id, entries } => {
+                        pending.insert(id, entries);
+                    }
+                    LogEntry::Commit { transaction_id } => {
+                        if let Some(entries) = pending.remove(&transaction_id) {
+                            for sub_entry in entries {
+                                match sub_entry {
+                                    LogEntry::Put { key, value } => {
+                                        self.apply_put_direct(key, value)?;
+                                    }
+                                    LogEntry::Delete { key } => {
+                                        self.apply_delete_direct(&key)?;
+                                    }
+                                    _ => {}
                                 }
-                                LogEntry::Delete { key } => {
-                                    self.apply_delete_direct(&key)?;
-                                }
-                                _ => {}
+                            }
+                        }
+                    }
+                    LogEntry::Rollback { transaction_id } => {
+                        pending.remove(&transaction_id);
+                    }
+                    LogEntry::Checkpoint { .. } => {}
+                }
+            }
+            Ok(())
+        };
+
+        // Legacy single file predates segmentation: replay it FIRST.
+        let legacy = self.config.data_dir.join("wal.log");
+        if legacy.exists() {
+            replay_one(&legacy, &mut pending_transactions, &mut max_sequence)?;
+            // Delete only after a successful recovery.
+            let _ = fs::remove_file(&legacy);
+        }
+
+        // Enumerate numbered segments and replay in order.
+        let mut segments: Vec<(u64, PathBuf)> = Vec::new();
+        if let Ok(rd) = fs::read_dir(&self.config.data_dir) {
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                    if let Some(rest) = name.strip_prefix("wal-") {
+                        if let Some(num) = rest.strip_suffix(".log") {
+                            if let Ok(id) = num.parse::<u64>() {
+                                segments.push((id, path));
                             }
                         }
                     }
                 }
-                LogEntry::Rollback { transaction_id } => {
-                    pending_transactions.remove(&transaction_id);
-                }
-                LogEntry::Checkpoint { .. } => {}
             }
+        }
+        segments.sort_by_key(|x| x.0);
+        for (_, path) in segments {
+            replay_one(&path, &mut pending_transactions, &mut max_sequence)?;
         }
 
         if let Some(ref mut wal) = *self.wal.lock().unwrap() {
@@ -2841,7 +3048,7 @@ mod tests {
 
         // Tear the WAL tail: append a length prefix claiming a payload
         // that is not there.
-        let wal_path = db_dir.join("wal.log");
+        let wal_path = db_dir.join("wal-000001.log");
         let size = std::fs::metadata(&wal_path).unwrap().len();
         {
             use std::io::Write;
@@ -2878,7 +3085,7 @@ mod tests {
             db.put(b"alpha".to_vec(), b"1".to_vec()).unwrap();
         }
 
-        let wal_path = db_dir.join("wal.log");
+        let wal_path = db_dir.join("wal-000001.log");
         {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new()
@@ -2912,7 +3119,7 @@ mod tests {
 
         // Append a length-prefixed entry of random garbage bytes (decodes
         // as an invalid tag).
-        let wal_path = db_dir.join("wal.log");
+        let wal_path = db_dir.join("wal-000001.log");
         {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new()
@@ -2934,7 +3141,6 @@ mod tests {
     #[test]
     fn test_wal_recovery() {
         let db_dir = temp_db_dir();
-
         let config = durable_test_config(db_dir.clone());
 
         // 1. Write some keys
@@ -2958,6 +3164,162 @@ mod tests {
         }
 
         // Cleanup
+        let _ = fs::remove_dir_all(&db_dir);
+    }
+
+    #[test]
+    fn test_wal_rotation_creates_new_segment_at_cap() {
+        let db_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            for i in 0..200 {
+                db.put(format!("key{}", i).into_bytes(), vec![7u8; 10])
+                    .unwrap();
+            }
+        }
+
+        assert!(
+            db_dir.join("wal-000002.log").exists(),
+            "rotation should create a second segment"
+        );
+        assert!(
+            std::fs::metadata(db_dir.join("wal-000001.log"))
+                .unwrap()
+                .len()
+                > 0,
+            "first segment should remain intact"
+        );
+
+        let _ = fs::remove_dir_all(&db_dir);
+    }
+
+    #[test]
+    fn test_wal_recovery_replays_multiple_segments() {
+        let db_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            for i in 0..200 {
+                db.put(
+                    format!("key{}", i).into_bytes(),
+                    format!("val{}", i).into_bytes(),
+                )
+                .unwrap();
+            }
+        }
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("reopen");
+            for i in 0..200 {
+                assert_eq!(
+                    db.get(format!("key{}", i).as_bytes()).unwrap(),
+                    Some(format!("val{}", i).into_bytes())
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&db_dir);
+    }
+
+    #[test]
+    fn test_wal_legacy_single_file_is_migrated() {
+        let db_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            db.put(b"legacy-key".to_vec(), b"legacy-val".to_vec())
+                .unwrap();
+        }
+
+        // Simulate a legacy single-file WAL by renaming the first segment back.
+        std::fs::rename(db_dir.join("wal-000001.log"), db_dir.join("wal.log")).unwrap();
+        assert!(db_dir.join("wal.log").exists());
+        assert!(!db_dir.join("wal-000001.log").exists());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("reopen migrated");
+            assert_eq!(db.get(b"legacy-key").unwrap(), Some(b"legacy-val".to_vec()));
+        }
+
+        assert!(
+            !db_dir.join("wal.log").exists(),
+            "legacy wal.log should be renamed away"
+        );
+        assert!(
+            db_dir.join("wal-000001.log").exists(),
+            "renamed segment should exist"
+        );
+
+        let _ = fs::remove_dir_all(&db_dir);
+    }
+
+    #[test]
+    fn test_wal_checkpoint_retires_prior_segments() {
+        let db_dir = temp_db_dir();
+        let checkpoint_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            for i in 0..200 {
+                db.put(format!("key{}", i).into_bytes(), vec![7u8; 10])
+                    .unwrap();
+            }
+            db.create_checkpoint(&checkpoint_dir).expect("checkpoint");
+        }
+
+        // Older segments should have been retired.
+        assert!(
+            !db_dir.join("wal-000001.log").exists(),
+            "checkpoint should retire segments older than the checkpoint segment"
+        );
+
+        // Recovery still yields a consistent state.
+        {
+            let db = QantoStorage::new(config.clone()).expect("reopen");
+            for i in 0..200 {
+                assert_eq!(
+                    db.get(format!("key{}", i).as_bytes()).unwrap(),
+                    Some(vec![7u8; 10])
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&db_dir);
+        let _ = fs::remove_dir_all(&checkpoint_dir);
+    }
+
+    #[test]
+    fn test_wal_crash_during_rotation_preserves_prior_entries() {
+        let db_dir = temp_db_dir();
+        let config = durable_test_config(db_dir.clone());
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("create storage");
+            db.put(b"prior".to_vec(), b"kept".to_vec()).unwrap();
+        }
+
+        // Simulate a partial new segment left by a crashed rotation.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(db_dir.join("wal-000002.log"))
+                .unwrap();
+            f.write_all(&5000u32.to_le_bytes()).unwrap();
+            f.write_all(&[0xAB, 0xCD]).unwrap();
+        }
+
+        {
+            let db = QantoStorage::new(config.clone()).expect("reopen");
+            assert_eq!(db.get(b"prior").unwrap(), Some(b"kept".to_vec()));
+        }
+
         let _ = fs::remove_dir_all(&db_dir);
     }
 }
