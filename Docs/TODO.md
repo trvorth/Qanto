@@ -405,6 +405,32 @@
 
 ---
 
+## 6.4 Remediation Closed 2026-11-05 (mainnet-readiness closure pass)
+
+These items are tracked in `Docs/MAINNET_READINESS_CHECKLIST.md` (the 52-row
+per-requirement readiness audit), not as audit findings in §§2–5, so they
+have no row above. Recording them here keeps the two documents from
+drifting apart. Every status below was re-verified against the source and
+the test suite on 2026-11-05.
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| P1.1.5 API request timeouts | **RESOLVED** | HTTP router 30s fail-closed ceiling (408) + tonic gRPC 30s builder timeout with explicit 4 MiB message-size limits. Verified: the gRPC deadline bounds handler STARTUP, not stream lifetime — `server_timeout_does_not_cancel_a_long_lived_stream` proves a stream still delivers at 1.2s under a 1s server deadline (two real clients depend on those subscriptions). HTTP fail-closed path proven by `a_handler_that_exceeds_the_deadline_is_failed_closed_with_408`. |
+| P1.1.6 P2P connection limits | **RESOLVED** | libp2p `connection_limits::Behaviour` composed into `NodeBehaviour`; defaults 64 inbound / 32 outbound / 32 pending / **96 total** / 8 per peer. The total default satisfies the row's own "default ≤100" criterion, pinned by `default_connection_total_is_within_the_readiness_criterion`. |
+| P1.2.4 difficulty retarget | **IMPLEMENTED-DORMANT** | Wired into the live accept path and the producer, gated behind `DIFFICULTY_RETARGET_ACTIVATION_HEIGHT = u64::MAX`. Historical replay is bit-identical below the sentinel; the producer and validator read the same gated predicate. Activation is a governance vote. |
+| P2.1.3 storage growth | **PARTIAL** | The WAL rotates and is truncated at checkpoints, and block bodies are reclaimable via the new archival-mode pruning scheduler. The UTXO set is still never pruned (needs the dormant QCP-016 path), so a ≤10 GB/year figure is not yet demonstrated. |
+| P2.1.5 WAL bounded | **RESOLVED** | Segmented WAL (`wal-NNNNNN.log`) with checkpoint-based retirement, legacy-file migration, and the unchanged fail-soft tail policy. Live-proven end-to-end: segment 1 driven past 64 MiB on a running node, rotated, retired by a checkpoint, then the chain stopped and restarted with the chain preserved and 17/17 live checks re-passing. |
+| P2.2.4 bandwidth bounded | **RESOLVED** | Byte-rate limiter (`BandwidthBudget`) alongside the existing per-topic message-count quota: 10 Mbps global / 8 Mbps per peer by default, inbound over-budget peers refused through the existing tiered penalty system. |
+| P3.1.2 / P3.1.3 throughput knobs | **PARTIAL** | `tx_batch_size` and `adaptive_batch_threshold` now have runtime consumers, both clamped to the consensus-visible `MAX_TRANSACTIONS_PER_BLOCK = 256` (the consensus cap was deliberately NOT raised — that would be a hard fork). "Blocks filled efficiently" is still not demonstrated live. |
+| P3.3.5 structured logging | **RESOLVED** | `config.logging.format` selects `text` (default) or `json`; an unknown value is rejected at startup. Legacy configs without the field still load (`legacy_config_without_logging_format_still_loads`). |
+| Consensus purity of the block subsidy | **RESOLVED** | The live subsidy no longer reads SAGA's node-local f64 rule map (a consensus-split hazard of the same class as the 2026-10-10 h=72,081 wedge). The subsidy is the pure protocol constant `BASE_BLOCK_SUBSIDY_BASE_UNITS` (bit-identical to the old live value) and is no longer governance-mutable. Both regression tests are verified true negative controls — the reward test fails on the pre-fix code with `RewardMismatch(999000000000, 100000000000)`. |
+
+**Still the one ❌ FAIL:** P1.3.3 validator key rotation, which cannot be closed
+without a governance vote — a validator's identity IS its public key, so
+rotation is a validator-set change.
+
+---
+
 ## 7. Progress Metrics
 
 ### 7.1 Completion Percentage
