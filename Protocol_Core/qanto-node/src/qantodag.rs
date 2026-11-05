@@ -10352,6 +10352,21 @@ mod bridge_gate_ordering_tests {
             "base_block_subsidy gates block validity and must not be governance-mutable; a \
              per-node enactment would let nodes disagree on valid rewards"
         );
+
+        // The rule must also be ABSENT from the DEFAULT rule map, not merely
+        // from the mutable whitelist. A default entry is inert today (nothing
+        // reads it for consensus) but it advertises the value as tunable from
+        // this map — exactly the wrong inference, and a one-line change away
+        // from re-introducing the split. The subsidy is the protocol constant
+        // `BASE_BLOCK_SUBSIDY_BASE_UNITS`; the map must not carry it at all.
+        let dag = QantoDAG::new_dummy_for_verification();
+        let default_rules = dag.saga.economy.epoch_rules.read().await;
+        assert!(
+            !default_rules.contains_key("base_block_subsidy"),
+            "the default rule map must not carry base_block_subsidy at all; the subsidy is the \
+             protocol constant, and a default entry invites a future maintainer to wire consensus \
+             back to this node-local map"
+        );
     }
 }
 

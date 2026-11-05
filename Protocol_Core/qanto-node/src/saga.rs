@@ -3374,16 +3374,25 @@ impl PalletSaga {
         );
 
         // --- Block reward ---
-        // Base block subsidy in QANTO_SCALE units (1.0 = 1 QAN). Added to fees.
-        // Calibrated for testnet: 100 QAN per block.
-        rules.insert(
-            "base_block_subsidy".to_string(),
-            EpochRule {
-                value: 100.0,
-                description: "Base block subsidy (in QAN) added to fees for miner reward."
-                    .to_string(),
-            },
-        );
+        //
+        // DELIBERATELY ABSENT: `base_block_subsidy`.
+        //
+        // The block subsidy is NOT a governance rule. It is the protocol
+        // constant `qanto_consensus_primitives::consensus_parameters::
+        // BASE_BLOCK_SUBSIDY_BASE_UNITS`, and it gates block VALIDITY
+        // (`is_valid_block` rejects a block whose reward is not
+        // `total_fees + base_subsidy`).
+        //
+        // It used to live here as a node-local f64 rule that the governance
+        // tally could write. Because the map is neither persisted nor
+        // chain-derived, two nodes could hold different subsidy values for
+        // the same height and reject each other's blocks — a consensus split
+        // of the same class as the 2026-10-10 h=72,081 chain wedge.
+        //
+        // It is also absent from `mutable_rule_bounds()`, so no vote can
+        // enact a change to it. Leaving a default entry here would suggest
+        // the value is still tunable from this map, which is exactly the
+        // wrong inference. Changing the subsidy is an explicit QIP/QCP.
 
         // --- SCS Weights ---
         rules.insert(
