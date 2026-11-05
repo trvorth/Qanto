@@ -57,11 +57,41 @@ pub const MIN_DIFFICULTY: u128 = QANTO_SCALE;
 pub const MAX_DIFFICULTY: u128 = QANTO_SCALE * 1_000_000;
 
 /// Genesis difficulty calibrated for public testnet development.
-/// At 1e12 hashes/sec, produces ~1 block/second on modern hardware.
+///
+/// # What this value actually means (corrected)
+///
+/// Difficulty is a fixed-point `u64` at scale [`crate::Q_SCALE`] = 1e9, and
+/// the target is computed by
+/// `Miner::calculate_target_from_difficulty` (`miner.rs`) as
+///
+/// ```text
+/// target = (U256::MAX * Q_SCALE) / difficulty
+/// ```
+///
+/// so the expected number of hashes per block is
+///
+/// ```text
+/// hashes/block = 2^256 / target = difficulty / Q_SCALE
+/// ```
+///
+/// At `GENESIS_DIFFICULTY` = 1e12 that is **1e12 / 1e9 = 1,000 expected
+/// hashes per block** — roughly 1,000 hashes/sec at the 1-second target,
+/// i.e. a few microseconds of CPU per block. The previous version of this
+/// comment claimed "At 1e12 hashes/sec, produces ~1 block/second",
+/// which would require ~1e12 hashes per block — nine orders of magnitude
+/// off, and the opposite of what the formula computes. The constant was
+/// never changed; only the description of it was wrong.
+///
+/// This matters for P1.2.2 ("block reward covers honest mining cost"):
+/// the protocol's actual PoW cost is ~1,000 hashes/block, not ~1e12, so any
+/// mining-cost analysis must use `difficulty / Q_SCALE`, not the raw
+/// difficulty value.
+///
 /// For production mainnet, recalibrate to match expected launch hashrate
-/// (e.g., 6e15 for 100 MH/s targeting 60s block time).
-/// This value is high enough to prevent trivial CPU mining (de facto premine)
-/// while remaining practical for testnet development.
+/// (e.g. difficulty = 6e15 gives ~6 MH/s for a 1-second target; the
+/// block producer must then be given that value too).
+/// This value is high enough to prevent trivial nonce-guess mining
+/// (de facto premine) while remaining practical for testnet development.
 pub const GENESIS_DIFFICULTY: u128 = QANTO_SCALE * 1000; // 1e12 — testnet, anti-premine
 
 /// Slow-start interval: first N blocks use reduced difficulty for fair launch
