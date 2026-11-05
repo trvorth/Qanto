@@ -63,6 +63,28 @@
 //! rather than switched on: switching it on against an existing chain is
 //! a hard fork, and a governance vote is required to choose the height.
 //! At the sentinel the accept path is unchanged.
+//!
+//! # Activation conditions (from independent review)
+//!
+//! Two conditions must be satisfied before `MTP_ACTIVATION_HEIGHT` is set to
+//! a real height. Neither affects the dormant behaviour; both are
+//! pre-activation work.
+//!
+//! 1. **Partially synced nodes.** The walk returns `None` when the full
+//!    11-block history is absent, and a `None` median SKIPS the rule. A node
+//!    that has the tip but fewer than 11 ancestors would therefore not enforce
+//!    MTP while a fully synced node would — a validation divergence during
+//!    sync. Before activation, either require the history for block acceptance,
+//!    or prove that a node cannot reach the accept path without it
+//!    (`populate_and_index_history` rehydrates on startup, and the live accept
+//!    path requires the parent to be present).
+//! 2. **Producer-side timestamp selection.** `create_candidate_block` sets
+//!    `new_timestamp = current_time.max(max_parent_timestamp)` and never
+//!    computes the MTP. Under normal monotonicity `max_parent_timestamp >=
+//!    MTP`, so blocks pass — but if the last 11 blocks carry EQUAL timestamps,
+//!    then `max_parent_timestamp == MTP` and the strict `>` rule would reject
+//!    the producer's OWN block. Before activation, the producer must compute
+//!    the MTP and set `new_timestamp = max(current_time, mtp + 1)`.
 
 /// ACTIVATION SENTINEL (QCP-026): `u64::MAX` until a governance vote sets
 /// a real height. Everything in this module branches on

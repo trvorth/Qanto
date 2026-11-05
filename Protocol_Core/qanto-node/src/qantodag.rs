@@ -4678,12 +4678,18 @@ impl QantoDAG {
     /// Compute the Median Time Past (MTP-11) for a block: the median of the
     /// timestamps of the blocks at heights h-1 .. h-11.
     ///
-    /// The walk follows the parent chain, and at every step it only accepts
-    /// a parent whose height is EXACTLY one less than the current block's.
-    /// That is what makes the sample the canonical height chain rather than
-    /// an arbitrary branch: every block in the sample was itself validated
-    /// by this node (it is in `self.blocks`), and the height decrement is
-    /// checked against the stored block rather than assumed.
+    /// The walk follows the parent chain, and at every step — INCLUDING the
+    /// first — it requires the sampled block to be at exactly the expected
+    /// height (`h-1`, then `h-2`, and so on). A height mismatch returns
+    /// `None` rather than a median over a non-canonical sample.
+    ///
+    /// Every block in the sample was itself validated by this node (it is in
+    /// `self.blocks`), and the height decrement is checked against the stored
+    /// block rather than assumed. Note the accept paths independently reject a
+    /// non-genesis block with `parents.len() != 1` or a parent that is not the
+    /// current tip, so a live block always has exactly one canonical parent;
+    /// the walk does not rely on that, because it must be correct on its own
+    /// terms (it also runs during sync, where the tip is not yet known).
     ///
     /// Returns `None` when the full window is not available: the block has
     /// no parent, an ancestor has been pruned, or the chain is shorter than
@@ -4697,8 +4703,22 @@ impl QantoDAG {
             Vec::with_capacity(crate::temporal_consensus::MEDIAN_TIME_PAST_WINDOW);
         // Start at the block's parent: the MTP is over the PRECEDING blocks.
         let mut current_id = block.parents.first()?.clone();
+        // The height each sampled block MUST have. Tracked explicitly so the
+        // FIRST step is checked too — the first parent is not exempt, and a
+        // candidate citing a parent at the wrong height must not be able to
+        // seed the window. (Independent review found the first step was
+        // previously unchecked; the accept paths do reject a block whose
+        // parent is not the current tip, but the walk must not rely on that
+        // — it should be correct on its own terms.)
+        let mut expected_height = block.height.checked_sub(1)?;
         while timestamps.len() < crate::temporal_consensus::MEDIAN_TIME_PAST_WINDOW {
             let current = self.blocks.get(&current_id)?;
+            if current.height != expected_height {
+                // Not the canonical height chain: the sample would not be the
+                // blocks at heights h-1..h-11, so there is no median to
+                // report. Returning None (rule skipped) is the safe outcome.
+                return None;
+            }
             timestamps.push(current.timestamp);
             if current.height == 0 {
                 // Genesis: no further ancestors.
@@ -4715,6 +4735,7 @@ impl QantoDAG {
                 }
             }
             current_id = next_id?;
+            expected_height = expected_height.checked_sub(1)?;
         }
         // Bitcoin applies the timestamp rule only to a block with the FULL
         // 11-block history; for a shorter chain the rule does not apply at
@@ -8976,6 +8997,33 @@ mod temporal_consensus_mtp_tests {
         assert!(
             dag.enforce_median_time_past_at(&candidate, 12).is_err(),
             "a block AT the activation height must be subject to the rule"
+        );
+    }
+
+    #[test]
+    fn mtp_chain_walk_rejects_a_first_parent_at_the_wrong_height() {
+        // The FIRST step must be height-checked too: a candidate whose parent
+        // is not at height-1 must yield no median, not a window seeded from a
+        // block at the wrong height. (Regression for the review finding that
+        // step 1 was previously unchecked.)
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        let mut wrong_parent = QantoBlock::new_test_block("wrong-first-parent".to_string());
+        wrong_parent.height = 4; // candidate is at height 5, so the parent must be 4...
+        wrong_parent.timestamp = 5000;
+        let wrong_id = wrong_parent.id.clone();
+        dag.blocks.insert(wrong_id.clone(), wrong_parent);
+
+        // ...but the block's OWN height is 9, so its parent must be at 8.
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 9;
+        candidate.timestamp = 6000;
+        candidate.parents = vec![wrong_id.clone()];
+
+        assert_eq!(
+            dag.compute_median_time_past(&candidate),
+            None,
+            "a first parent at the wrong height must yield no median"
         );
     }
 
