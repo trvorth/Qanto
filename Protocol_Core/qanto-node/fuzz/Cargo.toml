@@ -36,3 +36,25 @@ name = "fuzz_bridge_proofs"
 path = "fuzz_targets/fuzz_bridge_proofs.rs"
 test = false
 doc = false
+
+# The fuzz crate is an INDEPENDENT cargo workspace (it declares its own
+# `[workspace]` table so it is excluded from the root workspace's test
+# run), so it does NOT inherit the root workspace's `[patch.crates-io]`
+# section.
+#
+# Without these patches it resolves libp2p-dns from crates.io, which pairs
+# with hickory-resolver 0.25.x, while the node's own code is written
+# against the patched libp2p-dns (hickory-resolver 0.26.x). The result is
+# a hard compile error in `sanitized_system_dns_config()`:
+#
+#     expected `libp2p::libp2p_dns::ResolverConfig`,
+#     found `hickory_resolver::config::ResolverConfig`
+#
+# — "there are multiple different versions of crate `hickory_resolver` in
+# the dependency graph". The fuzz targets therefore could not be built at
+# all, so the fuzz job in CI was not actually fuzzing anything.
+
+[patch.crates-io]
+ark-relations = { path = "../../../patches/ark-relations" }
+libp2p-dns = { path = "../../../patches/libp2p-dns" }
+libp2p-mdns = { path = "../../../patches/libp2p-mdns" }
