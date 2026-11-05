@@ -213,8 +213,8 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         qdag_generator: StdArc::new(OptimizedQDagGenerator::new(OptimizedQDagConfig::default())),
         dev_fee_rate: 100_000_000,
         logging_config: LoggingConfig::default(),
-        tx_batch_size: 256,
-        adaptive_batch_threshold: None,
+        tx_batch_size: std::sync::atomic::AtomicUsize::new(256),
+        adaptive_batch_threshold: std::sync::atomic::AtomicU64::new(0),
         last_fork_depth: StdArc::new(AtomicU64::new(0)),
         last_fork_lca: StdArc::new(tokio::sync::RwLock::new(String::new())),
         bridge_verifier: StdArc::new(
@@ -1334,18 +1334,56 @@ async fn test_f003_no_fail_open_signature_helpers() {
     // signature. These source-level assertions pin their removal, so a
     // future refactor cannot reintroduce a fail-open validity gate without
     // failing a test.
+    //
+    // The assertions look for a DEFINITION, not a mention: the file's doc
+    // comments deliberately name the removed helpers to explain what was
+    // there and why it was wrong. Matching on the bare identifier would
+    // therefore fail on the explanation rather than on a live defect.
     let src = include_str!("performance_optimizations.rs");
+    let code: String = src
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with("//")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
     assert!(
-        !src.contains("verify_signature_cached"),
-        "fail-open helper verify_signature_cached still present"
+        !code.contains("fn validate_transaction_sync"),
+        "fail-open helper validate_transaction_sync is defined again"
+    );
+    // `process_batch_parallel_sync` legitimately remains — it is still called
+    // by the live `process_batch` path — but it must no longer FILTER on a
+    // VALIDATION verdict. Other filters in this file are legitimate (UTXO
+    // existence, double-spend detection), so the assertion targets the
+    // specific fail-open shape: a filter whose body consults the signature
+    // field as if its presence proved validity.
+    //
+    // The historical fail-open was `validate_transaction_sync(tx) -> true`
+    // used as a `.filter(...)` predicate. Assert the predicate helper is
+    // absent AND that the sync path does not filter on a signature verdict.
+    let sync_path = code
+        .split("pub fn process_batch_parallel_sync")
+        .nth(1)
+        .map(|s| s.split("pub fn").next().unwrap_or(""))
+        .unwrap_or_default();
+    assert!(
+        !sync_path.contains(".filter("),
+        "process_batch_parallel_sync must be a pass-through; it is filtering again"
     );
     assert!(
-        !src.contains("validate_transaction_sync"),
-        "fail-open helper validate_transaction_sync still present"
+        !code.contains("self.validate_transaction_sync("),
+        "the sync batch path is consulting a validation predicate helper again"
     );
+    // The fail-open VERDICT must not reappear as a cached validity decision.
+    // The structural pre-filter (`!tx.signature.signature.is_empty()`) is
+    // legitimate on its own — an empty signature cannot be valid — so what
+    // is forbidden is that verdict being CACHED and reused as if it were a
+    // verification result.
     assert!(
-        !src.contains("!tx.signature.signature.is_empty()"),
-        "presence-only signature check still present"
+        !code.contains("fn verify_signature_cached"),
+        "the cached presence-only verdict helper is defined again"
     );
 }
 

@@ -1166,7 +1166,10 @@ impl QantoBlock {
         })?;
         // Test blocks must satisfy the same consensus reward rule as production:
         // declared reward = transferred fees + base block subsidy.
-        let base_subsidy = crate::QANTO_SCALE * 100;
+        // Use the protocol constant, not a hardcoded literal, so a change to
+        // the subsidy cannot silently desynchronise the test helper from
+        // the consensus rule.
+        let base_subsidy = base_block_subsidy_base_units();
         let total_reward = reward.saturating_add(base_subsidy);
         // QCP-015: mirror the production treasury split — 10% of the reward to
         // the canonical on-chain treasury, the exact remainder to the producer
@@ -1558,11 +1561,24 @@ pub struct QantoDAG {
     /// at use site to `MAX_TRANSACTIONS_PER_BLOCK` (the consensus cap, 256).
     /// Default = `MAX_TRANSACTIONS_PER_BLOCK`. Set via
     /// [`QantoDAG::set_producer_limits`].
-    pub tx_batch_size: usize,
-    /// Adaptive batching threshold (tx count). `None` = disabled. When the
-    /// mempool is at/over this threshold the producer bursts to the consensus
-    /// cap. Set via [`QantoDAG::set_producer_limits`].
-    pub adaptive_batch_threshold: Option<u64>,
+    ///
+    /// Interior-mutable because the DAG is wrapped in an `Arc` immediately
+    /// after construction, so `&mut self` is not available to the caller that
+    /// holds the config.
+    pub tx_batch_size: std::sync::atomic::AtomicUsize,
+    /// Adaptive batching threshold, in MEMPOOL BYTES. `None` = disabled. When
+    /// the mempool's byte occupancy reaches this threshold the producer
+    /// bursts to the consensus cap.
+    ///
+    /// The unit is BYTES because that is what the config expresses: the
+    /// shipped profiles set 700_000_000 (70%) and 800_000_000 (80%) as
+    /// "memory thresholds". It was previously compared against the mempool's
+    /// transaction COUNT, so a 700 MB threshold was compared against a number
+    /// that is never that large — the adaptive burst could never fire.
+    /// Set via [`QantoDAG::set_producer_limits`].
+    ///
+    /// Interior-mutable for the same reason as `tx_batch_size`.
+    pub adaptive_batch_threshold: std::sync::atomic::AtomicU64,
     /// Optimized Q-DAG generator for caching DAGs by epoch to prevent repeated
     /// generations
     pub qdag_generator: Arc<OptimizedQDagGenerator>, // Configuration for celebration logging
@@ -1742,8 +1758,8 @@ impl QantoDAG {
                 PerformanceMonitoringConfig::default(),
             )),
             logging_config,
-            tx_batch_size: MAX_TRANSACTIONS_PER_BLOCK,
-            adaptive_batch_threshold: None,
+            tx_batch_size: std::sync::atomic::AtomicUsize::new(MAX_TRANSACTIONS_PER_BLOCK),
+            adaptive_batch_threshold: std::sync::atomic::AtomicU64::new(0),
             qdag_generator: Arc::new(OptimizedQDagGenerator::new(OptimizedQDagConfig::default())),
             dev_fee_rate: 0,
             last_fork_depth: Arc::new(AtomicU64::new(0)),
@@ -2322,7 +2338,22 @@ impl QantoDAG {
             .sum()
     }
 
+    /// The difficulty the chain is currently operating at.
+    ///
+    /// Below the retarget activation sentinel the difficulty-retarget state
+    /// is not live, so the genesis difficulty is reported instead of a value
+    /// from the dormant state. Reading the dormant state unconditionally
+    /// would let an unactivated mechanism's value leak into what the node
+    /// reports as its live difficulty.
     pub async fn get_current_difficulty(&self) -> u64 {
+        let current_height = self
+            .get_latest_block()
+            .await
+            .map(|b| b.height)
+            .unwrap_or_default();
+        if !difficulty_retarget_active_at(current_height) {
+            return GENESIS_DIFFICULTY as u64;
+        }
         let state = self.difficulty_state.read().await;
         state.current_difficulty as u64
     }
@@ -2337,24 +2368,34 @@ impl QantoDAG {
     ///   dag.set_producer_limits(config.tx_batch_size,
     /// config.adaptive_batch_threshold).await;
     pub fn set_producer_limits(
-        &mut self,
+        &self,
         tx_batch_size: Option<usize>,
         adaptive_batch_threshold: Option<u64>,
     ) {
-        self.tx_batch_size = tx_batch_size.unwrap_or(MAX_TRANSACTIONS_PER_BLOCK);
-        self.adaptive_batch_threshold = adaptive_batch_threshold;
+        self.tx_batch_size.store(
+            tx_batch_size.unwrap_or(MAX_TRANSACTIONS_PER_BLOCK),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.adaptive_batch_threshold.store(
+            adaptive_batch_threshold.unwrap_or(0),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// Effective producer tx cap for a given mempool size (P3.1.2/P3.1.3).
     /// `base_cap = min(self.tx_batch_size, MAX_TRANSACTIONS_PER_BLOCK)`; bursts
     /// to the consensus cap when adaptive batching is enabled and the mempool
     /// is at/over the threshold.
-    pub fn effective_tx_cap(&self, mempool_size: usize) -> usize {
-        let base_cap = self.tx_batch_size.min(MAX_TRANSACTIONS_PER_BLOCK);
-        let burst = self
+    pub fn effective_tx_cap(&self, mempool_bytes: usize) -> usize {
+        let base_cap = self
+            .tx_batch_size
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(MAX_TRANSACTIONS_PER_BLOCK);
+        let threshold = self
             .adaptive_batch_threshold
-            .map(|thr| mempool_size >= thr as usize)
-            .unwrap_or(false);
+            .load(std::sync::atomic::Ordering::Relaxed);
+        // A threshold of 0 means adaptive batching is disabled.
+        let burst = threshold > 0 && mempool_bytes >= threshold as usize;
         if burst {
             MAX_TRANSACTIONS_PER_BLOCK
         } else {
@@ -4199,8 +4240,11 @@ impl QantoDAG {
                 "DAG: Mempool has {} transactions before selection",
                 mempool_guard.len().await
             );
-            // Using generated miner_id
-            let tx_cap = self.effective_tx_cap(mempool_guard.len().await);
+            // Using generated miner_id.
+            // The adaptive-batching threshold is expressed in MEMPOOL BYTES
+            // (the config sets it as a memory threshold), so the byte
+            // occupancy is what is compared — not the transaction count.
+            let tx_cap = self.effective_tx_cap(mempool_guard.get_current_size_bytes());
             let transactions = mempool_guard
                 .select_transactions_with_reservation(tx_cap, Some(miner_id.clone()))
                 .await;
@@ -8436,8 +8480,14 @@ impl Clone for QantoDAG {
             performance_metrics: self.performance_metrics.clone(),
             mining_metrics: self.mining_metrics.clone(),
             logging_config: self.logging_config.clone(),
-            tx_batch_size: self.tx_batch_size,
-            adaptive_batch_threshold: self.adaptive_batch_threshold,
+            tx_batch_size: std::sync::atomic::AtomicUsize::new(
+                self.tx_batch_size
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            adaptive_batch_threshold: std::sync::atomic::AtomicU64::new(
+                self.adaptive_batch_threshold
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ),
             // Advanced performance optimization fields
             simd_processor: self.simd_processor.clone(),
             memory_pool: self.memory_pool.clone(),
@@ -8604,8 +8654,8 @@ impl QantoDAGOptimizations for QantoDAG {
             qdag_generator: Arc::new(OptimizedQDagGenerator::new(OptimizedQDagConfig::default())),
             dev_fee_rate: 100_000_000,
             logging_config: LoggingConfig::default(),
-            tx_batch_size: MAX_TRANSACTIONS_PER_BLOCK,
-            adaptive_batch_threshold: None,
+            tx_batch_size: std::sync::atomic::AtomicUsize::new(MAX_TRANSACTIONS_PER_BLOCK),
+            adaptive_batch_threshold: std::sync::atomic::AtomicU64::new(0),
             last_fork_depth: Arc::new(AtomicU64::new(0)),
             last_fork_lca: Arc::new(tokio::sync::RwLock::new(String::new())),
             bridge_verifier: Arc::new(
@@ -10458,25 +10508,85 @@ mod producer_limits_tests {
 
     #[test]
     fn candidate_tx_count_respects_the_consensus_cap() {
-        let mut dag = QantoDAG::new_dummy_for_verification();
+        let dag = QantoDAG::new_dummy_for_verification();
         dag.set_producer_limits(Some(500), None);
+        // 500 exceeds the consensus cap, so the cap wins.
         assert_eq!(dag.effective_tx_cap(1000), MAX_TRANSACTIONS_PER_BLOCK);
         assert!(dag.effective_tx_cap(1000) <= MAX_TRANSACTIONS_PER_BLOCK);
     }
 
     #[test]
+    fn configured_tx_batch_size_is_honoured_below_the_cap() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        dag.set_producer_limits(Some(50), None);
+        assert_eq!(
+            dag.effective_tx_cap(0),
+            50,
+            "a configured batch size below the consensus cap must be used"
+        );
+    }
+
+    #[test]
     fn adaptive_batching_disabled_by_default() {
-        let mut dag = QantoDAG::new_dummy_for_verification();
+        let dag = QantoDAG::new_dummy_for_verification();
         dag.set_producer_limits(Some(500), None);
         assert_eq!(dag.effective_tx_cap(1000), 256);
+        // A threshold of 0 means disabled.
+        assert_eq!(
+            dag.effective_tx_cap(usize::MAX),
+            256,
+            "adaptive batching must not fire when no threshold is configured"
+        );
     }
 
     #[test]
     fn adaptive_batching_bursts_to_the_consensus_cap_under_pressure() {
-        let mut dag = QantoDAG::new_dummy_for_verification();
-        dag.set_producer_limits(Some(100), Some(50));
+        let dag = QantoDAG::new_dummy_for_verification();
+        // Threshold is in MEMPOOL BYTES.
+        dag.set_producer_limits(Some(100), Some(700_000_000));
+        // Below the byte threshold -> the configured batch size.
         assert_eq!(dag.effective_tx_cap(10), 100);
-        assert_eq!(dag.effective_tx_cap(50), MAX_TRANSACTIONS_PER_BLOCK);
-        assert_eq!(dag.effective_tx_cap(100), MAX_TRANSACTIONS_PER_BLOCK);
+        assert_eq!(dag.effective_tx_cap(699_999_999), 100);
+        // At/over the byte threshold -> burst to the consensus cap.
+        assert_eq!(
+            dag.effective_tx_cap(700_000_000),
+            MAX_TRANSACTIONS_PER_BLOCK
+        );
+        assert_eq!(
+            dag.effective_tx_cap(800_000_000),
+            MAX_TRANSACTIONS_PER_BLOCK
+        );
+    }
+
+    /// The threshold is compared against BYTES. Comparing it against the
+    /// mempool's transaction COUNT (the previous behaviour) meant a 700 MB
+    /// threshold was compared against a number that is never that large, so
+    /// the adaptive burst could never fire.
+    #[test]
+    fn adaptive_threshold_is_measured_in_bytes_not_transaction_count() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        dag.set_producer_limits(Some(100), Some(1_000_000));
+        // A mempool holding 5000 transactions but only 500 bytes is far
+        // below a 1 MB byte threshold -> no burst.
+        assert_eq!(
+            dag.effective_tx_cap(500),
+            100,
+            "a large transaction count must not trigger a byte-denominated threshold"
+        );
+        // 1 MB of transactions -> burst.
+        assert_eq!(dag.effective_tx_cap(1_000_000), MAX_TRANSACTIONS_PER_BLOCK);
+    }
+
+    /// The producer limits must be settable AFTER the DAG is wrapped in an
+    /// `Arc` — which is how node.rs holds it. Before this,
+    /// `set_producer_limits` took `&mut self` and was therefore impossible
+    /// to call in production, so the config knobs were read and then never
+    /// applied.
+    #[test]
+    fn producer_limits_are_settable_through_an_arc() {
+        let dag = Arc::new(QantoDAG::new_dummy_for_verification());
+        dag.set_producer_limits(Some(77), Some(42));
+        assert_eq!(dag.effective_tx_cap(0), 77);
+        assert_eq!(dag.effective_tx_cap(42), MAX_TRANSACTIONS_PER_BLOCK);
     }
 }

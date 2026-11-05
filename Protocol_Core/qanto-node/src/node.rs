@@ -548,6 +548,12 @@ impl Node {
 
         info!("Creating QantoDAG instance");
         let dag_arc = QantoDAG::new(dag_config, saga_pallet.clone(), db, config.logging.clone())?;
+        // Wire the producer-side limits from config (P3.1.2/P3.1.3). Without
+        // this the `tx_batch_size` and `adaptive_batch_threshold` config
+        // knobs were read by the config layer and then never applied — the
+        // producer always used the consensus cap and adaptive batching was
+        // permanently disabled.
+        dag_arc.set_producer_limits(config.tx_batch_size, config.adaptive_batch_threshold);
         info!("QantoDAG instance created successfully");
         info!("QantoDAG initialized.");
 
@@ -3224,15 +3230,12 @@ async fn api_timeout_middleware(req: HttpRequest<Body>, next: Next) -> axum::res
 ///    resource-exhaustion protection the ceiling exists for.
 /// 2. A handler that BLOCKS the executor thread (a synchronous call, e.g.
 ///    `QantoStorage::create_checkpoint`, which copies the data directory) is
-///    NOT preemptible by `tokio::time::timeout` — the timer cannot fire
-///    while the thread is blocked. Such a handler runs to completion. The
-///    ceiling therefore bounds ASYNC handler latency, not blocking work; the
-///    blocking checkpoint endpoint is bounded by the operator's patience and
-///    the checkpoint task's own schedule instead.
-async fn api_timeout_with<F>(
-    handler: F,
-    deadline: std::time::Duration,
-) -> axum::response::Response
+///    NOT preemptible by `tokio::time::timeout` — the timer cannot fire while
+///    the thread is blocked. Such a handler runs to completion. The ceiling
+///    therefore bounds ASYNC handler latency, not blocking work; the blocking
+///    checkpoint endpoint is bounded by the operator's patience and the
+///    checkpoint task's own schedule instead.
+async fn api_timeout_with<F>(handler: F, deadline: std::time::Duration) -> axum::response::Response
 where
     F: std::future::Future<Output = axum::response::Response>,
 {
@@ -6812,8 +6815,9 @@ mod explorer_tests {
 mod api_timeout_tests {
     use std::time::Duration;
 
-    use super::{api_timeout_with, API_REQUEST_TIMEOUT};
     use axum::{body::Body, http::StatusCode};
+
+    use super::{api_timeout_with, API_REQUEST_TIMEOUT};
 
     /// The ceiling must actually be 30 seconds — the documented value the
     /// readiness row cites.
