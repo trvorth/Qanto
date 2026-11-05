@@ -262,6 +262,9 @@ cmd_backup() {
         n=$((n + 1))
     done
     mkdir -p "$dest"
+    # F-R-7: the backup holds the node's private P2P identity key. The
+    # directory must not be listable or traversable by other local users.
+    chmod 700 "$dest"
 
     info "backing up ${source_dir} -> ${dest}"
 
@@ -312,6 +315,8 @@ cmd_backup() {
     if [ ! -f "${dest}/p2p_identity.key" ]; then
         if [ -f "${DATA_DIR}/p2p_identity.key" ]; then
             cp "${DATA_DIR}/p2p_identity.key" "${dest}/p2p_identity.key"
+            # F-R-7: the identity key is the node's private network identity.
+            chmod 600 "${dest}/p2p_identity.key"
             sz="$(file_size "${dest}/p2p_identity.key")"
             echo "$(sha256_of "${dest}/p2p_identity.key")  ${sz}  p2p_identity.key" >> "$manifest"
             included=$((included + 1))
@@ -320,6 +325,12 @@ cmd_backup() {
             die "no p2p_identity.key in ${DATA_DIR} — refusing to write a backup that would \
  restore the node as a DIFFERENT peer"
         fi
+    fi
+
+    # F-R-7: enforce 0600 on the identity key no matter how it reached the
+    # backup (the general copy loop above or the explicit copy just now).
+    if [ -f "${dest}/p2p_identity.key" ]; then
+        chmod 600 "${dest}/p2p_identity.key"
     fi
 
     if [ "$included" -eq 0 ]; then

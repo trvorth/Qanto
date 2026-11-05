@@ -244,19 +244,72 @@ impl NetworkMessage {
         })
     }
 
-    /// Resolve the configured HMAC secret. Fails closed: there is NO
-    /// fallback to a built-in default (the previous behaviour silently
-    /// signed and accepted messages with a publicly known secret if the
-    /// startup gate was ever bypassed by a new call site).
+    /// Minimum accepted HMAC secret length, in bytes.
+    const HMAC_SECRET_MIN_BYTES: usize = 32;
+
+    /// Resolve the configured HMAC secret from the environment.
+    ///
+    /// `HMAC_SECRET_FILE` (a mounted secret, e.g. a Docker/Kubernetes secret
+    /// file) takes precedence over `HMAC_SECRET`; the file's content is used
+    /// verbatim apart from trailing whitespace/newline, so the derived MAC is
+    /// identical to the one produced by the equivalent `HMAC_SECRET` value.
+    /// `HMAC_SECRET` remains supported unchanged for backwards compatibility.
+    ///
+    /// Fails closed: there is NO fallback to a built-in default (the previous
+    /// behaviour silently signed and accepted messages with a publicly known
+    /// secret if the startup gate was ever bypassed by a new call site).
     fn get_hmac_secret() -> Result<String, P2PError> {
         dotenvy::dotenv().ok();
-        let secret = env::var("HMAC_SECRET").unwrap_or_default();
+        Self::resolve_hmac_secret(
+            env::var("HMAC_SECRET").ok(),
+            env::var("HMAC_SECRET_FILE").ok(),
+        )
+    }
+
+    /// Single source of truth for HMAC secret resolution and policy.
+    ///
+    /// Both `get_hmac_secret()` (every MAC computation/verification) and the
+    /// startup gate go through here, so no call site can bypass the 32-byte
+    /// minimum or the public-default rejection by skipping the gate.
+    fn resolve_hmac_secret(
+        env_secret: Option<String>,
+        secret_file: Option<String>,
+    ) -> Result<String, P2PError> {
+        let secret = match secret_file {
+            Some(path) if !path.trim().is_empty() => {
+                let raw = fs::read_to_string(&path).map_err(|e| {
+                    P2PError::HmacSecret(format!(
+                        "HMAC_SECRET_FILE '{path}' could not be read: {e}"
+                    ))
+                })?;
+                // Trailing whitespace/newline only: the remaining bytes ARE the
+                // secret and must not be altered, or the derived MAC changes.
+                let trimmed = raw.trim_end();
+                if trimmed.is_empty() {
+                    return Err(P2PError::HmacSecret(format!(
+                        "HMAC_SECRET_FILE '{path}' is empty. A secret MUST be configured before \
+                         starting the P2P node."
+                    )));
+                }
+                trimmed.to_string()
+            }
+            _ => env_secret.unwrap_or_default(),
+        };
+
         if secret.is_empty() || secret == DEFAULT_HMAC_SECRET {
             return Err(P2PError::HmacSecret(
-                "HMAC_SECRET is not set (or is the publicly known default). Refusing to compute \
-                 or verify P2P message authentication with an insecure secret."
+                "HMAC_SECRET (or HMAC_SECRET_FILE) is not set, is empty, or is the publicly \
+                 known default. Refusing to compute or verify P2P message authentication with \
+                 an insecure secret."
                     .to_string(),
             ));
+        }
+        if secret.len() < Self::HMAC_SECRET_MIN_BYTES {
+            return Err(P2PError::HmacSecret(format!(
+                "HMAC secret must be at least {} bytes for security (got {} bytes).",
+                Self::HMAC_SECRET_MIN_BYTES,
+                secret.len()
+            )));
         }
         Ok(secret)
     }
@@ -267,21 +320,11 @@ impl NetworkMessage {
     /// authenticated P2P messages.
     pub fn ensure_hmac_secret_configured() -> Result<(), P2PError> {
         dotenvy::dotenv().ok();
-        let secret = env::var("HMAC_SECRET").unwrap_or_else(|_| DEFAULT_HMAC_SECRET.to_string());
-        if secret == DEFAULT_HMAC_SECRET || secret.is_empty() {
-            return Err(P2PError::HmacSecret(
-                "HMAC_SECRET environment variable is not set or is empty. A secret MUST be \
-                 configured before starting the P2P node. The default value is public knowledge \
-                 and provides no security."
-                    .to_string(),
-            ));
-        }
-        if secret.len() < 32 {
-            return Err(P2PError::HmacSecret(
-                "HMAC_SECRET must be at least 32 bytes for security.".to_string(),
-            ));
-        }
-        Ok(())
+        Self::resolve_hmac_secret(
+            env::var("HMAC_SECRET").ok(),
+            env::var("HMAC_SECRET_FILE").ok(),
+        )
+        .map(|_| ())
     }
 
     fn compute_hmac(data: &[u8], secret: &str) -> Result<Vec<u8>, P2PError> {
@@ -2956,7 +2999,7 @@ mod tests {
     #[tokio::test]
     async fn valid_transaction_message_is_forwarded() {
         let orig_secret = std::env::var("HMAC_SECRET").ok();
-        std::env::set_var("HMAC_SECRET", "test_secret");
+        std::env::set_var("HMAC_SECRET", "test_secret_at_least_32_bytes_for_security");
         let (_pk, sk) = crate::post_quantum_crypto::generate_pq_keypair(None).expect("pq keypair");
         let tx = crate::transaction::Transaction::new_dummy();
 
@@ -3028,7 +3071,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_hmac_blacklists_peer() {
         let orig_secret = std::env::var("HMAC_SECRET").ok();
-        std::env::set_var("HMAC_SECRET", "valid_secret");
+        std::env::set_var("HMAC_SECRET", "valid_secret_at_least_32_bytes_long!!");
         let (_pk, sk) = crate::post_quantum_crypto::generate_pq_keypair(None).expect("pq keypair");
         let tx = crate::transaction::Transaction::new_dummy();
 
@@ -3058,7 +3101,7 @@ mod tests {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(1);
 
         // Change secret to break HMAC verification path
-        std::env::set_var("HMAC_SECRET", "invalid_secret");
+        std::env::set_var("HMAC_SECRET", "invalid_secret_at_least_32_bytes!!");
 
         P2PServer::static_process_gossip_message(
             message,
@@ -3082,7 +3125,7 @@ mod tests {
     #[tokio::test]
     async fn tampered_signature_blacklists_peer() {
         let orig_secret = std::env::var("HMAC_SECRET").ok();
-        std::env::set_var("HMAC_SECRET", "test_secret");
+        std::env::set_var("HMAC_SECRET", "test_secret_at_least_32_bytes_for_security");
         let (_pk, sk) = crate::post_quantum_crypto::generate_pq_keypair(None).expect("pq keypair");
         let mut tx = crate::transaction::Transaction::new_dummy();
         let ptx_valid = convert_internal_tx_to_proto(&tx);
@@ -3138,7 +3181,7 @@ mod tests {
     #[tokio::test]
     async fn rate_limit_exceeded_blacklists_peer() {
         let orig_secret = std::env::var("HMAC_SECRET").ok();
-        std::env::set_var("HMAC_SECRET", "test_secret");
+        std::env::set_var("HMAC_SECRET", "test_secret_at_least_32_bytes_for_security");
         let (_pk, sk) = crate::post_quantum_crypto::generate_pq_keypair(None).expect("pq keypair");
         let tx = crate::transaction::Transaction::new_dummy();
         let ptx = convert_internal_tx_to_proto(&tx);
@@ -3229,7 +3272,7 @@ mod tests {
     #[tokio::test]
     async fn rate_limit_first_offense_is_short_tier_not_24h() {
         let orig_secret = std::env::var("HMAC_SECRET").ok();
-        std::env::set_var("HMAC_SECRET", "test_secret");
+        std::env::set_var("HMAC_SECRET", "test_secret_at_least_32_bytes_for_security");
         let source = gen_peer_id();
         let blacklist: Arc<RwLock<HashMap<PeerId, PenaltyEntry>>> =
             Arc::new(RwLock::new(HashMap::new()));
@@ -3370,6 +3413,7 @@ mod tests {
     #[test]
     fn hmac_secret_missing_env_var_is_rejected() {
         std::env::remove_var("HMAC_SECRET");
+        std::env::remove_var("HMAC_SECRET_FILE");
         // Clear any cached dotenv state so the test is deterministic.
         dotenvy::from_filename(".env").ok();
 
@@ -3394,6 +3438,7 @@ mod tests {
     #[test]
     fn hmac_secret_default_value_is_rejected() {
         // Set the public default; this must still be rejected.
+        std::env::remove_var("HMAC_SECRET_FILE");
         std::env::set_var("HMAC_SECRET", DEFAULT_HMAC_SECRET);
 
         let result = NetworkMessage::ensure_hmac_secret_configured();
@@ -3410,6 +3455,7 @@ mod tests {
     #[test]
     fn hmac_secret_too_short_is_rejected() {
         // 17 bytes — below the 32-byte minimum.
+        std::env::remove_var("HMAC_SECRET_FILE");
         std::env::set_var("HMAC_SECRET", "only_16_bytes_long");
 
         let result = NetworkMessage::ensure_hmac_secret_configured();
@@ -3435,6 +3481,7 @@ mod tests {
     #[serial]
     #[test]
     fn hmac_secret_valid_is_accepted() {
+        std::env::remove_var("HMAC_SECRET_FILE");
         std::env::set_var("HMAC_SECRET", "a_valid_secret_exactly_32_bytes!");
 
         let result = NetworkMessage::ensure_hmac_secret_configured();
@@ -3444,6 +3491,179 @@ mod tests {
         );
 
         std::env::set_var("HMAC_SECRET", "test_secret_at_least_32_bytes_for_security");
+    }
+
+    // --- F-3 / P1.3.4: HMAC_SECRET_FILE and a non-bypassable secret policy ---
+
+    #[test]
+    fn hmac_secret_file_wins_over_env_var() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hmac_secret");
+        std::fs::write(&file, "file_secret_at_least_32_bytes_long!!\n").expect("write secret");
+
+        let resolved = NetworkMessage::resolve_hmac_secret(
+            Some("test_secret_at_least_32_bytes_for_security".to_string()),
+            Some(file.to_str().expect("utf-8 path").to_string()),
+        )
+        .expect("file secret should resolve");
+
+        assert_eq!(resolved, "file_secret_at_least_32_bytes_long!!");
+    }
+
+    #[test]
+    fn hmac_secret_file_content_is_verbatim_apart_from_trailing_whitespace() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hmac_secret");
+        std::fs::write(&file, "  secret  with  internal  spaces  \n").expect("write secret");
+
+        let resolved = NetworkMessage::resolve_hmac_secret(
+            None,
+            Some(file.to_str().expect("utf-8 path").to_string()),
+        )
+        .expect("file secret should resolve");
+
+        assert_eq!(resolved, "  secret  with  internal  spaces");
+    }
+
+    #[test]
+    fn hmac_secret_missing_file_is_an_error() {
+        let err = NetworkMessage::resolve_hmac_secret(
+            Some("test_secret_at_least_32_bytes_for_security".to_string()),
+            Some("/nonexistent/qanto/hmac_secret".to_string()),
+        )
+        .expect_err("a missing HMAC_SECRET_FILE must be rejected");
+        match err {
+            P2PError::HmacSecret(msg) => {
+                assert!(msg.contains("HMAC_SECRET_FILE"), "got: {msg}");
+                assert!(msg.contains("could not be read"), "got: {msg}");
+            }
+            other => panic!("expected HmacSecret error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hmac_secret_empty_file_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hmac_secret");
+        std::fs::write(&file, b"   \n").expect("write whitespace-only secret");
+
+        let err = NetworkMessage::resolve_hmac_secret(
+            Some("test_secret_at_least_32_bytes_for_security".to_string()),
+            Some(file.to_str().expect("utf-8 path").to_string()),
+        )
+        .expect_err("an empty HMAC_SECRET_FILE must be rejected");
+        assert!(
+            matches!(err, P2PError::HmacSecret(_)),
+            "expected HmacSecret error, got {err:?}"
+        );
+    }
+
+    /// The 32-byte minimum lives in the resolver, not just the startup gate, so
+    /// a future call site that skips `ensure_hmac_secret_configured()` cannot
+    /// use a 1-byte secret.
+    #[test]
+    fn hmac_secret_one_byte_is_rejected_even_without_the_startup_gate() {
+        let err = NetworkMessage::resolve_hmac_secret(Some("a".to_string()), None)
+            .expect_err("a 1-byte secret must be rejected");
+        match err {
+            P2PError::HmacSecret(msg) => {
+                assert!(
+                    msg.contains("32"),
+                    "error must state the 32-byte minimum, got: {msg}"
+                );
+            }
+            other => panic!("expected HmacSecret error, got {other:?}"),
+        }
+    }
+
+    /// Backwards compatibility: `HMAC_SECRET` alone still works.
+    #[test]
+    fn hmac_secret_env_var_alone_still_works() {
+        let resolved = NetworkMessage::resolve_hmac_secret(
+            Some("test_secret_at_least_32_bytes_for_security".to_string()),
+            None,
+        )
+        .expect("env secret should resolve");
+        assert_eq!(resolved, "test_secret_at_least_32_bytes_for_security");
+    }
+
+    /// The public default is still rejected.
+    #[test]
+    fn hmac_secret_public_default_is_still_rejected() {
+        let err = NetworkMessage::resolve_hmac_secret(Some(DEFAULT_HMAC_SECRET.to_string()), None)
+            .expect_err("the public default must be rejected");
+        assert!(
+            matches!(err, P2PError::HmacSecret(_)),
+            "expected HmacSecret error, got {err:?}"
+        );
+    }
+
+    /// The MAC derived from the file is byte-identical to the MAC derived from
+    /// the same secret supplied via the environment.
+    #[test]
+    fn hmac_secret_file_and_env_var_derive_an_identical_mac() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hmac_secret");
+        std::fs::write(&file, "test_secret_at_least_32_bytes_for_security\n")
+            .expect("write secret");
+
+        let from_file = NetworkMessage::resolve_hmac_secret(
+            None,
+            Some(file.to_str().expect("utf-8 path").to_string()),
+        )
+        .expect("file secret");
+        let from_env = NetworkMessage::resolve_hmac_secret(
+            Some("test_secret_at_least_32_bytes_for_security".to_string()),
+            None,
+        )
+        .expect("env secret");
+
+        let data = b"qanto p2p payload";
+        let mac_file = NetworkMessage::compute_hmac(data, &from_file).expect("mac");
+        let mac_env = NetworkMessage::compute_hmac(data, &from_env).expect("mac");
+        assert_eq!(
+            mac_file, mac_env,
+            "the same secret must derive the same MAC regardless of source"
+        );
+    }
+
+    /// End-to-end: `get_hmac_secret()` reads `HMAC_SECRET_FILE` from the
+    /// environment and prefers it over `HMAC_SECRET`.
+    #[serial]
+    #[test]
+    fn get_hmac_secret_reads_the_file_from_the_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hmac_secret");
+        std::fs::write(&file, "env_file_secret_at_least_32_bytes!!\n").expect("write secret");
+        let path = file.to_str().expect("utf-8 path").to_string();
+
+        let orig_secret = std::env::var("HMAC_SECRET").ok();
+        let orig_file = std::env::var("HMAC_SECRET_FILE").ok();
+        std::env::set_var("HMAC_SECRET", "test_secret_at_least_32_bytes_for_security");
+        std::env::set_var("HMAC_SECRET_FILE", &path);
+
+        let resolved = NetworkMessage::get_hmac_secret().expect("file secret should resolve");
+
+        match (orig_secret, orig_file) {
+            (Some(s), Some(f)) => {
+                std::env::set_var("HMAC_SECRET", s);
+                std::env::set_var("HMAC_SECRET_FILE", f);
+            }
+            (Some(s), None) => {
+                std::env::set_var("HMAC_SECRET", s);
+                std::env::remove_var("HMAC_SECRET_FILE");
+            }
+            (None, Some(f)) => {
+                std::env::remove_var("HMAC_SECRET");
+                std::env::set_var("HMAC_SECRET_FILE", f);
+            }
+            (None, None) => {
+                std::env::remove_var("HMAC_SECRET");
+                std::env::remove_var("HMAC_SECRET_FILE");
+            }
+        }
+
+        assert_eq!(resolved, "env_file_secret_at_least_32_bytes!!");
     }
 
     // --- TEST-INTEGRITY-001 remediation (Cycle 023) ---

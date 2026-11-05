@@ -300,6 +300,136 @@ struct PendingP2PBlock {
     first_parked: std::time::Instant,
 }
 
+/// Owner-only mode for the on-disk P2P identity key (F-1 / P1.3.2).
+#[cfg(unix)]
+const P2P_IDENTITY_FILE_MODE: u32 = 0o600;
+
+/// Write the P2P identity key to `path` with owner-only permissions.
+///
+/// F-1: the key is the node's private network identity. A world-readable copy
+/// lets any local user impersonate the node, so the file is created with mode
+/// 0600 via `OpenOptions::mode` and then explicitly `set_permissions(0o600)` —
+/// the open mode only applies at creation, so the explicit call guarantees the
+/// final state even if the file already existed.
+///
+/// A failure to *set permissions* is logged, not fatal: a running node with a
+/// warning is better than a node that cannot boot. A failure to write the key
+/// at all is still fatal — without it the node cannot persist its identity.
+async fn write_p2p_identity_file(path: &str, key_bytes: &[u8]) -> Result<(), NodeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::AsyncWriteExt;
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(P2P_IDENTITY_FILE_MODE)
+            .open(path)
+            .await?;
+        if let Err(e) = file
+            .set_permissions(std::fs::Permissions::from_mode(P2P_IDENTITY_FILE_MODE))
+            .await
+        {
+            warn!(
+                "P2P identity file '{path}' could not be set to mode {:o}: {e}",
+                P2P_IDENTITY_FILE_MODE
+            );
+        }
+        file.write_all(key_bytes).await?;
+        file.sync_all().await?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, key_bytes).await?;
+        Ok(())
+    }
+}
+
+/// Tighten an existing identity key file to 0600 when it is more open.
+///
+/// An upgraded node must not leave an already-written 0644 key in place. This
+/// is never fatal: the outcome is logged either way so the gap stays visible.
+async fn tighten_p2p_identity_permissions(p2p_identity_path: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        match fs::metadata(p2p_identity_path).await {
+            Ok(meta) => {
+                let mode = meta.permissions().mode() & 0o777;
+                if mode & 0o077 != 0 {
+                    match fs::set_permissions(
+                        p2p_identity_path,
+                        std::fs::Permissions::from_mode(P2P_IDENTITY_FILE_MODE),
+                    )
+                    .await
+                    {
+                        Ok(()) => info!(
+                            "Tightened P2P identity file '{p2p_identity_path}' from mode {mode:o} \
+                             to {:o}",
+                            P2P_IDENTITY_FILE_MODE
+                        ),
+                        Err(e) => warn!(
+                            "P2P identity file '{p2p_identity_path}' is mode {mode:o} (more open \
+                             than {:o}) and could not be tightened: {e}",
+                            P2P_IDENTITY_FILE_MODE
+                        ),
+                    }
+                }
+            }
+            Err(e) => warn!(
+                "Could not read P2P identity file '{p2p_identity_path}' metadata to verify \
+                 permissions: {e}"
+            ),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p2p_identity_path;
+    }
+}
+
+/// Load the libp2p identity keypair from `p2p_identity_path`, generating and
+/// persisting a new Ed25519 key when the file is absent.
+///
+/// The key is loaded/generated exactly as before (same encoding, same
+/// `PeerId` derivation); the only behaviour change is the file mode: it is
+/// written 0600 and an existing file that is more open than 0600 is tightened
+/// on load. A corrupt or unreadable key still fails closed via
+/// [`NodeError::P2PIdentity`].
+async fn load_or_generate_p2p_identity(
+    p2p_identity_path: &str,
+) -> Result<identity::Keypair, NodeError> {
+    match fs::read(p2p_identity_path).await {
+        Ok(key_bytes) => {
+            info!("Loading P2P identity from file: {p2p_identity_path}");
+            tighten_p2p_identity_permissions(p2p_identity_path).await;
+            identity::Keypair::from_protobuf_encoding(&key_bytes).map_err(|e| {
+                NodeError::P2PIdentity(format!("Failed to decode P2P identity key: {e}"))
+            })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            info!("P2P identity key file not found at {p2p_identity_path}, generating a new one.");
+            if let Some(p) = Path::new(p2p_identity_path).parent() {
+                fs::create_dir_all(p).await?;
+            }
+            let new_key = identity::Keypair::generate_ed25519();
+            let new_key_bytes = new_key.to_protobuf_encoding().map_err(|e| {
+                NodeError::P2PIdentity(format!("Failed to encode P2P key: {e:?}"))
+            })?;
+            write_p2p_identity_file(p2p_identity_path, &new_key_bytes).await?;
+            info!("New P2P identity key saved to {p2p_identity_path}");
+            Ok(new_key)
+        }
+        Err(e) => Err(NodeError::P2PIdentity(format!(
+            "Failed to read P2P identity key file '{p2p_identity_path}': {e}"
+        ))),
+    }
+}
+
 impl Node {
     /// Creates a new `Node` instance, initializing all sub-components.
     /// This function handles P2P identity loading/creation, DAG initialization
@@ -325,33 +455,10 @@ impl Node {
         info!("Stored global chain ID: {}", chain_id_val);
 
         info!("Loading or generating P2P identity keypair");
-        // Load or generate the libp2p identity keypair.
-        let local_keypair = match fs::read(p2p_identity_path).await {
-            Ok(key_bytes) => {
-                info!("Loading P2P identity from file: {p2p_identity_path}");
-                identity::Keypair::from_protobuf_encoding(&key_bytes).map_err(|e| {
-                    NodeError::P2PIdentity(format!("Failed to decode P2P identity key: {e}"))
-                })
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                info!(
-                    "P2P identity key file not found at {p2p_identity_path}, generating a new one."
-                );
-                if let Some(p) = Path::new(p2p_identity_path).parent() {
-                    fs::create_dir_all(p).await?;
-                }
-                let new_key = identity::Keypair::generate_ed25519();
-                let new_key_bytes = new_key.to_protobuf_encoding().map_err(|e| {
-                    NodeError::P2PIdentity(format!("Failed to encode P2P key: {e:?}"))
-                })?;
-                fs::write(p2p_identity_path, new_key_bytes).await?;
-                info!("New P2P identity key saved to {p2p_identity_path}");
-                Ok(new_key)
-            }
-            Err(e) => Err(NodeError::P2PIdentity(format!(
-                "Failed to read P2P identity key file '{p2p_identity_path}': {e}"
-            ))),
-        }?;
+        // Load or generate the libp2p identity keypair. F-1 / P1.3.2: the
+        // stored key is owner-only (0600), and an existing file that is more
+        // open than 0600 is tightened on load rather than left in place.
+        let local_keypair = load_or_generate_p2p_identity(p2p_identity_path).await?;
         let local_peer_id = PeerId::from_public_key(&local_keypair.public());
         info!("Node Local P2P Peer ID: {local_peer_id}");
         info!("P2P identity keypair loaded/generated successfully");
@@ -3357,12 +3464,13 @@ async fn info_handler(
     let mempool_read_guard = state.mempool.read().await;
     let utxos_read_guard = state.utxos.read().await;
     let num_chains_val = *state.dag.num_chains.read().await;
-    let current_difficulty = {
-        let rules = state.dag.saga.economy.epoch_rules.read().await;
-        rules
-            .get("base_difficulty")
-            .map_or(10 * crate::Q_SCALE, |r| r.value as u128)
-    };
+    // Report the difficulty ACTUALLY IN FORCE — the value the protocol
+    // enforces — not the raw SAGA `base_difficulty` epoch rule. The rule is a
+    // governance input and stays dormant until the difficulty retarget
+    // activates; `get_current_difficulty()` returns GENESIS_DIFFICULTY until
+    // then and the live retarget state afterwards. This is a telemetry-only
+    // fix: neither mining nor validation difficulty changes here.
+    let current_difficulty = state.dag.get_current_difficulty().await;
 
     Ok(Json(serde_json::json!({
         "block_count": state.dag.blocks.len(),
@@ -4295,12 +4403,13 @@ async fn get_dag(State(state): State<AppState>) -> Result<Json<DagInfo>, StatusC
     let block_count = state.dag.blocks.len();
     let _tip_count = state.dag.tips.len();
     let validator_count = state.dag.validators.len();
-    let current_difficulty = {
-        let rules = state.dag.saga.economy.epoch_rules.read().await;
-        rules
-            .get("base_difficulty")
-            .map_or(10 * crate::Q_SCALE, |r| r.value as u128)
-    };
+    // Report the difficulty ACTUALLY IN FORCE — the value the protocol
+    // enforces — not the raw SAGA `base_difficulty` epoch rule. The rule is a
+    // governance input and stays dormant until the difficulty retarget
+    // activates; `get_current_difficulty()` returns GENESIS_DIFFICULTY until
+    // then and the live retarget state afterwards. This is a telemetry-only
+    // fix: neither mining nor validation difficulty changes here.
+    let current_difficulty = state.dag.get_current_difficulty().await as u128;
     let num_chains_val = *state.dag.num_chains.read().await;
 
     let latest_block_timestamp = state
@@ -6866,5 +6975,139 @@ mod api_timeout_tests {
             "the 408 body must explain the timeout, got: {:?}",
             String::from_utf8_lossy(&body)
         );
+    }
+}
+
+/// F-1 / P1.3.2: the P2P identity key is the node's private network identity.
+/// These tests are the regression guard for its on-disk file mode.
+#[cfg(test)]
+mod p2p_identity_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use libp2p::{identity, PeerId};
+
+    use super::{load_or_generate_p2p_identity, NodeError};
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        std::fs::metadata(path)
+            .expect("identity file should exist")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[tokio::test]
+    async fn generated_identity_is_written_owner_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("p2p_identity.key");
+
+        let key = load_or_generate_p2p_identity(path.to_str().expect("utf-8 path"))
+            .await
+            .expect("identity should be generated");
+
+        assert_eq!(
+            mode_of(&path),
+            0o600,
+            "F-1 REGRESSION: the P2P identity key must be owner-only (0600); the previous \
+             fs::write produced 0644 under a default umask"
+        );
+        // The generated key must be a usable identity (PeerId derivation unchanged).
+        assert!(!PeerId::from_public_key(&key.public()).to_base58().is_empty());
+    }
+
+    #[tokio::test]
+    async fn loading_a_world_readable_identity_tightens_it_to_owner_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("p2p_identity.key");
+
+        // Simulate a key written by the pre-fix code under umask 022.
+        let original = identity::Keypair::generate_ed25519();
+        std::fs::write(&path, original.to_protobuf_encoding().expect("encode"))
+            .expect("write key");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod 0644");
+        assert_eq!(mode_of(&path), 0o644, "precondition: world-readable key");
+
+        let loaded = load_or_generate_p2p_identity(path.to_str().expect("utf-8 path"))
+            .await
+            .expect("identity should load");
+
+        assert_eq!(
+            PeerId::from_public_key(&loaded.public()),
+            PeerId::from_public_key(&original.public()),
+            "loading must not change the key"
+        );
+        assert_eq!(
+            mode_of(&path),
+            0o600,
+            "F-1 REGRESSION: an existing 0644 identity must be tightened to 0600 on load"
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupt_identity_file_still_fails_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("p2p_identity.key");
+        std::fs::write(&path, b"not a libp2p key").expect("write");
+
+        let err = match load_or_generate_p2p_identity(path.to_str().expect("utf-8 path")).await {
+            Ok(_) => panic!("a corrupt identity key must be rejected"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, NodeError::P2PIdentity(_)),
+            "corrupt identity must surface as NodeError::P2PIdentity, got {err:?}"
+        );
+    }
+}
+
+/// Telemetry regression guard (F-2 / P1.2.2): `/dag` (and `/info`) must report
+/// the difficulty the protocol actually enforces, not the raw SAGA epoch rule.
+///
+/// This is a source-level probe (the same technique the crate already uses for
+/// the HMAC gate): a behavioural test would need a full `AppState`, which is not
+/// constructible without booting a node. The probe asserts both handlers call
+/// `QantoDAG::get_current_difficulty()` and neither reads `base_difficulty`.
+#[cfg(test)]
+mod dag_difficulty_tests {
+    /// Source with `//`-comment content removed, so substring assertions match
+    /// only executable code.
+    fn active_code_lines(src: &str) -> String {
+        src.lines()
+            .map(|line| match line.find("//") {
+                Some(idx) => &line[..idx],
+                None => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Extract a handler body: from its signature to the next top-level
+    /// `async fn`.
+    fn handler_body<'a>(src: &'a str, signature: &str) -> &'a str {
+        let start = src.find(signature).expect("handler must exist");
+        let end = src[start..]
+            .find("\nasync fn ")
+            .map(|i| start + i)
+            .unwrap_or(src.len());
+        &src[start..end]
+    }
+
+    #[test]
+    fn dag_endpoint_reports_the_enforced_difficulty() {
+        let src = active_code_lines(include_str!("node.rs"));
+
+        for signature in ["async fn get_dag(", "async fn info_handler("] {
+            let handler = handler_body(&src, signature);
+            assert!(
+                handler.contains("get_current_difficulty()"),
+                "F-2 REGRESSION: {signature} must report the enforced difficulty via \
+                 QantoDAG::get_current_difficulty()"
+            );
+            assert!(
+                !handler.contains("base_difficulty"),
+                "F-2 REGRESSION: {signature} must not report the raw SAGA base_difficulty rule"
+            );
+        }
     }
 }
