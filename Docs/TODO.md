@@ -145,7 +145,7 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | Consensus / Validation |
 | **QCP** | QCP-020 |
-| **Status** | **PARTIAL** — fail-open paths are dead code in production, but `performance_optimizations.rs` still contains them |
+| **Status** | **RESOLVED** — the fail-open paths are DELETED, not merely unreachable: `verify_signature_cached` (which cached a `!signature.is_empty()` verdict for 5 minutes) and the always-true `validate_transaction_sync` are gone from `performance_optimizations.rs`. The surviving batch code keeps only a structural pre-filter (an empty signature cannot be valid) and the doc comment states that the cryptographic check is the canonical path's job. Two tests pin it — one asserts at the source level that the helpers cannot be defined again (proven to bite: reintroducing the helper makes it fail), one asserts the canonical validator rejects an emptied signature |
 | **Assigned To** | Performance Team |
 | **Target Date** | T+4 weeks |
 | **Blocker For** | Public testnet |
@@ -171,7 +171,7 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | Performance / DoS |
 | **QCP** | QCP-020 |
-| **Status** | **PARTIAL** — mempool queues bounded, but unbounded `SegQueue` and 262,144 claim remain |
+| **Status** | **RESOLVED** — the unbounded `lock_free_tx_queue` `SegQueue` was DELETED, along with `LOCK_FREE_QUEUE_SIZE` and its monitoring function. Grep-verified: nothing ever pushed to the queue, so it was dead code whose 'capacity monitoring' watched an always-empty queue while advertising a 262,144-entry bound that did not exist. The real bound (`CONCURRENT_BLOCK_LIMIT` = 512) is now stated in OVERVIEW.md, and the false 'SIMD signature checking' claim is replaced with the truth |
 | **Assigned To** | Core Engineering |
 | **Target Date** | T+4 weeks |
 | **Blocker For** | Public testnet |
@@ -222,7 +222,7 @@
 | **Severity** | SEV-2 (High) |
 | **Domain** | Performance / Documentation |
 | **QCP** | QCP-020 |
-| **Status** | **PARTIAL** — README claim retracted, but stale claim remains in docs and no realistic benchmark artifact |
+| **Status** | **PARTIAL** — the stale claims are GONE (README, Docs/plans/architecture-detail.md and Docs/ROADMAP.md all now retract the 10M+/25.447M TPS, 32 BPS and sub-100ms figures and cite the measured baseline in SCORECARD #13 instead of asserting unverified numbers), but there is still no realistic benchmark artifact, so 'synthetic performance claims' is not fully closed |
 | **Assigned To** | Performance Team |
 | **Target Date** | T+8 weeks |
 | **Blocker For** | Public testnet |
@@ -423,6 +423,10 @@ the test suite on 2026-11-05.
 | P2.2.4 bandwidth bounded | **RESOLVED** | Byte-rate limiter (`BandwidthBudget`) alongside the existing per-topic message-count quota: 10 Mbps global / 8 Mbps per peer by default, inbound over-budget peers refused through the existing tiered penalty system. |
 | P3.1.2 / P3.1.3 throughput knobs | **PARTIAL** | `tx_batch_size` and `adaptive_batch_threshold` now have runtime consumers, both clamped to the consensus-visible `MAX_TRANSACTIONS_PER_BLOCK = 256` (the consensus cap was deliberately NOT raised — that would be a hard fork). "Blocks filled efficiently" is still not demonstrated live. |
 | P3.3.5 structured logging | **RESOLVED** | `config.logging.format` selects `text` (default) or `json`; an unknown value is rejected at startup. Legacy configs without the field still load (`legacy_config_without_logging_format_still_loads`). |
+| F-012 P-256 forgery (SEV-1) | **RESOLVED** | `QantoP256` was not P-256: it was a hash construction whose `verify` never bound the nonce to the secret, so anyone with a public key could forge. Now real ECDSA over NIST P-256 via the `p256` crate; the inverted guard is inverted the right way and proven to bite; 484 Wycheproof vectors (174 accept / 23 reject / 287 parse-layer reject). |
+| F-003 fail-open validation paths | **RESOLVED** | The always-true `validate_transaction_sync` and the cached presence-only `verify_signature_cached` are deleted; two tests pin it (one proven to bite). |
+| F-004 unbounded queue + false 262,144 claim | **RESOLVED** | The dead `lock_free_tx_queue` `SegQueue`, its `LOCK_FREE_QUEUE_SIZE` constant and its monitoring are deleted; OVERVIEW.md states the real bound (512) and drops the false SIMD claim. |
+| P3.1.2 / P3.1.3 producer knobs | **PARTIAL** | The knobs were read by config and then never applied (`set_producer_limits` needed `&mut self` while the DAG is held in an `Arc`), and the adaptive threshold was compared against a tx count while configured in bytes. Both fixed and wired; still PARTIAL because the burst has not been observed live. |
 | Consensus purity of the block subsidy | **RESOLVED** | The live subsidy no longer reads SAGA's node-local f64 rule map (a consensus-split hazard of the same class as the 2026-10-10 h=72,081 wedge). The subsidy is the pure protocol constant `BASE_BLOCK_SUBSIDY_BASE_UNITS` (bit-identical to the old live value) and is no longer governance-mutable. Both regression tests are verified true negative controls — the reward test fails on the pre-fix code with `RewardMismatch(999000000000, 100000000000)`. |
 
 **Still the one ❌ FAIL:** P1.3.3 validator key rotation, which cannot be closed
