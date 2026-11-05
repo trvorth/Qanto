@@ -116,7 +116,7 @@
 | **Severity** | SEV-1 (Critical) |
 | **Domain** | Cryptography |
 | **QCP** | QIP-010 |
-| **Status** | **PARTIAL** — forgeable hash-MAC removed, but replacement QantoP256 remains forgeable and is confined to the compat layer |
+| **Status** | **RESOLVED** — QantoP256 is now real NIST P-256 ECDSA (secp256r1 + SHA-256) via the RustCrypto `p256` crate; the forgeable hash construction is gone; the inverted regression guard (`#[should_panic = "FORGERY ACCEPTED"]`) is inverted the right way and proven to bite (restoring the old verify makes it fail); 484 Wycheproof P-256 vectors (174 valid ACCEPT / 23 invalid REJECT / 287 malformed-DER rejected at the parse layer) are routed through the wrapper's public API, with the tally asserted against the source file |
 | **Assigned To** | Crypto Engineering |
 | **Target Date** | T+8 weeks |
 | **Blocker For** | Private testnet, Public testnet, Mainnet |
@@ -272,26 +272,26 @@
 
 | Item | Status | Target |
 |---|---|---|
-| Prometheus metrics | **PARTIAL** — config + endpoint exist (`DevOps/docker/monitoring/prometheus/prometheus.yml`; `/metrics/prometheus` route `node.rs:6435-6438`); no alert rules | Full coverage |
+| Prometheus metrics | **PARTIAL** — config + endpoint exist (`DevOps/docker/monitoring/prometheus/prometheus.yml`; `/metrics/prometheus` route `node.rs:6435-6438`) and 39 alert rules now load (see Alert rules below), but the 40 exported `qanto_*` metrics are not ALL covered by a rule, and the `alertmanager` target list is empty (`targets: []`), so no alert is actually routed. | Full coverage |
 | Grafana dashboards | **PARTIAL** — one dashboard `grafana/dashboards/qanto-testnet.json`; not production-ready | Production-ready |
-| Alert rules | **OPEN** — 0 rules defined (prometheus.yml references `rules/*.yml` which does not exist) | ≥30 rules |
+| Alert rules | **RESOLVED** — 39 rules across 6 files in `DevOps/docker/monitoring/prometheus/rules/` (chain-health 14, mempool 7, network 5, persistence 4, resources 6, optimization 3). `prometheus.yml` referenced `rules/*.yml`, which did NOT exist, so ZERO rules were previously loaded. Every rule uses a real exported `qanto_*` metric with correct counter-vs-gauge semantics (`*_total` counters use `rate()`/`increase()`), carries `for:`/`severity:`/`component:` and actionable annotations, and the YAML was validated with PyYAML. | ≥30 rules |
 | Log aggregation | **PARTIAL** — Loki config present (`DevOps/docker/monitoring/loki/local-config.yaml`); promtail present | Loki or equivalent |
 | Distributed tracing | **OPEN** — no OpenTelemetry instrumentation found in repo | OpenTelemetry |
 | Incident response plan | **PARTIAL** — documented (`Docs/security/INCIDENT_RESPONSE.md`); not tested | Documented and tested |
 | On-call rotation | **OPEN** — no on-call schedule/rotation defined in repo | Defined and staffed |
-| Backup/restore procedures | **OPEN** — no backup/restore scripts or procedures found | Automated and tested |
-| Disaster recovery plan | **OPEN** — no DR plan document found | Documented and tested |
+| Backup/restore procedures | **RESOLVED** — `Scripts/backup_restore.sh` implements backup/verify/restore/list with per-file SHA-256 manifests, and it was EXERCISED end-to-end: 3 nodes backed up, all 3 data dirs wiped, all 3 restored (`RESTORE OK`, every file matching its SHA-256), fleet resumed and the chain continued from the restored state (block_count 129 at backup → 418 after resume) with **17/17** live checks passing. The backup sources the node's immutable checkpoint (a live copy is racy — the WAL is appended to continuously). Runbook: `Docs/security/DISASTER_RECOVERY.md` | Automated and tested |
+| Disaster recovery plan | **RESOLVED** — `Docs/security/DISASTER_RECOVERY.md` documents what is state vs. what is not, the backup/verify/restore procedure, the operator checklist, the known limitations, and the four real defects found and fixed while building it (backups colliding in the same second, a manifest hashed from the source instead of the copy, the live-copy race, and progress output polluting the captured path). The procedure is not merely documented — it was run | Documented and tested |
 | Secrets management | **OPEN** — `HMAC_SECRET` env var mandatory (`p2p.rs:232-260`); no Vault/KMS integration | Vault or KMS integration |
 
 ### 4.2 Test Coverage
 
 | Item | Status | Target |
 |---|---|---|
-| Unit test coverage | **OPEN** — no coverage measurement found (tarpaulin runs with `continue-on-error: true`); do not estimate | ≥80% |
-| Integration test coverage | **OPEN** — no measurement found | ≥70% |
+| Unit test coverage | **PARTIAL** — coverage is now MEASURED, not estimated: `cargo tarpaulin --workspace --locked --lib` gives **24.05–24.29%** workspace-wide (measured twice, 2026-11-05). Per crate: qanto-consensus-primitives 61.9%, qanto-zk-sdk 54.2%, qanto-core 40.0%, qanto-node 23.6%, qanto-rpc 2.8%, myblockchain 12.0%. The ≥80% target is NOT met and stays open; the CI gate is a ratchet at the measured level, not the target | ≥80% |
+| Integration test coverage | **PARTIAL** — the measurement above is `--lib` only. A run including the integration-test binaries measured qanto-consensus-primitives at 83.4% and qanto-core at 37.7%, so the integration suites materially improve the consensus-primitives figure; a combined figure for the whole workspace is not yet measured | ≥70% |
 | Property-based tests | **PARTIAL** — 9 `proptest!` macros found across `advanced_property_tests.rs`, `reorg_property_tests.rs`, `proptest.rs` | All consensus invariants |
-| Fuzz targets | **PARTIAL** — 7 targets in `fuzz/fuzz_targets/`; only 2 wired in CI (`security.yml`: `fuzz_tx_parsing`, `fuzz_bridge_proofs`) | Active in CI |
-| CI coverage enforcement | **OPEN** — tarpaulin job is `continue-on-error: true` and not a required gate (`ci.yml:154-180`) | tarpaulin gate on every PR |
+| Fuzz targets | **RESOLVED** — all 9 targets are now wired into CI (2 node + 7 consensus). The 7 consensus targets were not merely unwired: they could not be BUILT at all, because the two fuzz crates are independent cargo workspaces and so did not inherit the root's `[patch.crates-io]`, leaving two `hickory-resolver` versions in the graph and a hard compile error. Both crates now carry the root's patches and re-resolved lockfiles. Verified: the root fuzz workspace builds all 7, and `fuzz_secure_compare` RUNS (211,516 executions in 46s, no crash). A new `fuzz-build` job compiles both workspaces on every push and PR and is listed in `security-success`'s `needs` | Active in CI |
+| CI coverage enforcement | **RESOLVED** — the coverage job is a real gate: the job-level `continue-on-error`, the step-level `continue-on-error` on both the install and the generate step, and the `tarpaulin not available → skip` branch are all gone; tarpaulin is installed via a cached action so it cannot be silently missing; `--fail-under 20` enforces a ratchet at the measured level; and the job is now in `ci-success`'s `needs`, so it gates. The old command also could never have worked: it used `--all-features`, which enables the `cuda` feature, and cudarc's build.rs panics without the CUDA toolkit headers | tarpaulin gate on every PR |
 
 ### 4.3 Economic Model
 

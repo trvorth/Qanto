@@ -154,22 +154,35 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    continue-on-error: true
+    timeout-minutes: 120
+    # This job is a REAL gate. It used to be decorative:
+    #   - `continue-on-error: true` on the job, on the tarpaulin install, AND
+    #     on the coverage step, so nothing it did could ever fail the build;
+    #   - the install step swallowed its own failure and the generate step
+    #     printed "tarpaulin not available, skipping coverage" and exited 0,
+    #     so a missing tarpaulin silently produced a PASS;
+    #   - the command used `--all-features`, which enables the `cuda`
+    #     feature; cudarc's build.rs PANICS on any machine without the CUDA
+    #     toolkit headers (`Unable to find include/cuda.h`), so on a standard
+    #     GitHub runner the command could only ever fail;
+    #   - and the job was not in `ci-success`'s `needs`, so it gated nothing
+    #     even when it did run.
+    #
+    # The threshold is a RATCHET at the measured level, not the target. The
+    # measured value for this exact command on 2026-11-05 was 24.29%
+    # workspace-wide (10498/43216 lines), with the per-crate breakdown
+    # recorded in Docs/SCORECARD.md. The >=80% target is NOT met and is
+    # tracked as an open gap; the gate exists so coverage cannot silently
+    # regress, and is set with margin below the measurement so it does not
+    # flake on CI hardware differences.
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install cargo-tarpaulin
-        run: cargo install --locked cargo-tarpaulin
-        continue-on-error: true
-      - name: Generate coverage (tarpaulin)
+      - uses: taiki-e/install-action@cargo-tarpaulin
+      - name: Generate coverage (tarpaulin) with a threshold gate
         run: |
-          if command -v cargo-tarpaulin &> /dev/null; then
-            cargo tarpaulin --workspace --locked --all-features --out lcov --output-dir ./coverage
-          else
-            echo "tarpaulin not available, skipping coverage"
-          fi
-        continue-on-error: true
+          cargo tarpaulin --workspace --locked --lib --timeout 600 \
+            --fail-under 20 --out lcov --output-dir ./coverage
       - name: Upload coverage artifact
         if: hashFiles('coverage/lcov.info') != ''
         uses: actions/upload-artifact@v4
@@ -181,7 +194,7 @@ jobs:
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [fmt, clippy, build, test, audit, doc]
+    needs: [fmt, clippy, build, test, audit, doc, coverage]
     if: success()
     steps:
       - name: All checks passed
