@@ -58,6 +58,7 @@ pqcrypto-dilithium = { version = "0.5.0", optional = true }
 pqcrypto-sphincsplus = { version = "0.7.2", optional = true }
 
 # --- Real ECDSA over NIST P-256 (replaces hand-rolled fake P-256) ---
+p256 = { version = "0.13", features = ["ecdsa"] }
 
 [dev-dependencies]
 mockall = "0.12"
