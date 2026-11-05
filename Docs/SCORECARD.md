@@ -474,4 +474,4 @@ rejected by the strict `>` rule.
 - `Docs/protocol_changes/QCP-011_V2_Genesis_Activation.md` — V2 genesis spec
 - `Docs/protocol_changes/QCP-018_Bridge_Verifier_Activation.md` — Bridge verifier spec
 - `Docs/security/CONSENSUS_INVARIANTS.md` — Consensus safety proofs
-- `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit (2026-11-02): 23 pass / 19 partial / 7 fail / 3 unverified; verdict **not mainnet-ready** (consistent with the Private-Testnet-Ready verdict above)
+- `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit, **recomputed 2026-11-05: 30 PASS / 19 PARTIAL / 1 FAIL / 1 DORMANT / 2 NOT VERIFIED (53 rows)**; verdict **not mainnet-ready**. The single remaining FAIL is **P0.1.6 — the supply cap is not enforced** (the live chain is measured 2,334,700 QAN over `MAX_TOTAL_SUPPLY`), which is also why the Supply Integrity domain score above is flagged as known-overstated (§3.9). The prior reading of this row (2026-11-02: 23 pass / 19 partial / 7 fail / 3 unverified) is superseded; the fail count fell from 7 to 1 over this session's work, and the one that remains is a governance decision, not an oversight.
