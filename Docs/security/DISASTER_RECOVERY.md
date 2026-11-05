@@ -179,6 +179,17 @@ proves the restore preserved the chain.
 
 ## 8. Known limitations
 
+- **Checkpoint-rotation race (narrow, fails safe).** The backup asks the
+  node for an API checkpoint (`checkpoint_api_<ts>`) and then copies it.
+  The node's `rotate_checkpoints` matches **any** `checkpoint_*` directory
+  — including `checkpoint_api_*` — and runs on every periodic checkpoint
+  (**every 10 minutes**, `node.rs:834`) and every graceful shutdown,
+  retaining only 2. So a periodic checkpoint firing *during* the copy can
+  delete the API checkpoint mid-copy. The backup's self-check hashes every
+  copied file and **refuses the backup** on any mismatch, so this fails
+  safe rather than producing a silent bad backup — the operator simply
+  retries. A retry-on-failure loop is queued; until then, a failed backup
+  with `the backup failed its own integrity check` means retry.
 - The backup does not include the node's CONFIGURATION (`config.toml`),
   its wallet files, or the shared HMAC secret. Those are deployment
   artefacts, not chain state, and must be managed by the deployment
