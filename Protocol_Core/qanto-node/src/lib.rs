@@ -96,6 +96,7 @@ pub mod qds;
 pub mod reorg;
 pub mod signature_verification;
 pub mod state_rent;
+pub mod temporal_consensus;
 pub mod treasury;
 
 #[cfg(test)]

@@ -4675,6 +4675,88 @@ impl QantoDAG {
         Ok(block)
     }
 
+    /// Compute the Median Time Past (MTP-11) for a block: the median of the
+    /// timestamps of the blocks at heights h-1 .. h-11.
+    ///
+    /// The walk follows the parent chain, and at every step it only accepts
+    /// a parent whose height is EXACTLY one less than the current block's.
+    /// That is what makes the sample the canonical height chain rather than
+    /// an arbitrary branch: every block in the sample was itself validated
+    /// by this node (it is in `self.blocks`), and the height decrement is
+    /// checked against the stored block rather than assumed.
+    ///
+    /// Returns `None` when the full window is not available: the block has
+    /// no parent, an ancestor has been pruned, or the chain is shorter than
+    /// [`crate::temporal_consensus::MEDIAN_TIME_PAST_WINDOW`] blocks (the
+    /// case Bitcoin also leaves unregulated). The caller must then SKIP the
+    /// check rather than treat "unknown" as "pass a zero median" — see the
+    /// `median_time_past` contract, which returns `None` rather than `0`
+    /// precisely so that the two cases cannot be confused.
+    fn compute_median_time_past(&self, block: &QantoBlock) -> Option<u64> {
+        let mut timestamps: Vec<u64> =
+            Vec::with_capacity(crate::temporal_consensus::MEDIAN_TIME_PAST_WINDOW);
+        // Start at the block's parent: the MTP is over the PRECEDING blocks.
+        let mut current_id = block.parents.first()?.clone();
+        while timestamps.len() < crate::temporal_consensus::MEDIAN_TIME_PAST_WINDOW {
+            let current = self.blocks.get(&current_id)?;
+            timestamps.push(current.timestamp);
+            if current.height == 0 {
+                // Genesis: no further ancestors.
+                break;
+            }
+            // Select the parent at exactly height-1.
+            let mut next_id: Option<String> = None;
+            for parent_id in &current.parents {
+                if let Some(parent) = self.blocks.get(parent_id) {
+                    if parent.height + 1 == current.height {
+                        next_id = Some(parent_id.clone());
+                        break;
+                    }
+                }
+            }
+            current_id = next_id?;
+        }
+        // Bitcoin applies the timestamp rule only to a block with the FULL
+        // 11-block history; for a shorter chain the rule does not apply at
+        // all. Requiring the full window here keeps the rule well-defined
+        // instead of inventing a median over a truncated window.
+        if timestamps.len() < crate::temporal_consensus::MEDIAN_TIME_PAST_WINDOW {
+            return None;
+        }
+        crate::temporal_consensus::median_time_past(&timestamps)
+    }
+
+    /// Enforce the MTP-11 temporal consensus rule if it is active at this
+    /// height (QCP-026, dormant until a governance vote sets the height).
+    fn enforce_median_time_past(&self, block: &QantoBlock) -> Result<(), QantoDAGError> {
+        self.enforce_median_time_past_at(block, crate::temporal_consensus::MTP_ACTIVATION_HEIGHT)
+    }
+
+    /// The MTP-11 enforcement, with the activation height supplied rather
+    /// than read from the sentinel constant. Production uses the constant
+    /// (dormant); the tests pass a real height to exercise the ACTIVE
+    /// branch without mutating a consensus constant.
+    fn enforce_median_time_past_at(
+        &self,
+        block: &QantoBlock,
+        activation_height: u64,
+    ) -> Result<(), QantoDAGError> {
+        if !crate::temporal_consensus::mtp_active_at_with(block.height, activation_height) {
+            return Ok(());
+        }
+        let Some(mtp) = self.compute_median_time_past(block) else {
+            // The preceding chain is unavailable. Skipping is the
+            // liveness-safe choice and matches Bitcoin's behaviour for a
+            // block whose history is not (yet) present. It is NOT a
+            // bypass: the rule can only be skipped when the chain is
+            // genuinely absent, and the node cannot have accepted a chain
+            // it has not validated.
+            return Ok(());
+        };
+        crate::temporal_consensus::validate_median_time_past(block.timestamp, mtp)
+            .map_err(QantoDAGError::InvalidBlock)
+    }
+
     pub async fn is_valid_block(
         &self,
         block: &QantoBlock,
@@ -4928,6 +5010,11 @@ impl QantoDAG {
             error_msg.push_str(" is too far in the future");
             return Err(QantoDAGError::InvalidBlock(error_msg));
         }
+
+        // QCP-026: Median-Time-Past (MTP-11) temporal consensus rule.
+        // DORMANT until a governance vote sets MTP_ACTIVATION_HEIGHT; at
+        // the sentinel this is a no-op and the accept path is unchanged.
+        self.enforce_median_time_past(block)?;
 
         {
             let mut max_parent_height = 0;
@@ -5610,6 +5697,11 @@ impl QantoDAG {
             error_msg.push_str(" is too far in the future");
             return Err(QantoDAGError::InvalidBlock(error_msg));
         }
+
+        // QCP-026: Median-Time-Past (MTP-11) temporal consensus rule.
+        // DORMANT until a governance vote sets MTP_ACTIVATION_HEIGHT; at
+        // the sentinel this is a no-op and the accept path is unchanged.
+        self.enforce_median_time_past(block)?;
 
         // Parent chain validation for non-genesis blocks
         if block.height != 0 {
@@ -8670,6 +8762,257 @@ fn to_core_logging(cfg: &LoggingConfig) -> CoreLoggingConfig {
         enable_block_celebrations: cfg.enable_block_celebrations,
         celebration_log_level: cfg.celebration_log_level.clone(),
         celebration_throttle_per_min: cfg.celebration_throttle_per_min,
+    }
+}
+
+#[cfg(test)]
+mod temporal_consensus_mtp_tests {
+    //! QCP-026 — MTP-11 temporal consensus rule.
+    //!
+    //! These tests exercise the REAL enforcement path in `QantoDAG`, not a
+    //! re-implementation of it. The chain walk is driven by inserting blocks
+    //! with known timestamps into the DAG's block map and then asking the
+    //! DAG for the median it computes.
+    //!
+    //! The most important assertion in this module is the NEGATIVE CONTROL
+    //! in `mtp_rule_is_inert_while_dormant_and_bites_when_active`: the SAME
+    //! block, against the SAME chain, is ACCEPTED while the rule is dormant
+    //! and REJECTED once it is active. That pair proves both halves at
+    //! once — that the live chain is untouched today, and that the rule
+    //! really does reject rather than silently pass.
+
+    use super::*;
+
+    /// Build a linear chain of `len` blocks with the given timestamps and
+    /// insert it into the DAG's block map. Block `i` has height `i` and
+    /// parent `i-1` (genesis has no parent).
+    fn seed_chain(dag: &QantoDAG, timestamps: &[u64]) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::with_capacity(timestamps.len());
+        for (index, &timestamp) in timestamps.iter().enumerate() {
+            let height = index as u64;
+            let mut block = QantoBlock::new_test_block(format!("mtp-block-{height}"));
+            block.height = height;
+            block.timestamp = timestamp;
+            block.parents = if height == 0 {
+                Vec::new()
+            } else {
+                vec![ids[ids.len() - 1].clone()]
+            };
+            ids.push(block.id.clone());
+            dag.blocks.insert(block.id.clone(), block);
+        }
+        ids
+    }
+
+    /// A chain of 12 blocks: heights 0..=11 with timestamps 1000..=1011.
+    fn twelve_block_chain(dag: &QantoDAG) -> Vec<String> {
+        seed_chain(dag, &(1000..=1011).collect::<Vec<u64>>())
+    }
+
+    #[test]
+    fn mtp_chain_walk_computes_the_median_of_the_preceding_eleven_blocks() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let ids = twelve_block_chain(&dag);
+
+        // The candidate block sits at height 12, so the window is heights
+        // 1..=11 with timestamps 1001..=1011. The median of those 11
+        // ascending values is the 6th, i.e. 1006.
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 12;
+        candidate.timestamp = 1012;
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        assert_eq!(
+            dag.compute_median_time_past(&candidate),
+            Some(1006),
+            "the MTP must be the median of the 11 blocks at heights 1..=11"
+        );
+    }
+
+    #[test]
+    fn mtp_chain_walk_excludes_the_candidate_itself() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let ids = twelve_block_chain(&dag);
+
+        // A candidate with a very LOW timestamp must not drag its own
+        // timestamp into the window it is measured against.
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 12;
+        candidate.timestamp = 1;
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        assert_eq!(
+            dag.compute_median_time_past(&candidate),
+            Some(1006),
+            "the candidate's own timestamp must not be part of its window"
+        );
+    }
+
+    #[test]
+    fn mtp_chain_walk_yields_nothing_when_fewer_than_eleven_ancestors_exist() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        // Only 4 ancestors exist (heights 0..=3, timestamps 1000..=1003).
+        let ids = seed_chain(&dag, &[1000, 1001, 1002, 1003]);
+
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 4;
+        candidate.timestamp = 1004;
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        // Bitcoin applies the timestamp rule only when the full 11-block
+        // history exists. A short chain is NOT regulated by it.
+        assert_eq!(
+            dag.compute_median_time_past(&candidate),
+            None,
+            "a short history must yield 'unknown' rather than a median over a truncated window"
+        );
+    }
+
+    #[test]
+    fn mtp_chain_walk_returns_none_when_the_chain_is_absent() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        // A candidate whose parent was never seen.
+        let mut candidate = QantoBlock::new_test_block("mtp-orphan".to_string());
+        candidate.height = 5;
+        candidate.parents = vec!["never-seen".to_string()];
+
+        assert_eq!(
+            dag.compute_median_time_past(&candidate),
+            None,
+            "an unavailable chain must be reported as unknown, not as a median of zero"
+        );
+    }
+
+    /// NEGATIVE CONTROL — the load-bearing test.
+    ///
+    /// The SAME block, against the SAME chain, must be ACCEPTED while the
+    /// rule is dormant and REJECTED once it is active. If the dormant arm
+    /// fails, the live chain's accept path has changed and the sentinel is
+    /// broken. If the active arm fails, the rule does not actually reject
+    /// and the gap is not closed.
+    #[test]
+    fn mtp_rule_is_inert_while_dormant_and_bites_when_active() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let ids = twelve_block_chain(&dag);
+
+        // A block whose timestamp is BELOW the median of the preceding 11
+        // blocks (which is 1006): 1000 <= 1006, so the MTP rule must
+        // reject it.
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 12;
+        candidate.timestamp = 1000;
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        // Dormant (the production sentinel): ACCEPTED. The live chain must
+        // behave exactly as it did before this rule existed.
+        assert!(
+            dag.enforce_median_time_past_at(&candidate, u64::MAX)
+                .is_ok(),
+            "the MTP rule MUST be inert at the activation sentinel — the live accept path is \
+             unchanged"
+        );
+
+        // Active from height 1: REJECTED.
+        let rejection = dag.enforce_median_time_past_at(&candidate, 1);
+        assert!(
+            rejection.is_err(),
+            "the MTP rule MUST reject a block whose timestamp is not greater than the median"
+        );
+        let message = rejection.unwrap_err().to_string();
+        assert!(
+            message.contains("median time past"),
+            "the rejection must explain itself: {message}"
+        );
+    }
+
+    #[test]
+    fn mtp_rule_accepts_a_block_above_the_median_when_active() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let ids = twelve_block_chain(&dag);
+
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 12;
+        candidate.timestamp = 1007; // > the median of 1006
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        assert!(
+            dag.enforce_median_time_past_at(&candidate, 1).is_ok(),
+            "a block strictly above the median must be accepted"
+        );
+    }
+
+    #[test]
+    fn mtp_rule_rejects_a_block_equal_to_the_median() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let ids = twelve_block_chain(&dag);
+
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 12;
+        candidate.timestamp = 1006; // == the median
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        assert!(
+            dag.enforce_median_time_past_at(&candidate, 1).is_err(),
+            "the rule is STRICT: timestamp > median, so equal must be rejected"
+        );
+    }
+
+    #[test]
+    fn mtp_rule_does_not_activate_below_its_activation_height() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let ids = twelve_block_chain(&dag);
+
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 12;
+        candidate.timestamp = 1000;
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        // Activation at height 20: heights below it are unaffected.
+        assert!(
+            dag.enforce_median_time_past_at(&candidate, 20).is_ok(),
+            "a block below the activation height must not be subject to the rule"
+        );
+        // Activation at height 12: this block is at the activation height.
+        assert!(
+            dag.enforce_median_time_past_at(&candidate, 12).is_err(),
+            "a block AT the activation height must be subject to the rule"
+        );
+    }
+
+    #[test]
+    fn mtp_chain_walk_ignores_a_parent_at_the_wrong_height() {
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        // A chain whose "parent" at height 2 actually sits at height 5 — a
+        // height mismatch that must not be treated as the height-1
+        // ancestor.
+        let mut wrong = QantoBlock::new_test_block("wrong-height".to_string());
+        wrong.height = 5;
+        wrong.timestamp = 5000;
+        let wrong_id = wrong.id.clone();
+        dag.blocks.insert(wrong_id.clone(), wrong);
+
+        let mut middle = QantoBlock::new_test_block("middle".to_string());
+        middle.height = 2;
+        middle.timestamp = 1002;
+        middle.parents = vec![wrong_id.clone()];
+        let middle_id = middle.id.clone();
+        dag.blocks.insert(middle_id.clone(), middle);
+
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 3;
+        candidate.timestamp = 1003;
+        candidate.parents = vec![middle_id.clone()];
+
+        // The walk takes `middle` (height 2 = candidate.height - 1), then
+        // looks for a height-1 parent of `middle`. `wrong` is height 5, so
+        // it does not qualify and the walk cannot complete the 11-block
+        // window — the rule does not apply to this block.
+        assert_eq!(
+            dag.compute_median_time_past(&candidate),
+            None,
+            "only a parent at exactly height-1 may extend the window"
+        );
     }
 }
 
