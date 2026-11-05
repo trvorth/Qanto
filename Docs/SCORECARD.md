@@ -385,6 +385,7 @@ rejected by the strict `>` rule.
 | **P2P identity rotation** | `qanto rotate-p2p-identity --force`. The PeerId it reports as "old" is **identical to the node's own logged PeerId**; mode 0644→0600; backup holds the original bytes; undo restores the old PeerId; refusal without `--force` exits 1. | Implemented and verified (P1.3.3 FAIL → PARTIAL) |
 | **`EmissionV2` is test-only** | Every construction site is after `#[cfg(test)]` at `emission.rs:609`; no uses outside `emission.rs` but comments. The live reward is a flat constant — deterministic and bounded, not decreasing. | P0.1.3 |
 | **`/dag` difficulty telemetry is wrong** | Reports the raw SAGA rule value (`10`) and `/config` reports `1`, while real blocks carry `difficulty: 1000000000000` (verified via `GET /block/{id}`). | Fix dispatched |
+| **Storage growth is ~140x over criterion** | 24,594 blocks, one node: live segments 939 MiB + WAL 150 MiB + **2 checkpoints 1,949 MiB (67% of all storage)**. Live rate 44 KiB/block → **≈1.4 TiB/year** at the 1s target vs a ≤10 GB/year criterion. The dominant term is checkpoint retention — each checkpoint is a full copy of the data dir. | P2.1.3, measured |
 | **`GENESIS_DIFFICULTY` comment was 9 orders of magnitude off** | The target is `(U256::MAX * Q_SCALE)/difficulty`, so hashes/block = difficulty/Q_SCALE = 1e12/1e9 = **1,000**, not the "1e12 hashes/sec" the comment claimed. Verified against a live block. | Comment corrected |
 
 ---
