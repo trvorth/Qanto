@@ -9000,6 +9000,46 @@ mod temporal_consensus_mtp_tests {
         );
     }
 
+    /// PRODUCTION-WIRING TEST.
+    ///
+    /// Every other test in this module calls `enforce_median_time_past_at`
+    /// with an EXPLICIT activation height, which bypasses both the
+    /// `MTP_ACTIVATION_HEIGHT` constant and the production wrapper
+    /// `enforce_median_time_past`. That means a change to the constant, or
+    /// to the wrapper that reads it, would not be caught here.
+    ///
+    /// This test calls the wrapper itself. A block whose timestamp is below
+    /// the median of its preceding eleven blocks must be ACCEPTED while the
+    /// rule is dormant at the sentinel — proving the live accept path is
+    /// unchanged. (Independent review found this wiring had zero coverage.)
+    #[test]
+    fn production_wrapper_is_inert_at_the_sentinel_constant() {
+        let dag = QantoDAG::new_dummy_for_verification();
+        let ids = twelve_block_chain(&dag);
+
+        // timestamp 1000 is BELOW the median of the preceding 11 (1006).
+        let mut candidate = QantoBlock::new_test_block("mtp-candidate".to_string());
+        candidate.height = 12;
+        candidate.timestamp = 1000;
+        candidate.parents = vec![ids[ids.len() - 1].clone()];
+
+        // The PRODUCTION wrapper — no explicit height. If the sentinel
+        // constant were changed, or the wrapper stopped reading it, this
+        // would start rejecting and the test would fail.
+        assert!(
+            dag.enforce_median_time_past(&candidate).is_ok(),
+            "the production MTP wrapper must be inert at MTP_ACTIVATION_HEIGHT; a block that \
+             would be rejected once active must still be accepted while dormant"
+        );
+
+        // And the constant itself must still be the sentinel.
+        assert_eq!(
+            crate::temporal_consensus::MTP_ACTIVATION_HEIGHT,
+            u64::MAX,
+            "MTP_ACTIVATION_HEIGHT must remain the dormant sentinel"
+        );
+    }
+
     #[test]
     fn mtp_chain_walk_rejects_a_first_parent_at_the_wrong_height() {
         // The FIRST step must be height-checked too: a candidate whose parent

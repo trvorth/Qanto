@@ -39,22 +39,27 @@
 //! a minority of outliers, and a producer would have to control a
 //! majority of the recent window to move it.
 //!
-//! # The median convention, and short histories
+//! # The median convention, and a DELIBERATE divergence on short histories
 //!
-//! Bitcoin's `CBlockIndex::GetMedianTimePast` sorts an 11-element array
-//! and returns `pmedian[nMedianTimeSpan / 2]` — index 5, the exact
-//! middle element. This module uses the same convention, so the rule is
-//! the one the ecosystem expects.
+//! Bitcoin Core's `CBlockIndex::GetMedianTimePast` (`src/chain.h`) collects
+//! up to `nMedianTimeSpan` (= 11) ancestor timestamps into a fixed array,
+//! sorts it, and returns `pbegin[(pend - pbegin) / 2]`. For a full window
+//! that is index 5, the exact middle element — the same value this module
+//! computes with `sorted[sorted.len() / 2]`.
 //!
-//! Bitcoin also only applies the timestamp rule to a block that has the
-//! FULL 11-block history (`nHeight >= nMedianTimeSpan`); for a shorter
-//! chain the rule does not apply at all. This module does the same:
-//! [`median_time_past`] is only consulted once
-//! [`MEDIAN_TIME_PAST_WINDOW`] ancestors have been collected, and a
-//! shorter history yields "unknown" rather than a median over a
-//! truncated window. That keeps the rule well-defined instead of
-//! inventing a convention for a case the reference implementation does
-//! not define either.
+//! **This module deliberately diverges from Bitcoin on short histories, and
+//! the earlier version of this comment falsely claimed otherwise.** Bitcoin
+//! walks up to 11 ancestors and returns a median over however many exist;
+//! `ContextualCheckBlockHeader` applies the rule unconditionally, so a block
+//! at height 10 IS regulated by Bitcoin using a 10-element truncated
+//! median. This module instead requires the FULL 11-block window: a shorter
+//! history yields "unknown" and the rule is SKIPPED.
+//!
+//! That is a more lenient rule, chosen rather than inherited: it avoids
+//! inventing a convention for a case this chain does not need to regulate
+//! (the live chain is far past 11 blocks, and the rule is dormant anyway),
+//! and it keeps "unknown" unmistakably distinct from "median is zero". It
+//! is NOT what Bitcoin does, and must not be described as such.
 //!
 //! # Consensus-visible?
 //!
@@ -108,15 +113,14 @@ pub fn mtp_active_at_with(height: u64, activation_height: u64) -> bool {
     height >= activation_height
 }
 
-/// The median of an ascending-or-unsorted sample, using Bitcoin's
-/// convention: the element at index `len / 2` of the sorted sample.
+/// The median of an ascending-or-unsorted sample: the element at index
+/// `len / 2` of the sorted sample.
 ///
-/// Bitcoin's `CBlockIndex::GetMedianTimePast` sorts an 11-element array
-/// and returns `pmedian[nMedianTimeSpan / 2]` — index 5, the exact middle
-/// element. (Note this is the INDEX that is halved; the older
-/// `GetMedianTimePast` helper in `validation.cpp` divides the last
-/// VALUE by two instead, which is a different — and long-deprecated —
-/// expression of the same idea.)
+/// For the full 11-element window this is index 5, the exact middle
+/// element — the same value as Bitcoin Core's
+/// `CBlockIndex::GetMedianTimePast`, which returns
+/// `pbegin[(pend - pbegin) / 2]` over up to `nMedianTimeSpan` ancestors
+/// (`src/chain.h`).
 ///
 /// Returns `None` for an empty sample: there is no median of nothing, and
 /// the caller must not silently treat "unknown" as "pass".
