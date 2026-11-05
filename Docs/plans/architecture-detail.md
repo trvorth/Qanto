@@ -32,7 +32,7 @@ Qanto is a production-ready Layer-0 blockchain protocol designed for quantum res
 - **Hybrid Consensus**: PoW + DPoS for optimal security and performance
 - **DAG-Based Ledger**: Directed Acyclic Graph structure for parallel processing
 - **Modular Design**: Clean separation of concerns with well-defined interfaces
-- **High Performance**: Optimized for ultra-high throughput (25M+ TPS)
+- **Performance**: Performance figures are unverified; see Docs/SCORECARD.md (measured baseline 2026-10-09: ~28 blocks/min, ~88 tx/s on a 3-node debug build)
 - **Interoperability**: Native cross-chain communication and asset transfers
 
 ## Core Architecture Components
@@ -454,11 +454,11 @@ pub struct SmartContract {
 ### High-Throughput Design
 
 #### Target Performance Metrics
-- **Ultra-High Throughput**: 25,447,000 TPS (hyperscale)
-- **Baseline Performance**: 200,580 TPS (execution layer)
-- **Block Capacity**: 320,000 transactions per block
-- **Block Rate**: 32 blocks per second
-- **Finality**: Sub-100ms confirmation times
+- **Ultra-High Throughput**: unverified — no reproducible multi-node benchmark; see Docs/SCORECARD.md (measured baseline 2026-10-09: ~28 blocks/min ≈ 2.14s block time, ~88 tx/s admission on a 3-node debug build). Do not repeat 25,447,000 TPS.
+- **Baseline Performance**: unverified (previously asserted 200,580 TPS execution layer; no artifact supports it)
+- **Block Capacity**: unverified (previously asserted 320,000 transactions per block; capacity is configuration-dependent)
+- **Block Rate**: unverified as a sustained rate (32 BPS is a target/constant, not a measured rate; measured ~0.47 blocks/s in debug)
+- **Finality**: unverified (previously asserted sub-100ms; measured finality not published)
 
 #### Optimization Techniques
 

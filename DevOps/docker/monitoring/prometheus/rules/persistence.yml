@@ -1,0 +1,43 @@
+groups:
+  - name: qanto.persistence
+    interval: 30s
+    rules:
+      - alert: QantoPersistenceWriteFailures
+        expr: increase(qanto_persistence_write_failures_total[5m]) > 0
+        for: 0s
+        labels:
+          severity: critical
+          component: persistence
+        annotations:
+          summary: "Persistence write failures detected"
+          description: "qanto_persistence_write_failures_total increased. Durable state may lag memory; investigate disk, fsync, and WAL health."
+
+      - alert: QantoPersistenceOverflows
+        expr: increase(qanto_persistence_overflows_total[5m]) > 0
+        for: 0s
+        labels:
+          severity: warning
+          component: persistence
+        annotations:
+          summary: "Persistence overflow events detected"
+          description: "qanto_persistence_overflows_total increased. Batching/overflow handling may be stressed; review batch sizes and disk throughput."
+
+      - alert: QantoPersistenceBatchStall
+        expr: rate(qanto_persistence_batches_total[5m]) == 0
+        for: 10m
+        labels:
+          severity: warning
+          component: persistence
+        annotations:
+          summary: "No persistence batches written recently"
+          description: "qanto_persistence_batches_total has not increased for 10 minutes. Check write path and queue backlog."
+
+      - alert: QantoPersistenceLastBatchOpsZero
+        expr: qanto_persistence_last_batch_ops == 0
+        for: 10m
+        labels:
+          severity: info
+          component: persistence
+        annotations:
+          summary: "Last persistence batch had zero operations"
+          description: "qanto_persistence_last_batch_ops is 0. May indicate idle node or stalled batch writer; correlate with mempool and block rate."

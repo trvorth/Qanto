@@ -1,0 +1,33 @@
+groups:
+  - name: qanto.optimization
+    interval: 60s
+    rules:
+      - alert: QantoSimdOperationsStall
+        expr: rate(qanto_simd_operations_total[10m]) == 0
+        for: 15m
+        labels:
+          severity: info
+          component: optimization
+        annotations:
+          summary: "No SIMD operations recorded"
+          description: "qanto_simd_operations_total has not increased for 15 minutes. May be idle or optimization disabled; verify workload and feature flags."
+
+      - alert: QantoZeroCopyOperationsStall
+        expr: rate(qanto_zero_copy_operations_total[10m]) == 0
+        for: 15m
+        labels:
+          severity: info
+          component: optimization
+        annotations:
+          summary: "No zero-copy operations recorded"
+          description: "qanto_zero_copy_operations_total has not increased for 15 minutes. Check data paths and workload."
+
+      - alert: QantoLockFreeOperationsStall
+        expr: rate(qanto_lock_free_operations_total[10m]) == 0
+        for: 15m
+        labels:
+          severity: info
+          component: optimization
+        annotations:
+          summary: "No lock-free operations recorded"
+          description: "qanto_lock_free_operations_total has not increased for 15 minutes. Check concurrency paths and workload."

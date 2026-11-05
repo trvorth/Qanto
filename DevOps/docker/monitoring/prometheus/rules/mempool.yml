@@ -1,0 +1,73 @@
+groups:
+  - name: qanto.mempool
+    interval: 30s
+    rules:
+      - alert: QantoMempoolSaturation
+        expr: qanto_mempool_size > 10000
+        for: 5m
+        labels:
+          severity: warning
+          component: mempool
+        annotations:
+          summary: "Mempool is saturated"
+          description: "qanto_mempool_size exceeds 10000. Admission/eviction may be stressed; check fee pressure and block throughput."
+
+      - alert: QantoMempoolCritical
+        expr: qanto_mempool_size > 50000
+        for: 2m
+        labels:
+          severity: critical
+          component: mempool
+        annotations:
+          summary: "Mempool critically saturated"
+          description: "qanto_mempool_size exceeds 50000. Risk of dropped transactions; scale block production or ingress."
+
+      - alert: QantoTransactionProcessingStall
+        expr: rate(qanto_transactions_processed_total[5m]) == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: mempool
+        annotations:
+          summary: "Transaction processing stalled"
+          description: "qanto_transactions_processed_total has not increased for 5 minutes. Check mempool, validation, and block production."
+
+      - alert: QantoThroughputDrop
+        expr: qanto_tps < 1
+        for: 5m
+        labels:
+          severity: warning
+          component: mempool
+        annotations:
+          summary: "Transaction throughput dropped"
+          description: "qanto_tps is below 1 tx/s. Correlate with block rate, mempool size, and resource saturation."
+
+      - alert: QantoCacheHitRatioDrop
+        expr: qanto_cache_hit_ratio < 0.5
+        for: 10m
+        labels:
+          severity: warning
+          component: cache
+        annotations:
+          summary: "Cache hit ratio dropped"
+          description: "qanto_cache_hit_ratio is below 0.5. Review cache sizing and access patterns."
+
+      - alert: QantoHashRateDrop
+        expr: qanto_hash_rate_hps == 0
+        for: 5m
+        labels:
+          severity: warning
+          component: mining
+        annotations:
+          summary: "Hash rate is zero"
+          description: "qanto_hash_rate_hps is 0. Mining may be stalled or disabled; check mining configuration."
+
+      - alert: QantoMiningAttemptsStall
+        expr: rate(qanto_mining_attempts_total[5m]) == 0
+        for: 5m
+        labels:
+          severity: warning
+          component: mining
+        annotations:
+          summary: "No mining attempts recorded"
+          description: "qanto_mining_attempts_total has not increased for 5 minutes. Verify mining is enabled and not blocked."

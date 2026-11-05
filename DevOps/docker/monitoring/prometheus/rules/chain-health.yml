@@ -1,0 +1,143 @@
+groups:
+  - name: qanto.chain_health
+    interval: 30s
+    rules:
+      - alert: QantoChainStalled
+        expr: rate(qanto_blocks_processed_total[5m]) == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: chain
+        annotations:
+          summary: "Qanto chain stalled: no new blocks being produced"
+          description: "qanto_blocks_processed_total has not increased for 5 minutes. Check node liveness, mining/validator leadership, and peer connectivity; restart the node if it remains stuck."
+
+      - alert: QantoLowBlockRate
+        expr: rate(qanto_blocks_processed_total[5m]) < 0.05
+        for: 5m
+        labels:
+          severity: warning
+          component: chain
+        annotations:
+          summary: "Qanto block production rate is below 3 blocks/min"
+          description: "Sustained block rate below 0.05 blocks/s. Inspect difficulty, validator schedule, and resource saturation; compare against the measured ~0.47 blocks/s baseline."
+
+      - alert: QantoForkEventDetected
+        expr: increase(qanto_fork_events_total[5m]) > 0
+        for: 0s
+        labels:
+          severity: warning
+          component: consensus
+        annotations:
+          summary: "Fork event detected on the Qanto chain"
+          description: "qanto_fork_events_total increased in the last 5 minutes. Investigate competing tips and peer divergence; check qanto_max_fork_depth."
+
+      - alert: QantoMaxForkDepthExceeded
+        expr: qanto_max_fork_depth > 3
+        for: 2m
+        labels:
+          severity: critical
+          component: consensus
+        annotations:
+          summary: "Maximum fork depth exceeds safe threshold"
+          description: "qanto_max_fork_depth is greater than 3, indicating deep reorg risk. Halt new submissions and investigate consensus/peer sync."
+
+      - alert: QantoHeightDivergence
+        expr: increase(qanto_height_divergence_events[5m]) > 0
+        for: 0s
+        labels:
+          severity: warning
+          component: consensus
+        annotations:
+          summary: "Height divergence event observed"
+          description: "qanto_height_divergence_events increased. Compare heights across peers and trigger reconciliation if needed."
+
+      - alert: QantoChainReconciliationSpike
+        expr: increase(qanto_chain_reconciliation_events[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+          component: consensus
+        annotations:
+          summary: "Excessive chain reconciliation events"
+          description: "More than 5 reconciliation events in 5 minutes. Check peer churn and network stability."
+
+      - alert: QantoTipCountAnomaly
+        expr: qanto_tip_count != 1
+        for: 2m
+        labels:
+          severity: warning
+          component: chain
+        annotations:
+          summary: "Unexpected number of chain tips"
+          description: "qanto_tip_count is not 1, suggesting unresolved parallel tips. Monitor for convergence."
+
+      - alert: QantoParallelTipsHigh
+        expr: qanto_parallel_tips_total > 1
+        for: 2m
+        labels:
+          severity: warning
+          component: chain
+        annotations:
+          summary: "Multiple parallel tips present"
+          description: "qanto_parallel_tips_total exceeds 1. Ensure tip selection/merging is progressing."
+
+      - alert: QantoNoValidators
+        expr: qanto_validator_count == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: consensus
+        annotations:
+          summary: "No validators reported by the node"
+          description: "qanto_validator_count is 0. Verify genesis validator configuration and node startup logs."
+
+      - alert: QantoValidatorCountLow
+        expr: qanto_validator_count < 3
+        for: 5m
+        labels:
+          severity: warning
+          component: consensus
+        annotations:
+          summary: "Validator count below expected minimum"
+          description: "qanto_validator_count is below 3. Confirm validator registration and stake."
+
+      - alert: QantoFinalityRegression
+        expr: qanto_finality_ms > 5000
+        for: 5m
+        labels:
+          severity: warning
+          component: consensus
+        annotations:
+          summary: "Block finality latency regressed"
+          description: "qanto_finality_ms exceeds 5000 ms. Check network propagation, validation load, and persistence."
+
+      - alert: QantoHighAverageLatency
+        expr: qanto_average_latency_ms > 1000
+        for: 5m
+        labels:
+          severity: warning
+          component: chain
+        annotations:
+          summary: "Average block processing latency is high"
+          description: "qanto_average_latency_ms exceeds 1000 ms. Profile validation, persistence, and system resources."
+
+      - alert: QantoLowBps
+        expr: qanto_bps < 0.1
+        for: 5m
+        labels:
+          severity: warning
+          component: chain
+        annotations:
+          summary: "Blocks-per-second rate is low"
+          description: "qanto_bps is below 0.1. Correlate with qanto_blocks_processed_total rate and resource saturation."
+
+      - alert: QantoForks24hHigh
+        expr: qanto_forks_last_24h > 10
+        for: 0s
+        labels:
+          severity: info
+          component: consensus
+        annotations:
+          summary: "High fork count in the last 24 hours"
+          description: "qanto_forks_last_24h exceeds 10. Review network conditions and peer stability."

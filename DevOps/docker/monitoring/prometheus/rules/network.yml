@@ -1,0 +1,53 @@
+groups:
+  - name: qanto.network
+    interval: 30s
+    rules:
+      - alert: QantoPeerDisconnectsHigh
+        expr: qanto_peer_disconnects_24h > 20
+        for: 0s
+        labels:
+          severity: warning
+          component: network
+        annotations:
+          summary: "High peer disconnect count in 24h"
+          description: "qanto_peer_disconnects_24h exceeds 20. Check network stability, firewall, and peer quality."
+
+      - alert: QantoNoPeers
+        expr: qanto_unique_peers_seen_24h == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: network
+        annotations:
+          summary: "No peers seen in the last 24 hours"
+          description: "qanto_unique_peers_seen_24h is 0. Node may be isolated; verify bootstrap peers and connectivity."
+
+      - alert: QantoLowUniquePeers
+        expr: qanto_unique_peers_seen_24h < 3
+        for: 5m
+        labels:
+          severity: warning
+          component: network
+        annotations:
+          summary: "Few unique peers observed"
+          description: "qanto_unique_peers_seen_24h is below 3. Peer diversity is low; check discovery and bootstrap."
+
+      - alert: QantoNetworkThroughputDrop
+        expr: qanto_network_throughput_mbps < 1
+        for: 5m
+        labels:
+          severity: warning
+          component: network
+        annotations:
+          summary: "Network throughput is low"
+          description: "qanto_network_throughput_mbps is below 1 MB/s. Inspect link saturation, peer count, and gossip load."
+
+      - alert: QantoPeerSessionP95High
+        expr: qanto_peer_session_duration_p95 > 60000
+        for: 5m
+        labels:
+          severity: info
+          component: network
+        annotations:
+          summary: "Peer session duration p95 is high"
+          description: "qanto_peer_session_duration_p95 exceeds 60s. Long-lived sessions may indicate stuck peers; review disconnect patterns."

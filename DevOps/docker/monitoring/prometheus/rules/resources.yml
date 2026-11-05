@@ -1,0 +1,63 @@
+groups:
+  - name: qanto.resources
+    interval: 30s
+    rules:
+      - alert: QantoCpuSaturation
+        expr: qanto_cpu_utilization_percent > 90
+        for: 5m
+        labels:
+          severity: warning
+          component: resources
+        annotations:
+          summary: "CPU utilization is saturated"
+          description: "qanto_cpu_utilization_percent exceeds 90% for 5 minutes. Scale or reduce workload; check validator/mining load."
+
+      - alert: QantoCpuCritical
+        expr: qanto_cpu_utilization_percent > 98
+        for: 2m
+        labels:
+          severity: critical
+          component: resources
+        annotations:
+          summary: "CPU utilization is critically high"
+          description: "qanto_cpu_utilization_percent exceeds 98%. Node may become unresponsive; investigate immediately."
+
+      - alert: QantoMemorySaturation
+        expr: qanto_memory_utilization_percent > 90
+        for: 5m
+        labels:
+          severity: warning
+          component: resources
+        annotations:
+          summary: "Memory utilization is saturated"
+          description: "qanto_memory_utilization_percent exceeds 90%. Check for leaks and reduce cache/queue sizes."
+
+      - alert: QantoRssGrowth
+        expr: increase(qanto_rss_bytes[15m]) > 104857600
+        for: 0s
+        labels:
+          severity: warning
+          component: resources
+        annotations:
+          summary: "Resident memory (RSS) growing rapidly"
+          description: "qanto_rss_bytes grew by more than 100 MiB in 15 minutes. Investigate memory leaks and checkpoint accumulation."
+
+      - alert: QantoRssHigh
+        expr: qanto_rss_bytes > 4294967296
+        for: 5m
+        labels:
+          severity: warning
+          component: resources
+        annotations:
+          summary: "Resident memory (RSS) exceeds 4 GiB"
+          description: "qanto_rss_bytes is above 4 GiB. Review memory limits and pruning configuration."
+
+      - alert: QantoQueueDepthHigh
+        expr: qanto_queue_depth > 1000
+        for: 5m
+        labels:
+          severity: warning
+          component: resources
+        annotations:
+          summary: "Processing queue depth is high"
+          description: "qanto_queue_depth exceeds 1000. Backpressure may build; scale processing or reduce ingress."
