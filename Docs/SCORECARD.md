@@ -215,6 +215,94 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 
 ---
 
+### 3.8 Operational Readiness Evidence ✅ RESOLVED — backup/restore, DR, fuzz, coverage
+
+Four operational gaps that the tracker had recorded as OPEN or as
+decorative. Each is closed with a measured result, and each was proved by
+running it, not by writing it down.
+
+**BACKUP / RESTORE (was OPEN — "no backup/restore scripts or procedures
+found").** `Scripts/backup_restore.sh` implements backup / verify /
+restore / list. The backup sources the node's own **immutable
+checkpoint** (`POST /db/checkpoint`) rather than the live data directory,
+because the WAL is appended to continuously and a direct copy is racy:
+a file can change between the moment it is read and the moment it is
+copied. That race was observed for real — the manifest, hashed from the
+source, did not match the copy, and the integrity check caught it. Every
+file is recorded with its SHA-256 and exact byte size plus the chain
+fingerprint; `verify` re-hashes and exits non-zero on any mismatch;
+`restore` verifies the backup first, takes a safety copy of the target,
+and re-verifies after copying.
+
+*Proved end-to-end (2026-11-05), not merely implemented:* 3 nodes
+backed up (7 + 8 + 8 files, all `consistency=checkpointed`) → fleet
+stopped → **all 3 data directories wiped** → all 3 restored (`RESTORE
+OK`, every file matching its SHA-256) → fleet **resumed** and the chain
+**continued from the restored state** (block_count 129 at backup → 418
+after resume, identical on all three nodes) → full live verification
+**17/17 PASS**, including a real signed transfer mined at height 784
+with exact balance movement. A byte-level corruption control confirmed
+`verify` reports expected-vs-actual and exits non-zero.
+
+*Four real defects found and fixed while building it:* backups
+**collided** (a one-second timestamp meant three nodes backed up in a
+loop landed in ONE directory, the second overwriting the first — a
+manifest describing one node over a directory holding two); the manifest
+was hashed from the **source** instead of the **copy** and could
+therefore disagree with the backup; the live-copy race above; and
+progress messages went to stdout, so `BK=$(backup_restore.sh backup
+...)` captured log lines along with the path.
+
+**DISASTER RECOVERY PLAN (was OPEN — "no DR plan document found").**
+`Docs/security/DISASTER_RECOVERY.md` records what is state and what is
+not (including that `p2p_identity.key` IS the node's network identity —
+losing it returns a validator as a different peer, so the backup refuses
+to be written without it), the procedure, the operator checklist, and
+the known limitations. It also records the trap that cost the most time
+in the drill: a **fresh boot regenerates the genesis and wipes chain
+state**, so a restore must be followed by a **resume**.
+
+**FUZZ TARGETS (was PARTIAL — "7 targets; only 2 wired in CI").** All 9
+targets are now wired (2 node + 7 consensus), and the 7 consensus
+targets could not merely have been unwired — they could not be **BUILT**
+at all. Both fuzz crates are independent cargo workspaces and so did not
+inherit the root's `[patch.crates-io]`, leaving two `hickory-resolver`
+versions in the graph and a hard compile error. Both now carry the
+root's patches with re-resolved lockfiles. *Proved:* the root fuzz
+workspace builds all 7 targets, and `fuzz_secure_compare` **runs** —
+211,516 executions in 46 seconds, no crash. A new `fuzz-build` job
+compiles both workspaces on every push and PR and is listed in
+`security-success`'s `needs`, so a target that stops compiling is caught
+in minutes rather than at the next weekly run.
+
+**CI COVERAGE ENFORCEMENT (was OPEN — tarpaulin was
+`continue-on-error: true` and gated nothing).** The job was decorative
+four ways over: `continue-on-error` on the job, on the install step, AND
+on the generate step; an `if command -v cargo-tarpaulin … else skip`
+branch that turned a missing tarpaulin into a PASS; a command that could
+never have worked (`--all-features` enables the `cuda` feature and
+cudarc's build.rs panics without the CUDA toolkit headers); and the job
+was absent from `ci-success`'s `needs`.
+
+Coverage is now **measured, not estimated**: **24.05 / 24.17 / 24.29%**
+workspace-wide across three runs of `cargo tarpaulin --workspace
+--locked --lib`. Per crate: qanto-consensus-primitives 61.9%,
+qanto-zk-sdk 54.2%, qanto-core 40.0%, qanto-node 23.6%, myblockchain
+12.0%, qanto-rpc 2.8%. The gate is a **ratchet at the measured level**
+(`--fail-under 20`, with margin below the measurement so it cannot flake
+on CI hardware) and the job is now in `ci-success`'s `needs`. *The flag
+was proved to gate:* `--fail-under 30` against the measured 24.17%
+exits non-zero with "Coverage is below the failure threshold".
+
+**NO SCORE WAS CHANGED FOR THIS WORK, deliberately.** The ≥80% coverage
+target is NOT met and is not claimed to be; the fuzz work closes a
+build-and-run gap, not a fuzzing-depth claim; and the backup work
+closes a tooling gap, not a multi-site-replication claim. The domain
+scores stand unchanged and the remaining gaps stay visible in
+`Docs/TODO.md`.
+
+---
+
 ## 4. Industry Comparison
 
 | Domain | Qanto | Polkadot | Cosmos | Gap |
@@ -283,7 +371,11 @@ grep "const BRIDGE_PROOF_VERIFIER_AVAILABLE" Protocol_Core/qanto-node/src/qantod
 | Adversarial tests | ~50 |
 | Benchmark tests | 14 |
 | Compile-time assertions | 12 |
-| CI gates | ✅ `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean (2026-11-02) |
+| CI gates | ✅ `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean (2026-11-05) |
+| **Coverage (MEASURED, not estimated)** | **24.05 / 24.17 / 24.29%** workspace-wide (3 runs, 2026-11-05, `cargo tarpaulin --workspace --locked --lib`). Per crate: qanto-consensus-primitives **61.9%**, qanto-zk-sdk **54.2%**, qanto-core **40.0%**, qanto-node **23.6%**, myblockchain **12.0%**, qanto-rpc **2.8%**. **The ≥80% target is NOT met.** |
+| **Coverage CI gate** | ✅ Real gate: `--fail-under 20` (a ratchet at the measured level, with margin so it cannot flake), tarpaulin installed via a cached action so it cannot be silently missing, and the job is in `ci-success`'s `needs`. The flag was proved to gate (`--fail-under 30` vs 24.17% → non-zero exit). The previous job could never have worked: `--all-features` enables `cuda`, and cudarc's build.rs panics without the CUDA toolkit headers. |
+| **Fuzzing** | ✅ 9/9 targets wired into CI and **building + running**: `fuzz_secure_compare` executed 211,516 times in 46s with no crash. The 7 consensus targets previously could not be compiled at all (independent cargo workspaces did not inherit the root's `[patch.crates-io]`, leaving two `hickory-resolver` versions in the graph). A `fuzz-build` job compiles both workspaces on every push/PR. |
+| **Backup / DR** | ✅ `Scripts/backup_restore.sh` (backup/verify/restore/list) + `Docs/security/DISASTER_RECOVERY.md`. Exercised end-to-end: 3 nodes backed up, all 3 data dirs wiped, all 3 restored (every file SHA-256-verified), chain resumed from the restored state (129 → 418 blocks, identical across nodes), 17/17 live checks pass. |
 
 ---
 
