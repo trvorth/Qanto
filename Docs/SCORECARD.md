@@ -303,6 +303,92 @@ scores stand unchanged and the remaining gaps stay visible in
 
 ---
 
+### 3.9 Supply-cap breach found by measurement — and a score now known to be OVERSTATED
+
+**This section records a defect, not a success. It is here because the
+domain score it contradicts is still shown above.**
+
+**MEASURED on the live testnet (2026-11-05, 23,900+ blocks):**
+
+| | QAN |
+|---|---|
+| Sum of the three genesis-prefund balances | **21,002,334,700** |
+| `MAX_TOTAL_SUPPLY` | 21,000,000,000 |
+| **Excess** | **2,334,700** |
+
+Two independent causes, both consensus-visible:
+
+1. **`absolute_genesis.rs:858-861`** validates the genesis total against
+   `total != max_supply_base_units && total != ECO_DEV_ALLOC + LIQUIDITY_ALLOC`.
+   A V2 genesis that allocates **100% of supply** satisfies the FIRST
+   disjunct and is accepted — the 20%-prefund shape is never enforced for
+   `protocolVersion == 2`. The live genesis uses `role="testnet-prefund"`.
+2. **No supply-cap check exists anywhere in the mint path** (`grep
+   MAX_TOTAL_SUPPLY` in `qantodag.rs` is empty), so the flat
+   `BASE_BLOCK_SUBSIDY_BASE_UNITS` keeps minting past the cap.
+
+**And no in-repo tool can produce a spec-compliant V2 genesis:** the only
+generator, `Scripts/testnet/build_genesis.py` (77 lines), splits the full
+21B evenly across the validator addresses and has **no option** for the
+20%-prefund shape. A mainnet genesis built with the available tooling
+would repeat the breach.
+
+**CONSEQUENCE FOR THE SCORECARD: the "Supply Integrity" domain score of
+45 (row 4 above) is KNOWN TO BE OVERSTATED.** It was awarded for the V2
+genesis activation, the sealed-supply compile-time assertion, and the
+subsidy-purity fix — all of which are real — but it did not account for
+the absence of any issuance cap or any enforcement of the declared 20%
+prefund. **The score is deliberately NOT adjusted here:** re-scoring a
+domain is a holistic judgment that should not be made unilaterally by the
+agent that found the defect. It is flagged for a formal re-scoring.
+
+**Why it was not fixed:** enforcing the cap or the V2 prefund shape would
+reject the existing chain's genesis and blocks. That is a hard fork and
+requires a governance decision, per the standing constraint against
+hard-forking the existing chain. Recorded as checklist row **P0.1.6
+(FAIL)**; the testnet verifier now reports the supply shape loudly on
+every run instead of letting it stay silent.
+
+---
+
+### 3.10 MTP-11 temporal rule — implemented, tested, DORMANT (QCP-026)
+
+Closes the largest remaining P0 gap in the readiness checklist (P0.2.5).
+The rule — `block.timestamp > median(timestamps of blocks at heights
+h-1..h-11)` — is enforced in **both** accept paths, using Bitcoin's
+convention (`sorted[len/2]`, index 5 of 11) and Bitcoin's rule that the
+full 11-block history is required (a shorter history yields "unknown" and
+the rule is skipped, never a truncated median). It is gated behind
+`MTP_ACTIVATION_HEIGHT: u64::MAX` because activation can reject previously
+accepted blocks — a hard fork requiring a governance vote. 19 tests,
+including a negative control proving the SAME block is ACCEPTED at the
+sentinel and REJECTED once active.
+
+**Independent adversarial review: PASS WITH CONDITIONS.** No live-chain
+safety defect. The reviewer found a real defect in the code — the chain
+walk took the candidate's first parent **without a height check** while
+the doc claimed it applied "at every step". Fixed, with a regression
+test. Two activation conditions are now recorded in the module docs:
+(a) a partially synced node with the tip but <11 ancestors skips the rule
+while a full node enforces it; (b) the producer sets
+`new_timestamp = current_time.max(max_parent_timestamp)` and never
+computes the MTP, so with 11 EQUAL timestamps its own block could be
+rejected by the strict `>` rule.
+
+---
+
+### 3.11 Other measured findings (2026-11-05)
+
+| Finding | Measurement | Status |
+|---|---|---|
+| **`/stats` read latency** | p50 **335 ms**, p95 **433 ms**, p99 472 ms — 4.3x over the 100 ms bar. Every other read endpoint is 20-38 ms p95. Root cause: `handle_network_stats` iterates **every block** on every call and `bincode::serialize`s **every transaction** (23,900+ serializations per request). | P3.2.2, root cause fixed in the doc, code fix pending (file owned by a concurrent workstream) |
+| **P2P identity rotation** | `qanto rotate-p2p-identity --force`. The PeerId it reports as "old" is **identical to the node's own logged PeerId**; mode 0644→0600; backup holds the original bytes; undo restores the old PeerId; refusal without `--force` exits 1. | Implemented and verified (P1.3.3 FAIL → PARTIAL) |
+| **`EmissionV2` is test-only** | Every construction site is after `#[cfg(test)]` at `emission.rs:609`; no uses outside `emission.rs` but comments. The live reward is a flat constant — deterministic and bounded, not decreasing. | P0.1.3 |
+| **`/dag` difficulty telemetry is wrong** | Reports the raw SAGA rule value (`10`) and `/config` reports `1`, while real blocks carry `difficulty: 1000000000000` (verified via `GET /block/{id}`). | Fix dispatched |
+| **`GENESIS_DIFFICULTY` comment was 9 orders of magnitude off** | The target is `(U256::MAX * Q_SCALE)/difficulty`, so hashes/block = difficulty/Q_SCALE = 1e12/1e9 = **1,000**, not the "1e12 hashes/sec" the comment claimed. Verified against a live block. | Comment corrected |
+
+---
+
 ## 4. Industry Comparison
 
 | Domain | Qanto | Polkadot | Cosmos | Gap |
