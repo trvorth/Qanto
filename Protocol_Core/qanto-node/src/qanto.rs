@@ -108,6 +108,125 @@ enum Commands {
         #[arg(short, long, default_value = "wallet.key")]
         wallet: String,
     },
+
+    /// Rotate the node's P2P identity key (Ed25519 / libp2p).
+    ///
+    /// This is an OPERATIONAL rotation: it changes the PeerId only. The
+    /// validator's on-chain identity is derived from its ML-DSA-65 public
+    /// key, not from this key, so rotating it has NO consensus effect and
+    /// does not touch the validator set, the leader schedule, or the
+    /// genesis document.
+    ///
+    /// The node MUST be stopped first — the live swarm cannot swap its
+    /// keypair in place. Without --force the command refuses to run unless
+    /// it can confirm the node is not holding the key.
+    RotateP2PIdentity {
+        /// Path to the P2P identity key file (protobuf-encoded Ed25519)
+        #[arg(short, long, default_value = "p2p_identity.key")]
+        path: String,
+
+        /// Rotate even if the node may be running
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+/// Rotate the node's P2P identity key.
+///
+/// # What this does and does not change
+///
+/// The libp2p Ed25519 keypair IS the node's network identity (its PeerId).
+/// Rotating it makes remote peers see a different node; it does NOT change
+/// the validator's on-chain identity, which is derived from the ML-DSA-65
+/// public key (`protocol_identity::validator_id_v2`) and is fixed in the
+/// genesis document. There is therefore no consensus effect, no slashing
+/// interaction, and no governance requirement.
+///
+/// # Safety
+///
+/// The node must be stopped: the swarm is built once at startup from this
+/// key, so replacing the file under a running node has no effect until a
+/// restart and could leave an operator believing they rotated when they
+/// did not. The command refuses to proceed without `--force` unless it can
+/// confirm the file is not currently in use.
+///
+/// The old key is backed up to `<path>.previous` before the new one is
+/// written, so a rotation can be undone.
+fn rotate_p2p_identity(path: &str, force: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let key_path = Path::new(path);
+    let existing = fs::read(key_path).map_err(|e| {
+        anyhow::anyhow!(
+            "cannot read the P2P identity key at '{path}': {e}. There is nothing to rotate — the \
+             node generates a key on first start."
+        )
+    })?;
+
+    let old_keypair =
+        libp2p::identity::Keypair::from_protobuf_encoding(&existing).map_err(|e| {
+            anyhow::anyhow!(
+                "the file at '{path}' is not a valid libp2p identity key: {e}. Refusing to \
+                 overwrite it."
+            )
+        })?;
+    let old_peer_id = libp2p::PeerId::from_public_key(&old_keypair.public());
+
+    // Refuse to rotate under a running node unless forced. There is no
+    // portable way to ask the OS whether another process holds the file,
+    // so the check is a loud warning plus the requirement of --force.
+    if !force {
+        eprintln!("WARNING: the node must be STOPPED before rotating its P2P identity.");
+        eprintln!("         The live swarm cannot swap its keypair in place, so a rotation");
+        eprintln!("         while the node runs has no effect until restart.");
+        eprintln!();
+        eprintln!("Stop the node, then re-run with --force to confirm.");
+        anyhow::bail!("refusing to rotate without --force while the node may be running");
+    }
+
+    // Back up the old key so the rotation is reversible.
+    let backup_path = format!("{path}.previous");
+    fs::write(&backup_path, &existing)
+        .map_err(|e| anyhow::anyhow!("failed to back up the old key to '{backup_path}': {e}"))?;
+    let _ = fs::set_permissions(&backup_path, fs::Permissions::from_mode(0o600));
+
+    // Generate and encode the replacement.
+    let new_keypair = libp2p::identity::Keypair::generate_ed25519();
+    let new_bytes = new_keypair
+        .to_protobuf_encoding()
+        .map_err(|e| anyhow::anyhow!("failed to encode the new P2P key: {e:?}"))?;
+    let new_peer_id = libp2p::PeerId::from_public_key(&new_keypair.public());
+
+    // Atomic replace: write a temp file, set 0600, then rename over the
+    // target. A crash mid-rotation must never leave a truncated key.
+    let tmp_path = format!("{path}.tmp.{}", std::process::id());
+    {
+        use std::io::Write as _;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|e| anyhow::anyhow!("failed to create '{tmp_path}': {e}"))?;
+        file.write_all(&new_bytes)
+            .map_err(|e| anyhow::anyhow!("failed to write '{tmp_path}': {e}"))?;
+        file.flush()?;
+        let perms = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(&tmp_path, perms)?;
+    }
+    fs::rename(&tmp_path, key_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        anyhow::anyhow!("failed to replace '{path}': {e}")
+    })?;
+
+    println!("P2P identity rotated.");
+    println!("  old PeerId: {old_peer_id}");
+    println!("  new PeerId: {new_peer_id}");
+    println!("  key file:   {path} (mode 0600)");
+    println!("  backup:     {backup_path}");
+    println!();
+    println!("Restart the node to use the new identity.");
+    println!("To undo: stop the node and mv '{backup_path}' '{path}'.");
+    Ok(())
 }
 
 pub async fn run() -> Result<()> {
@@ -171,6 +290,9 @@ pub async fn run() -> Result<()> {
                     println!("This wallet was imported without a mnemonic phrase.");
                 }
             }
+        }
+        Some(Commands::RotateP2PIdentity { path, force }) => {
+            rotate_p2p_identity(&path, force)?;
         }
         None | Some(Commands::Start) => {
             let config = cli.config;

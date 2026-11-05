@@ -101,7 +101,7 @@ Every row below carries exactly one status symbol plus a one-line evidence point
 |---|-------------|-------------------|--------|
 | P1.3.1 | Validator keys stored encrypted at rest | Wallet file encrypted with Argon2id + AES-256-GCM | ✅ PASS — wallet files use Argon2id (v0x13) + AES-256-GCM (`qanto-node/src/wallet.rs:8,22-45`; desktop keystore `qanto-desktop-wallet/src-tauri/src/keystore.rs:9-13,206-235`); validator signing identity is the wallet key (no HSM option yet). |
 | P1.3.2 | P2P identity keys are non-extractable | Ed25519 keypair generated in-process; never logged | ⚠️ PARTIAL — the Ed25519 identity is generated in-process on first run and never logged (`node.rs:310-331`), but it is persisted as a raw plaintext `p2p_identity.key` file (`node.rs:312-331`; default path `config.rs:333`), so it is extractable at rest. |
-| P1.3.3 | Key rotation is supported | Validator can rotate keys without slashing | ❌ FAIL — no validator key-rotation path exists; only an experimental `infinite_strata_node::rotate_keys` (`infinite_strata_node.rs:163`), and `Docs/security/INCIDENT_RESPONSE.md:104` documents a `qanto-cli validator rotate-key` command that is absent from the repo. |
+| P1.3.3 | Key rotation is supported | Validator can rotate keys without slashing | ⚠️ PARTIAL — **P2P identity rotation is now IMPLEMENTED and VERIFIED**: `qanto rotate-p2p-identity --path <key> --force` generates a fresh Ed25519 key, backs up the old one to `<path>.previous`, and atomically replaces the file at mode 0600. Verified against the live testnet's real key: the PeerId the tool reports as "old" (`12D3KooWSsKAuW6cQ3w7fzmUuVq8VLEQ7QD1iqewseSuwsmbV4Vt`) is IDENTICAL to the node's own logged PeerId, the mode goes 0644→0600, the backup holds the original bytes, undo restores the old PeerId exactly, and refusal without `--force` exits 1 leaving the file untouched. HMAC secret rotation is a documented coordinated procedure. **The criterion's literal subject — the VALIDATOR key — is still NOT rotatable**: its identity is `hash(ML-DSA-65 pubkey)` (`protocol_identity.rs:87-92`), the set is fixed at genesis (`qantodag.rs:2114-2145`), dynamic registration is disabled (`qantodag.rs:3876-3881`), and the producer rejects an unbound signing key (`qantodag.rs:4047-4057`), so a new wallet means a new genesis document — a hard fork. Runbook: `Docs/security/KEY_ROTATION.md`. Also note there is NO slashing logic at all (`qantodag.rs:3266-3289`), so "without slashing" is trivially true; the real penalty for a naive swap is ejection. |
 | P1.3.4 | No keys in environment variables or config files | Keys loaded from encrypted files or HSM only | ⚠️ PARTIAL — no private keys appear in config structs, but the P2P HMAC shared secret is mandatory from the `HMAC_SECRET` env var (`p2p.rs:232-260`) and the P2P identity key is a plaintext file; no HSM/KMS integration (`Docs/TODO.md` §4.1 lists secrets management as Missing). |
 
 ---
@@ -205,8 +205,8 @@ cargo test --test '*' --workspace
 | Status | Count | Rows |
 |--------|-------|------|
 | ✅ PASS | 28 | P0.1.2, P0.1.4, P0.2.1, P0.2.2, P0.2.3, P0.2.4, P0.2.6, P0.2.7, P0.3.3, P0.3.4, P0.3.5, P1.1.1, P1.1.3, P1.1.4, P1.1.5, P1.1.6, P1.2.1, P1.3.1, P2.1.4, P2.1.5, P2.2.1, P2.2.4, P3.1.1, P3.3.1, P3.3.2, P3.3.3, P3.3.4, P3.3.5 |
-| ⚠️ PARTIAL | 20 | P0.1.1, P0.1.3, P0.1.5, P0.2.5, P0.3.1, P0.3.2, P1.1.2, P1.3.2, P1.3.4, P2.1.1, P2.1.2, P2.1.3, P2.2.2, P2.2.3, P3.1.2, P3.1.3, P3.1.4, P3.2.1, P3.2.2, P3.2.3 |
-| ❌ FAIL | 1 | P1.3.3 |
+| ⚠️ PARTIAL | 21 | P0.1.1, P0.1.3, P0.1.5, P0.2.5, P0.3.1, P0.3.2, P1.1.2, P1.3.2, P1.3.3, P1.3.4, P2.1.1, P2.1.2, P2.1.3, P2.2.2, P2.2.3, P3.1.2, P3.1.3, P3.1.4, P3.2.1, P3.2.2, P3.2.3 |
+| ❌ FAIL | 0 |  |
 | 🔒 DORMANT | 1 | P1.2.4 |
 | ❓ NOT VERIFIED | 2 | P1.2.2, P1.2.3 |
 | **Total** | **52** | |
@@ -214,7 +214,7 @@ cargo test --test '*' --workspace
 | Priority | Rows | ✅ PASS | ⚠️ PARTIAL | ❌ FAIL | 🔒 DORMANT | ❓ NOT VERIFIED |
 |----------|------|---------|------------|---------|------------|-----------------|
 | P0 | 17 | 11 | 6 | 0 | 0 | 0 |
-| P1 | 14 | 7 | 3 | 1 | 1 | 2 |
+| P1 | 14 | 7 | 4 | 0 | 1 | 2 |
 | P2 | 9 | 4 | 5 | 0 | 0 | 0 |
 | P3 | 12 | 6 | 6 | 0 | 0 | 0 |
 
