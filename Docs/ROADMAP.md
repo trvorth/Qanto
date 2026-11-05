@@ -177,18 +177,26 @@ pub struct HybridConsensus {
 - Comprehensive documentation
 
 ## Performance Targets
-- **Throughput**: 10M+ TPS (Transactions Per Second) ✅ ACHIEVED
-- **Block Time**: 32 BPS (Blocks Per Second) ✅ ACHIEVED
-- **Finality**: Sub-second finality with probabilistic guarantees ✅ ACHIEVED
-- **Scalability**: Linear scaling with network size ✅ IMPLEMENTED
-- **Energy Efficiency**: 99.9% reduction vs. Bitcoin PoW ✅ VERIFIED
-- **Analytics Performance**: Real-time dashboard with <100ms response time ✅ DEPLOYED
-- **Memory Pool Processing**: Optimized for high-throughput transaction handling ✅ OPTIMIZED
+
+These are TARGETS, not achievements. The measured baseline and its
+provenance live in `Docs/SCORECARD.md` (row 13, "Performance"); the
+project's own audit (`Docs/audits/2026-08-08-master-a-z/`) records the
+headline 10M+/25.447M TPS figures as UNSUPPORTED — no raw data, command,
+host manifest, flamegraph, latency distribution, or acceptance count
+backs them. Do not restate them as achieved.
+
+- **Throughput**: 10M+ TPS (Transactions Per Second) — ❌ NOT DEMONSTRATED. Measured baseline: ~88 tx/s admission on a 3-node debug build (2026-10-09).
+- **Block Time**: 32 BPS (Blocks Per Second) — ❌ NOT DEMONSTRATED as a sustained rate. 32 BPS is a configured target constant; the measured 3-node fleet produced ~28 blocks/min (~2.14s) in debug and ~143 blocks/min in release (2026-10-10).
+- **Finality**: Sub-second finality with probabilistic guarantees — ❌ NOT LIVE. The finality gadget is implemented and fail-closed, but dormant behind the QCP-019 activation sentinel; the live fleet runs with zero vote traffic.
+- **Scalability**: Linear scaling with network size — ❌ NOT DEMONSTRATED. The standalone sharding implementation is not verified to scale linearly.
+- **Energy Efficiency**: 99.9% reduction vs. Bitcoin PoW — ⚠️ UNVERIFIED (no published measurement).
+- **Analytics Performance**: Real-time dashboard with <100ms response time — ⚠️ UNVERIFIED (no published measurement).
+- **Memory Pool Processing**: Optimized for high-throughput transaction handling — ✅ IMPLEMENTED (bounded mempool; capacity and rejection behaviour live-tested).
 
 | Metric | Bitcoin | Ethereum | Solana | **Qanto Target** |
 |--------|---------|----------|--------|------------------|
-| TPS | 7 | 30 | 65,000 | **1,000,000+** |
-| Finality | 60 min | 15 min | 400ms | **100ms** |
+| TPS | 7 | 30 | 65,000 | **1,000,000+ (target — not demonstrated)** |
+| Finality | 60 min | 15 min | 400ms | **100ms (target — finality gadget dormant)** |
 | Fees | $2-50 | $5-100 | $0.001 | **$0 (free tier)** |
 | Decentralization | High | Medium | Low | **Very High** |
 | Energy Efficiency | Low | Medium | High | **Ultra High** |
@@ -293,7 +301,7 @@ pub struct HybridConsensus {
 ### Recently Completed Milestones (Q3 2024) ✅
 
 - **Analytics Dashboard**: Production-ready AI-powered monitoring system
-- **Performance Optimization**: Achieved 10M+ TPS and 32 BPS targets
+- **Performance Optimization**: Mempool bounding, block-queue limits, and a byte-rate P2P bandwidth cap implemented and live-tested. The 10M+ TPS and 32 BPS TARGETS remain undemonstrated — see `Docs/SCORECARD.md` row 13 for the measured baseline and `Docs/MAINNET_READINESS_CHECKLIST.md` for the per-requirement status.
 - **Post-Quantum Cryptography**: Full CRYSTALS-Dilithium and Kyber implementation
 - **Cross-Chain Infrastructure**: Enhanced IBC protocol with robust validation
 - **Zero-Knowledge Proofs**: Comprehensive ZKP validation system

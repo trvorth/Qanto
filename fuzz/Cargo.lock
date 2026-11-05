@@ -2989,6 +2989,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -3495,7 +3496,9 @@ dependencies = [
 name = "qanto-consensus-primitives"
 version = "0.1.0"
 dependencies = [
+ "dilithium-rs",
  "hex",
+ "my-blockchain",
  "sha3",
  "subtle",
 ]
@@ -3526,7 +3529,6 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_json",
- "sha3",
  "subtle",
  "thiserror 1.0.69",
  "tokio",
