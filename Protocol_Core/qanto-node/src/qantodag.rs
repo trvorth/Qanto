@@ -2227,12 +2227,45 @@ impl QantoDAG {
             })
             .collect();
 
+        // PROTECT THE FULL ANCESTOR CLOSURE OF EVERY TIP.
+        //
+        // Protecting only the tips themselves is not sufficient. `add_block`
+        // requires a block's parents to be present in `self.blocks`, and the
+        // delta-sync path serves a peer by walking parents backwards from a
+        // block. If an ancestor of a live tip is pruned, the tip becomes
+        // unextendable (its parent is gone) and the node can no longer serve
+        // the history a peer asks for — a pruned node silently stops being
+        // able to validate or hand off the chain it is still part of.
+        //
+        // So the protected set is the transitive closure of `parents` (and
+        // `state_parent`, which is the state parent under the
+        // selected-state-parent model of QIP-004) from every current tip.
+        let mut protected_ids: HashSet<String> = tip_ids.clone();
+        let mut frontier: Vec<String> = tip_ids.iter().cloned().collect();
+        while let Some(id) = frontier.pop() {
+            let Some(block) = self.blocks.get(&id) else {
+                continue;
+            };
+            for parent_id in block
+                .parents
+                .iter()
+                .chain(std::iter::once(&block.state_parent))
+            {
+                if parent_id.is_empty() {
+                    continue;
+                }
+                if protected_ids.insert(parent_id.clone()) {
+                    frontier.push(parent_id.clone());
+                }
+            }
+        }
+
         for entry in self.blocks.iter() {
             let block = entry.value();
-            // Never prune current tips; they are required for parent selection.
+            // Never prune current tips, nor any ancestor of a current tip.
             if block.height < prune_threshold
                 && !self.finalized_blocks.contains_key(&block.id)
-                && !tip_ids.contains(&block.id)
+                && !protected_ids.contains(&block.id)
             {
                 ids_to_prune.push(block.id.clone());
             }
@@ -9314,6 +9347,106 @@ mod determinism_tests {
             !dag.blocks.contains_key("old_block"),
             "Pruned block must be removed from memory"
         );
+    }
+
+    /// REGRESSION: prune_old_blocks must protect the FULL ANCESTOR CLOSURE of
+    /// every current tip, not just the tips themselves.
+    ///
+    /// `add_block` requires a block's parents to be present in `self.blocks`,
+    /// and the delta-sync path serves a peer by walking parents backwards. If
+    /// pruning removes an ancestor of a live tip, that tip becomes
+    /// unextendable and the node can no longer serve the history a peer
+    /// requests — a pruned node silently stops being able to validate or hand
+    /// off the chain it is still part of.
+    ///
+    /// The pre-fix code protected only `tip_ids`, so the parent of a tip was
+    /// pruned. This test fails on that code.
+    #[tokio::test]
+    async fn prune_old_blocks_preserves_ancestors_of_live_tips() {
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        // A three-block chain: genesis <- mid <- tip.
+        let mut genesis = QantoBlock::new_test_block("prune_genesis".to_string());
+        genesis.chain_id = 0;
+        genesis.height = 1;
+        genesis.effort = 100;
+        genesis.parents = Vec::new();
+        genesis.state_parent = String::new();
+
+        let mut mid = QantoBlock::new_test_block("prune_mid".to_string());
+        mid.chain_id = 0;
+        mid.height = 2;
+        mid.effort = 100;
+        mid.parents = vec![genesis.id.clone()];
+        mid.state_parent = genesis.id.clone();
+
+        let mut tip = QantoBlock::new_test_block("prune_tip".to_string());
+        tip.chain_id = 0;
+        tip.height = 3;
+        tip.effort = 100;
+        tip.parents = vec![mid.id.clone()];
+        tip.state_parent = mid.id.clone();
+
+        for b in [&genesis, &mid, &tip] {
+            dag.blocks.insert(b.id.clone(), b.clone());
+        }
+        dag.tips.entry(0).or_default().insert(tip.id.clone());
+
+        // prune_depth 0 => threshold = current height (3). Everything below
+        // height 3 is a pruning candidate EXCEPT the tip's ancestors.
+        let pruned = dag.prune_old_blocks(0).await.unwrap();
+
+        assert!(
+            dag.blocks.contains_key(&tip.id),
+            "the live tip must never be pruned"
+        );
+        assert!(
+            dag.blocks.contains_key(&mid.id),
+            "the tip's PARENT must never be pruned — it is required to extend the tip              (add_block requires the parent present) and to serve history to peers. \
+             pruned={pruned}"
+        );
+        assert!(
+            dag.blocks.contains_key(&genesis.id),
+            "the tip's GRANDPARENT must never be pruned — it is in the ancestor closure. \
+             pruned={pruned}"
+        );
+    }
+
+    /// The ancestor closure is transitive: protecting only the immediate
+    /// parent is not enough — the whole chain back to genesis must survive.
+    #[tokio::test]
+    async fn prune_old_blocks_preserves_transitive_ancestor_closure() {
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        // Build a 6-block linear chain and make the LAST one the tip.
+        let mut prev_id = String::new();
+        let mut ids = Vec::new();
+        for h in 1u64..=6 {
+            let mut b = QantoBlock::new_test_block(format!("closure_{h}").to_string());
+            b.chain_id = 0;
+            b.height = h;
+            b.effort = 100;
+            b.parents = if prev_id.is_empty() {
+                Vec::new()
+            } else {
+                vec![prev_id.clone()]
+            };
+            b.state_parent = prev_id.clone();
+            prev_id = b.id.clone();
+            ids.push(b.id.clone());
+            dag.blocks.insert(b.id.clone(), b);
+        }
+        dag.tips.entry(0).or_default().insert(prev_id.clone());
+
+        let pruned = dag.prune_old_blocks(0).await.unwrap();
+
+        for id in &ids {
+            assert!(
+                dag.blocks.contains_key(id),
+                "block {id} is in the tip's ancestor closure and must not be pruned. \
+                 pruned={pruned}"
+            );
+        }
     }
 
     // --- Multi-validator leader-rotation invariants (QCP-020) ---
