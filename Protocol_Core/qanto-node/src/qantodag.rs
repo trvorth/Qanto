@@ -261,8 +261,6 @@ fn clock_drift_guard_bypassed() -> bool {
     bypassed
 }
 
-const LOCK_FREE_QUEUE_SIZE: usize = 262144; // 4x increase for lock-free queue capacity
-
 /// Convert U256 chain_work to u128 for canonical encoding (saturating)
 fn chain_work_to_u128(work: U256) -> u128 {
     if work.is_zero() {
@@ -1543,18 +1541,18 @@ pub struct QantoDAG {
     pub performance_metrics: Arc<PerformanceMetrics>,
     // Advanced performance optimization fields
     pub simd_processor: Arc<DashMap<String, Vec<u8>>>, // SIMD-optimized data processing
-    pub lock_free_tx_queue: Arc<crossbeam::queue::SegQueue<Transaction>>, /* Lock-free transaction queue */
-    pub memory_pool: Arc<DashMap<usize, Vec<u8>>>, // Memory pool for zero-copy operations
+    pub memory_pool: Arc<DashMap<usize, Vec<u8>>>,     // Memory pool for zero-copy operations
     pub prefetch_cache: Arc<DashMap<String, (QantoBlock, Instant)>>, // Block prefetch cache
-    pub pipeline_stages: Vec<Arc<Semaphore>>,      // Pipeline stage semaphores
-    pub work_stealing_pool: Arc<rayon::ThreadPool>, // Work-stealing thread pool
+    pub pipeline_stages: Vec<Arc<Semaphore>>,          // Pipeline stage semaphores
+    pub work_stealing_pool: Arc<rayon::ThreadPool>,    // Work-stealing thread pool
     pub utxo_bloom_filter: Arc<DashMap<String, bool>>, // Bloom filter for UTXO existence
     pub batch_processor: Arc<DashMap<String, Vec<Transaction>>>, // Batch processing queues
-    pub mining_metrics: Arc<MiningMetrics>,        // Mining performance metrics and monitoring
+    pub mining_metrics: Arc<MiningMetrics>,            // Mining performance metrics and monitoring
     pub timing_coordinator: Arc<BlockTimingCoordinator>, // Microsecond-precision timing for 32+ BPS
     #[allow(dead_code)]
-    pub performance_monitor: Arc<PerformanceMonitor>, /* Comprehensive performance monitoring and
-                                                    * adaptive tuning */
+    pub performance_monitor: Arc<PerformanceMonitor>, /* Comprehensive performance monitoring
+                                                        * and
+                                                        * adaptive tuning */
     pub logging_config: LoggingConfig,
     /// Producer-side effective transaction batch size (P3.1.2/P3.1.3). Clamped
     /// at use site to `MAX_TRANSACTIONS_PER_BLOCK` (the consensus cap, 256).
@@ -1719,7 +1717,6 @@ impl QantoDAG {
             mining_metrics: Arc::new(MiningMetrics::new()),
             // Advanced performance optimization fields
             simd_processor: Arc::new(DashMap::new()),
-            lock_free_tx_queue: Arc::new(crossbeam::queue::SegQueue::new()),
             memory_pool: Arc::new(DashMap::new()),
             prefetch_cache: Arc::new(DashMap::new()),
             pipeline_stages: (0..8)
@@ -6848,11 +6845,11 @@ impl QantoDAG {
         (chain_blocks_map, utxos_map_for_chain)
     }
 
-    pub async fn run_periodic_maintenance(&self, mempool_batch_size: usize) {
+    pub async fn run_periodic_maintenance(&self, _mempool_batch_size: usize) {
         debug!("Running periodic DAG maintenance...");
 
-        // Process mempool batches using configurable batch size
-        self.process_mempool_batches(mempool_batch_size).await;
+        // The lock-free SegQueue batch path was removed: it was dead code with
+        // no producers (nothing ever pushed to `lock_free_tx_queue`).
 
         // Perform fast sync maintenance using FAST_SYNC_BATCH_SIZE
         self.perform_fast_sync_maintenance().await;
@@ -6860,8 +6857,9 @@ impl QantoDAG {
         // Cleanup SIMD operations using SIMD_BATCH_SIZE
         self.cleanup_simd_operations().await;
 
-        // Manage lock-free queue using LOCK_FREE_QUEUE_SIZE
-        self.manage_lock_free_queue().await;
+        // Clean up expired validation flags (replaces removed lock-free queue
+        // monitoring)
+        self.cleanup_expired_validations().await;
 
         // Difficulty adjustment is now fully handled by SAGA during epoch evolution.
         // Automatic finality and dynamic sharding are intentionally disabled.
@@ -6902,38 +6900,6 @@ impl QantoDAG {
         }
 
         debug!("Periodic DAG maintenance complete for epoch {current_epoch}.");
-    }
-
-    /// Process mempool transactions in batches for optimal throughput
-    async fn process_mempool_batches(&self, batch_size: usize) {
-        let batch_count = self.lock_free_tx_queue.len() / batch_size;
-        if batch_count > 0 {
-            debug!(
-                "Processing {} mempool batches of size {}",
-                batch_count, batch_size
-            );
-
-            for batch_id in 0..batch_count {
-                let mut batch_transactions = Vec::with_capacity(batch_size);
-
-                // Collect transactions for this batch
-                for _ in 0..batch_size {
-                    if let Some(tx) = self.lock_free_tx_queue.pop() {
-                        batch_transactions.push(tx);
-                    } else {
-                        break;
-                    }
-                }
-
-                if !batch_transactions.is_empty() {
-                    self.batch_processor
-                        .insert(format!("batch_{batch_id}"), batch_transactions);
-                    self.performance_metrics
-                        .memory_pool_allocations
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }
     }
 
     /// Perform fast synchronization maintenance using batched operations
@@ -6992,29 +6958,14 @@ impl QantoDAG {
         }
     }
 
-    /// Manage lock-free queue operations and capacity
-    async fn manage_lock_free_queue(&self) {
-        let queue_size = self.lock_free_tx_queue.len();
-        debug!(
-            "Managing lock-free queue, current size: {}, capacity: {}",
-            queue_size, LOCK_FREE_QUEUE_SIZE
-        );
-
-        // Monitor queue capacity and performance
-        if queue_size > LOCK_FREE_QUEUE_SIZE * 3 / 4 {
-            warn!(
-                "Lock-free queue approaching capacity: {}/{}",
-                queue_size, LOCK_FREE_QUEUE_SIZE
-            );
-        }
-
-        self.performance_metrics
-            .lock_free_operations
-            .store(queue_size as u64, Ordering::Relaxed);
-        self.performance_metrics
-            .queue_depth
-            .store(queue_size as u64, Ordering::Relaxed);
-
+    /// Clean up expired validation flags.
+    ///
+    /// This is the validation-timeout cleanup that used to live at the end of
+    /// `manage_lock_free_queue`. That function was removed together with the
+    /// dead `lock_free_tx_queue`: nothing ever pushed to the queue, so its
+    /// "capacity monitoring" was monitoring an always-empty `SegQueue` while
+    /// advertising a 262,144-entry bound that did not exist.
+    async fn cleanup_expired_validations(&self) {
         // Process validation timeout cleanup using VALIDATION_TIMEOUT_MS
         let _timeout_threshold = std::time::Duration::from_millis(VALIDATION_TIMEOUT_MS);
         let expired_validations: Vec<_> = self
@@ -8489,7 +8440,6 @@ impl Clone for QantoDAG {
             adaptive_batch_threshold: self.adaptive_batch_threshold,
             // Advanced performance optimization fields
             simd_processor: self.simd_processor.clone(),
-            lock_free_tx_queue: Arc::new(crossbeam::queue::SegQueue::new()),
             memory_pool: self.memory_pool.clone(),
             prefetch_cache: self.prefetch_cache.clone(),
             pipeline_stages: self.pipeline_stages.clone(),
@@ -8636,7 +8586,6 @@ impl QantoDAGOptimizations for QantoDAG {
             performance_metrics: Arc::new(PerformanceMetrics::default()),
             mining_metrics: Arc::new(MiningMetrics::new()),
             simd_processor: Arc::new(DashMap::new()),
-            lock_free_tx_queue: Arc::new(crossbeam::queue::SegQueue::new()),
             memory_pool: Arc::new(DashMap::new()),
             prefetch_cache: Arc::new(DashMap::new()),
             pipeline_stages: (0..8).map(|_| Arc::new(Semaphore::new(1))).collect(),

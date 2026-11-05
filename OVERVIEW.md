@@ -113,8 +113,8 @@ The heart of Qanto's ASIC resistance and mining throughput is the custom `qanhas
 To support 10M+ TPS and sub-31ms block processing latencies, the node incorporates several performance optimizations in `qantodag.rs` and `consensus.rs`:
 *   **Shared UTXO Reference Verification**: Avoids cloning the entire UTXO set by validating transactions against shared memory references wrapped in `Arc` and `RwLock`.
 *   **Massive Threadpool Architecture**: Configured to run with `256` block processing workers and `128` transaction validation workers to parallelize cryptographic verification.
-*   **Lock-Free Queues**: Utilizes `crossbeam-channel` with a lock-free queue capacity of `262,144` to handle high transaction volumes without mutex contention.
-*   **SIMD and Batching**: Leverages SIMD structures with a batch size of `32` for fast signature checking.
+*   **Bounded Concurrency**: The node processes at most `CONCURRENT_BLOCK_LIMIT` = 512 blocks concurrently (`bounded(512)` channel). The previously advertised unbounded `crossbeam::queue::SegQueue` "lock-free transaction queue" and its claimed 262,144-entry capacity were removed as dead code — nothing ever pushed to it, so the number described a bound that did not exist.
+*   **Signature Verification**: Signature verification happens only on the canonical path (`Transaction::verify_signature`, reached via `QantoDAG::validate_transaction` / `is_valid_block`). The optimized paths that accepted any non-empty signature were removed. SIMD is not used for signature verification.
 *   **Dynamic Mempool Allocation**: The mempool ([elite_mempool.rs](file:///Users/trvorth/qanto/Protocol_Core/qanto-node/src/elite_mempool.rs)) reserves space for transactions based on SAGA-calculated priorities.
 
 ### Smart Contract Ecosystem (EVM Suite)

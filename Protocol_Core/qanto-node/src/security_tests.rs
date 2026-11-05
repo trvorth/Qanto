@@ -195,7 +195,6 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         performance_metrics: StdArc::new(PerformanceMetrics::default()),
         mining_metrics: StdArc::new(MiningMetrics::new()),
         simd_processor: StdArc::new(DashMap::new()),
-        lock_free_tx_queue: StdArc::new(crossbeam::queue::SegQueue::new()),
         memory_pool: StdArc::new(DashMap::new()),
         prefetch_cache: StdArc::new(DashMap::new()),
         pipeline_stages: (0..8).map(|_| StdArc::new(Semaphore::new(1))).collect(),
@@ -1327,4 +1326,51 @@ async fn test_block_roundtrip_determinism() {
         orig_tx.verify_signature(&pk, &consensus_params, 0).unwrap();
         dec_tx.verify_signature(&pk, &consensus_params, 0).unwrap();
     }
+}
+
+#[tokio::test]
+async fn test_f003_no_fail_open_signature_helpers() {
+    // F-003: the optimized validation paths used to accept ANY non-empty
+    // signature. These source-level assertions pin their removal, so a
+    // future refactor cannot reintroduce a fail-open validity gate without
+    // failing a test.
+    let src = include_str!("performance_optimizations.rs");
+    assert!(
+        !src.contains("verify_signature_cached"),
+        "fail-open helper verify_signature_cached still present"
+    );
+    assert!(
+        !src.contains("validate_transaction_sync"),
+        "fail-open helper validate_transaction_sync still present"
+    );
+    assert!(
+        !src.contains("!tx.signature.signature.is_empty()"),
+        "presence-only signature check still present"
+    );
+}
+
+#[tokio::test]
+async fn test_f003_empty_signature_rejected_by_canonical_validator() {
+    // The canonical validator must reject an empty signature. This is the
+    // behaviour the removed fail-open paths bypassed.
+    let (pk, sk) = generate_pq_keypair(None).unwrap();
+    let input = Input {
+        tx_id: "parent_tx".to_string(),
+        output_index: 0,
+    };
+    let output = Output {
+        address: "1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+        amount: 100,
+        homomorphic_encrypted: HomomorphicEncrypted::default(),
+    };
+    let mut tx = create_valid_signed_tx(&sk, &pk, 1, vec![input], vec![output], 1_000_000).await;
+    tx.signature.signature = Vec::new();
+
+    let consensus_params =
+        qanto_consensus_primitives::ConsensusParametersV2::for_private_engineering();
+    let res = tx.verify_signature(&pk, &consensus_params, 0);
+    assert!(
+        res.is_err(),
+        "a transaction with an empty signature must be rejected by canonical validation"
+    );
 }

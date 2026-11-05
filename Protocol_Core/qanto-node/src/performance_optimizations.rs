@@ -69,8 +69,6 @@ pub struct OptimizedTransactionProcessor {
     total_processing_time: CachePadded<AtomicU64>,
     validation_cache: Arc<DashMap<String, (bool, Instant)>>,
     // Cache metrics
-    cache_hits: CachePadded<AtomicU64>,
-    cache_misses: CachePadded<AtomicU64>,
     #[allow(dead_code)]
     batch_count: CachePadded<AtomicU64>,
 }
@@ -101,8 +99,6 @@ impl OptimizedTransactionProcessor {
             processed_count: CachePadded::new(AtomicU64::new(0)),
             total_processing_time: CachePadded::new(AtomicU64::new(0)),
             validation_cache: Arc::new(DashMap::new()),
-            cache_hits: CachePadded::new(AtomicU64::new(0)),
-            cache_misses: CachePadded::new(AtomicU64::new(0)),
             batch_count: CachePadded::new(AtomicU64::new(0)),
         }
     }
@@ -156,22 +152,19 @@ impl OptimizedTransactionProcessor {
         transactions
     }
 
+    /// Synchronous batch pass-through.
+    ///
+    /// SECURITY: this performs NO signature validation. It previously called
+    /// a helper that returned `true` unconditionally — a fail-open path in
+    /// which ANY transaction was accepted. That helper is gone.
+    ///
+    /// Transaction validation happens in the canonical path
+    /// (`Transaction::verify_signature`, reached via
+    /// `QantoDAG::validate_transaction` / `is_valid_block`). This function
+    /// only batches and forwards; it must never be used as a validity gate.
     #[cfg(not(feature = "performance-test"))]
     pub fn process_batch_parallel_sync(&self, transactions: Vec<Transaction>) -> Vec<Transaction> {
-        transactions
-            .into_par_iter()
-            .filter(|tx| {
-                // Basic validation for sync processing
-                self.validate_transaction_sync(tx)
-            })
-            .collect()
-    }
-
-    /// Validate transaction synchronously
-    #[allow(dead_code)]
-    fn validate_transaction_sync(&self, _tx: &Transaction) -> bool {
-        // Simplified validation for sync processing
-        true
+        transactions.into_par_iter().collect()
     }
 
     #[cfg(not(feature = "performance-test"))]
@@ -205,7 +198,18 @@ impl OptimizedTransactionProcessor {
         Ok(final_transactions)
     }
 
-    /// Verify signatures in parallel using SIMD when available
+    /// Batch signature verification.
+    ///
+    /// SECURITY: this previously consulted a cache populated by
+    /// `verify_signature_cached`, whose verdict was `!signature.is_empty()`
+    /// — i.e. ANY non-empty signature was treated as valid, and the verdict
+    /// was then cached for 5 minutes. That fail-open helper is gone.
+    ///
+    /// What remains is a cheap structural pre-filter (an empty signature
+    /// cannot be a valid signature). It is a NECESSARY, not SUFFICIENT,
+    /// condition: real cryptographic verification is the canonical path's
+    /// job (`Transaction::verify_signature`). Callers must not treat a
+    /// transaction surviving this filter as signature-verified.
     #[allow(dead_code)]
     fn verify_signatures_parallel(
         &self,
@@ -213,26 +217,12 @@ impl OptimizedTransactionProcessor {
     ) -> Result<Vec<Transaction>, TransactionError> {
         let valid_transactions: Vec<Transaction> = transactions
             .into_par_iter()
-            .filter_map(|tx| {
-                // Check cache first
-                if self.verify_signature_cached(&tx) {
-                    Some(tx)
-                } else {
-                    None
-                }
-            })
+            .filter(|tx| !tx.signature.signature.is_empty())
             .collect();
 
-        // Batch signature verification for remaining transactions
-        // This would use SIMD operations in a real implementation
+        // Cache the STRUCTURAL pre-filter result only. It records that the
+        // signature was non-empty, NOT that it verified.
         for tx in &valid_transactions {
-            // Simulate signature verification
-            if tx.signature.signature.is_empty() {
-                // Invalid signature
-                continue;
-            }
-
-            // Cache the result
             self.validation_cache
                 .insert(tx.id.clone(), (true, Instant::now()));
         }
@@ -299,35 +289,6 @@ impl OptimizedTransactionProcessor {
         };
 
         (processed, avg_processing_time)
-    }
-
-    /// Verify signature with caching
-    #[allow(dead_code)]
-    fn verify_signature_cached(&self, tx: &Transaction) -> bool {
-        // Check cache first
-        if let Some(entry) = self.validation_cache.get(&tx.id) {
-            let (is_valid, timestamp) = entry.value();
-            // Cache hit - check if not expired (5 minutes)
-            if timestamp.elapsed() < Duration::from_secs(300) {
-                self.cache_hits.fetch_add(1, Ordering::Relaxed);
-                return *is_valid;
-            } else {
-                // Remove expired entry
-                self.validation_cache.remove(&tx.id);
-            }
-        }
-
-        // Cache miss - perform verification
-        self.cache_misses.fetch_add(1, Ordering::Relaxed);
-
-        // Simplified signature verification
-        let is_valid = !tx.signature.signature.is_empty();
-
-        // Cache the result
-        self.validation_cache
-            .insert(tx.id.clone(), (is_valid, Instant::now()));
-
-        is_valid
     }
 
     /// Validate UTXOs with optimized parallel processing
