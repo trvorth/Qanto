@@ -137,6 +137,29 @@ for a in genesis.get("allocations", []):
     if got < want:
         ok = False
 print(f"      total genesis allocation: {total}")
+# --- supply-shape check -------------------------------------------------
+# The declared V2 tokenomics are a 20% prefund (ECO_DEV 15% + LIQUIDITY 5%)
+# with the 80% community budget emitted over time. A genesis that allocates
+# the FULL supply up front has nothing left to emit, and because the loader
+# accepts either shape (absolute_genesis.rs validates the total against
+# max_supply OR the 20% prefund, without checking protocolVersion), such a
+# genesis is accepted silently. This check makes that visible.
+MAX_SUPPLY = 21_000_000_000 * 10**9          # MAX_TOTAL_SUPPLY, base units
+V2_PREFUND  = (3_150_000_000 + 1_050_000_000) * 10**9   # ECO_DEV + LIQUIDITY
+proto = genesis.get("protocolVersion")
+if total > MAX_SUPPLY:
+    print(f"      [FAIL] genesis allocates {total} > maxSupply {MAX_SUPPLY}")
+    ok = False
+elif total == MAX_SUPPLY and proto == 2:
+    print(f"      [WARN] protocolVersion=2 but the genesis prefunds 100% of supply")
+    print(f"             ({total} base units = maxSupply). The V2 tokenomics declare a")
+    print(f"             20% prefund ({V2_PREFUND} base units); the remaining 80% is meant")
+    print(f"             to be emitted. As written there is nothing left to emit, and")
+    print(f"             block rewards then mint ON TOP of an already-full supply.")
+elif total == V2_PREFUND and proto == 2:
+    print(f"      [OK]   V2 20% prefund shape ({total} base units = ECO_DEV + LIQUIDITY)")
+elif total == MAX_SUPPLY:
+    print(f"      [OK]   full-supply genesis shape (V1/fee-only)")
 sys.exit(0 if ok else 1)
 PY
 )" || ALLOC_OK_FAILED=1
