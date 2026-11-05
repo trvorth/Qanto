@@ -43,7 +43,7 @@ Every row below carries exactly one status symbol plus a one-line evidence point
 
 | # | Requirement | Pass/Fail Criteria | Status |
 |---|-------------|-------------------|--------|
-| P0.1.1 | Genesis supply matches declared cap (210,000,000 QAN) | `total_supply == 21000000000` (in smallest unit) at block 0 | ⚠️ PARTIAL — declared cap is verified as **21,000,000,000 QAN = 21×10^18 base units** (`qanto-node/src/lib.rs:156`, compile-time seal `lib.rs:164-168`; `config/genesis.json` `maxSupplyBaseUnits`), but this row's 210,000,000-QAN text is stale (100× off) and V2 genesis deliberately starts at the 20% prefund (4.2B QAN), not the cap. |
+| P0.1.1 | Genesis supply matches declared cap (21,000,000,000 QAN) | `total_supply == 21_000_000_000 * 10^9` base units at block 0 | ✅ PASS — **the row's criterion had a units error, now corrected.** It read `total_supply == 21000000000` "in smallest unit", but 21,000,000,000 is the QAN amount; with 9 decimals the cap in base units is `21_000_000_000 * 10^9 = 21_000_000_000_000_000_000` (2.1e19). The row's title also said "210,000,000 QAN" — 100x off. **Verified:** `MAX_TOTAL_SUPPLY = 21_000_000_000 * Q_SCALE` (`lib.rs:156`, `Q_SCALE = 1e9`), compile-time asserted to equal `COMMUNITY + ECO_DEV + LIQUIDITY` (`lib.rs:164-168`), and the live genesis document's `tokenomics.maxSupplyBaseUnits` is exactly `21000000000000000000` — a byte-for-byte match. **Note:** the cap CONSTANT is correct; the defect is that the live genesis allocates all of it up front and minting then exceeds it — see **P0.1.6**. |
 | P0.1.2 | No unauthorized mint paths exist in emission logic | All `mint` functions gated by consensus rules; no test-only backdoors in release | ✅ PASS — coinbase subsidy is bounded by `base_block_subsidy` + UTXO/balance conservation (`qantodag.rs:3226-3240`, `3252-3275`); faucet is a rate-limited treasury **transfer**, not a mint (`rpc_backend.rs:739-781`); bridge claim minting is fail-closed with dedup + 14/21 committee proof (`SCORECARD #10`, `§3.6`, e2e mint test `qantodag.rs:9818`); fail-open optimized validation removed (`SCORECARD §3.5`). |
 | P0.1.3 | Emission schedule is deterministic and monotonic decreasing | Block reward function verified by symbolic execution or formal proof | ⚠️ PARTIAL — a deterministic fixed-point, monotonically decreasing V2 schedule exists with cap-exact tests (`emission.rs:612-730`: `height_boundaries_follow_the_fixed_integer_recurrence`, `reward_recurrence_is_monotonic_and_eventually_reaches_zero`, `final_partial_subsidy_clamps_the_exact_community_budget`), but `EmissionV2` is **never constructed in production** (grep: only `emission.rs`); the live reward is a flat 100-QAN SAGA subsidy + fees (`qantodag.rs:4335-4352`) and there is no formal/symbolic proof. |
 | P0.1.4 | No integer overflow in supply arithmetic | All supply math uses `checked_add`/`checked_sub` or `u128` with overflow tests | ✅ PASS — emission uses `checked_mul`/`checked_div`/`saturating_*` (`emission.rs:518-580`); genesis manifest uses `checked_add` (`emission/genesis_allocation_manifest_v2.rs:84-215`); overflow tests `fee_overflow_returns_none`/`fee_accumulation_detects_overflow` (`advanced_property_tests.rs:129,175`) and `edge_case_tests.rs:41-133`. |
@@ -205,8 +205,8 @@ cargo test --test '*' --workspace
 
 | Status | Count | Rows |
 |--------|-------|------|
-| ✅ PASS | 29 | P0.1.2, P0.1.4, P0.2.1, P0.2.2, P0.2.3, P0.2.4, P0.2.6, P0.2.7, P0.3.1, P0.3.3, P0.3.4, P0.3.5, P1.1.1, P1.1.3, P1.1.4, P1.1.5, P1.1.6, P1.2.1, P1.3.1, P2.1.4, P2.1.5, P2.2.1, P2.2.4, P3.1.1, P3.3.1, P3.3.2, P3.3.3, P3.3.4, P3.3.5 |
-| ⚠️ PARTIAL | 20 | P0.1.1, P0.1.3, P0.1.5, P0.2.5, P0.3.2, P1.1.2, P1.3.2, P1.3.3, P1.3.4, P2.1.1, P2.1.2, P2.1.3, P2.2.2, P2.2.3, P3.1.2, P3.1.3, P3.1.4, P3.2.1, P3.2.2, P3.2.3 |
+| ✅ PASS | 30 | P0.1.1, P0.1.2, P0.1.4, P0.2.1, P0.2.2, P0.2.3, P0.2.4, P0.2.6, P0.2.7, P0.3.1, P0.3.3, P0.3.4, P0.3.5, P1.1.1, P1.1.3, P1.1.4, P1.1.5, P1.1.6, P1.2.1, P1.3.1, P2.1.4, P2.1.5, P2.2.1, P2.2.4, P3.1.1, P3.3.1, P3.3.2, P3.3.3, P3.3.4, P3.3.5 |
+| ⚠️ PARTIAL | 19 | P0.1.3, P0.1.5, P0.2.5, P0.3.2, P1.1.2, P1.3.2, P1.3.3, P1.3.4, P2.1.1, P2.1.2, P2.1.3, P2.2.2, P2.2.3, P3.1.2, P3.1.3, P3.1.4, P3.2.1, P3.2.2, P3.2.3 |
 | ❌ FAIL | 1 | P0.1.6 |
 | 🔒 DORMANT | 1 | P1.2.4 |
 | ❓ NOT VERIFIED | 2 | P1.2.2, P1.2.3 |
@@ -214,7 +214,7 @@ cargo test --test '*' --workspace
 
 | Priority | Rows | ✅ PASS | ⚠️ PARTIAL | ❌ FAIL | 🔒 DORMANT | ❓ NOT VERIFIED |
 |----------|------|---------|------------|---------|------------|-----------------|
-| P0 | 18 | 12 | 5 | 1 | 0 | 0 |
+| P0 | 18 | 13 | 4 | 1 | 0 | 0 |
 | P1 | 14 | 7 | 4 | 0 | 1 | 2 |
 | P2 | 9 | 4 | 5 | 0 | 0 | 0 |
 | P3 | 12 | 6 | 6 | 0 | 0 | 0 |
