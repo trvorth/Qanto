@@ -5126,19 +5126,25 @@ async fn handle_network_stats(
             let stale = cache().read().await.as_ref().unwrap().1.clone();
             if !STATS_REFRESHING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 let state = state.clone();
-                // NOTE: this refresh runs on the async runtime, not the
-                // blocking pool. `spawn_blocking` + `Handle::block_on` was
-                // tried and REVERTED: with it, `/stats` stopped answering
-                // entirely (every request hit the 30s server timeout, HTTP
-                // 408) while `/dag` stayed at 27 ms. Serving the stale value
-                // and refreshing asynchronously is what makes the endpoint
-                // fast; moving the refresh off the workers is not worth the
-                // risk. The residual cost is a rare (~0.5% of samples) request
-                // that waits for a worker while a refresh is in flight —
-                // measured at 51 ms worst case over 200 rapid samples, against
-                // a 0.6 ms baseline.
+                // The recompute is CPU-bound (a full DAG + UTXO scan with a
+                // serialization per transaction), so it runs under
+                // `block_in_place`: that tells the multi-thread runtime to
+                // move this worker's other tasks elsewhere before blocking,
+                // so the scan does not stall request handling.
+                //
+                // `spawn_blocking` + `Handle::block_on` was tried and
+                // REVERTED: with it `/stats` stopped answering entirely (every
+                // request hit the 30 s server timeout, HTTP 408, while `/dag`
+                // stayed at 27 ms). Plain `tokio::spawn` (no block_in_place)
+                // also left a tail: over 300 samples at 0.2 s intervals the p95
+                // was 1.14 ms but p99 was 484 ms and 2.3% of requests exceeded
+                // 100 ms, because the scan monopolised a worker.
                 tokio::spawn(async move {
-                    if let Ok(fresh) = compute_network_stats(&state).await {
+                    let fresh = tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current()
+                            .block_on(compute_network_stats(&state))
+                    });
+                    if let Ok(fresh) = fresh {
                         let mut guard = cache().write().await;
                         *guard = Some((std::time::Instant::now(), Arc::new(fresh)));
                     }

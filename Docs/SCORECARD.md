@@ -473,10 +473,13 @@ The one endpoint over the API latency bar is now under it, measured live on the
 
 | `/stats` | before | after |
 |---|---|---|
-| p50 | 335.4 ms | **0.47 ms** |
-| p95 | 432.6 ms | **0.66 ms** |
-| p99 | 471.8 ms | **0.80 ms** |
-| max | — | 55 ms (1 of 200 samples, 0.5%) |
+| p50 | 335.4 ms | **0.61 ms** |
+| p95 | 432.6 ms | **0.95 ms** |
+| p99 | 471.8 ms | **1.29 ms** |
+| max | — | **2.8 ms** (0 of 300 samples over 100 ms) |
+
+Measured over 300 samples at 0.2 s intervals spanning ~60 s, which covers about
+12 refresh cycles — so the tail is sampled across refreshes, not just in a burst.
 
 Other endpoints re-measured at p95: `/dag` 5.97 ms, `/health` 0.55 ms,
 `/mempool` 0.58 ms, `/peers` 0.66 ms, `/metrics` 0.56 ms.
@@ -492,16 +495,22 @@ overridable with `QANTO_STATS_TTL_SECS`. The first request after boot computes
 inline so a caller is never served an empty document. The policy
 (`Fresh`/`StaleAndRefresh`/`Cold`) is a pure function pinned by 4 unit tests.
 
+The recompute is CPU-bound, so the refresh runs under
+`tokio::task::block_in_place`, which tells the multi-thread runtime to move the
+worker's other tasks aside before blocking. Without it the tail was real: p95
+1.14 ms but **p99 484 ms, with 2.3% of requests over 100 ms**, because the scan
+monopolised a worker. With it, the worst of 300 samples is 2.8 ms.
+
 **Correctness.** `/stats` `block_count` is exactly one block behind `/dag` —
 the expected TTL staleness, not a truncation.
 
 **Honest caveats.**
 - `/stats` is eventually consistent: up to one TTL (5 s) plus one recompute old.
   Appropriate for a monitoring endpoint; it is not real-time.
-- A rare request (~0.5%) waits for a runtime worker while a background refresh
-  is in flight. Moving the refresh to `spawn_blocking` + `Handle::block_on` was
-  tried and **reverted**: it made `/stats` stop answering entirely (every
-  request hit the 30 s server timeout, HTTP 408) while `/dag` stayed at 27 ms.
+- The refresh runs on the async runtime under `block_in_place`, not on the
+  blocking pool. `spawn_blocking` + `Handle::block_on` was tried and
+  **reverted**: it made `/stats` stop answering entirely (every request hit the
+  30 s server timeout, HTTP 408) while `/dag` stayed at 27 ms.
 
 
 ## 7. References
