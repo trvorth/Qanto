@@ -381,7 +381,7 @@ rejected by the strict `>` rule.
 
 | Finding | Measurement | Status |
 |---|---|---|
-| **`/stats` read latency** | p50 **335 ms**, p95 **433 ms**, p99 472 ms — 4.3x over the 100 ms bar. Every other read endpoint is 20-38 ms p95. Root cause: `handle_network_stats` iterates **every block** on every call and `bincode::serialize`s **every transaction** (23,900+ serializations per request). | P3.2.2, root cause fixed in the doc, code fix pending (file owned by a concurrent workstream) |
+| **`/stats` read latency** | p50 **335 ms**, p95 **433 ms**, p99 472 ms — 4.3x over the 100 ms bar. Every other read endpoint is 20-38 ms p95. Root cause: `handle_network_stats` iterates **every block** on every call and `bincode::serialize`s **every transaction** (23,900+ serializations per request). | **Fixed and measured 2026-11-06 — see §3.12** |
 | **P2P identity rotation** | `qanto rotate-p2p-identity --force`. The PeerId it reports as "old" is **identical to the node's own logged PeerId**; mode 0644→0600; backup holds the original bytes; undo restores the old PeerId; refusal without `--force` exits 1. | Implemented and verified (P1.3.3 FAIL → PARTIAL) |
 | **`EmissionV2` is test-only** | Every construction site is after `#[cfg(test)]` at `emission.rs:609`; no uses outside `emission.rs` but comments. The live reward is a flat constant — deterministic and bounded, not decreasing. | P0.1.3 |
 | **`/dag` difficulty telemetry is wrong** | Reports the raw SAGA rule value (`10`) and `/config` reports `1`, while real blocks carry `difficulty: 1000000000000` (verified via `GET /block/{id}`). | Fix dispatched |
@@ -466,6 +466,44 @@ rejected by the strict `>` rule.
 
 ---
 
+### 3.12 `/stats` latency fixed (2026-11-06)
+
+The one endpoint over the API latency bar is now under it, measured live on the
+3-node fleet at ~42,600 blocks (200 rapid samples per endpoint).
+
+| `/stats` | before | after |
+|---|---|---|
+| p50 | 335.4 ms | **0.47 ms** |
+| p95 | 432.6 ms | **0.66 ms** |
+| p99 | 471.8 ms | **0.80 ms** |
+| max | — | 55 ms (1 of 200 samples, 0.5%) |
+
+Other endpoints re-measured at p95: `/dag` 5.97 ms, `/health` 0.55 ms,
+`/mempool` 0.58 ms, `/peers` 0.66 ms, `/metrics` 0.56 ms.
+
+**Root cause.** `handle_network_stats` performed four O(n) scans on every
+request: per-block transaction aggregates with a `bincode::serialize` per
+transaction, the latest-timestamp max, the per-validator block count, and the
+UTXO set size with a serialization per UTXO.
+
+**Fix.** A stale-while-revalidate cache (`STATS_CACHE`): serve the last computed
+document immediately and refresh it in the background. TTL defaults to 5 s,
+overridable with `QANTO_STATS_TTL_SECS`. The first request after boot computes
+inline so a caller is never served an empty document. The policy
+(`Fresh`/`StaleAndRefresh`/`Cold`) is a pure function pinned by 4 unit tests.
+
+**Correctness.** `/stats` `block_count` is exactly one block behind `/dag` —
+the expected TTL staleness, not a truncation.
+
+**Honest caveats.**
+- `/stats` is eventually consistent: up to one TTL (5 s) plus one recompute old.
+  Appropriate for a monitoring endpoint; it is not real-time.
+- A rare request (~0.5%) waits for a runtime worker while a background refresh
+  is in flight. Moving the refresh to `spawn_blocking` + `Handle::block_on` was
+  tried and **reverted**: it made `/stats` stop answering entirely (every
+  request hit the 30 s server timeout, HTTP 408) while `/dag` stayed at 27 ms.
+
+
 ## 7. References
 
 - `Docs/audits/2026-08-08-master-a-z/MASTER_A_Z_REPORT.md` — Full audit report
@@ -475,4 +513,4 @@ rejected by the strict `>` rule.
 - `Docs/protocol_changes/QCP-011_V2_Genesis_Activation.md` — V2 genesis spec
 - `Docs/protocol_changes/QCP-018_Bridge_Verifier_Activation.md` — Bridge verifier spec
 - `Docs/security/CONSENSUS_INVARIANTS.md` — Consensus safety proofs
-- `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit, **recomputed 2026-11-05: 30 PASS / 19 PARTIAL / 1 FAIL / 1 DORMANT / 2 NOT VERIFIED (53 rows)**; verdict **not mainnet-ready**. The single remaining FAIL is **P0.1.6 — the supply cap is not enforced** (the live chain is measured 2,334,700 QAN over `MAX_TOTAL_SUPPLY`), which is also why the Supply Integrity domain score above is flagged as known-overstated (§3.9). The prior reading of this row (2026-11-02: 23 pass / 19 partial / 7 fail / 3 unverified) is superseded; the fail count fell from 7 to 1 over this session's work, and the one that remains is a governance decision, not an oversight.
+- `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit, **recomputed 2026-11-06: 31 PASS / 19 PARTIAL / 1 FAIL / 1 DORMANT / 1 NOT VERIFIED (53 rows)**; verdict **not mainnet-ready**. The single remaining FAIL is **P0.1.6 — the supply cap is not enforced** (the live chain is measured 2,334,700 QAN over `MAX_TOTAL_SUPPLY`), which is also why the Supply Integrity domain score above is flagged as known-overstated (§3.9). The prior reading of this row (2026-11-02: 23 pass / 19 partial / 7 fail / 3 unverified) is superseded; the fail count fell from 7 to 1 over this session's work, and the one that remains is a governance decision, not an oversight.
