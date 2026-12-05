@@ -90,6 +90,36 @@ The `Mempool summary` line does **not** contain the tx id; it is correlated by a
 
 * Add `inserted_at: u64` to `PrioritizedTransaction` and to the `/mempool` payload, or add `GET /mempool/{txid}` → `{"present":true,"inserted_at":<epoch_ms>}`. One poll after the fact then yields exact per-node insertion times with no quantisation. This is the only way to make the criterion measurable at the <500 ms level without log parsing.
 
+### 1.4b The run at scale (2026-12-05, n=30) `[MEASURED]`
+
+Procedure A was executed with **30 real signed transfers** from the rpcnode
+(origin) to the bootnode's wallet address, 0.001 QAN each. Each transfer was
+held until it was mined before the next was sent: otherwise the wallet
+re-selects the SAME UTXO while the previous transfer is still pending and the
+mempool rejects it with "UTXO conflict with pending transaction" (an initial
+30-tx run without that wait produced only 5 usable samples). Only log bytes
+produced after the run started were parsed, so earlier events cannot pollute
+the sample.
+
+| quantity | n | min | p50 | p95 | max | >500 ms |
+|---|---|---|---|---|---|---|
+| origin publish → bootnode decode | 30 | 1.0 ms | 1.9 ms | 3.1 ms | 4.2 ms | 0 |
+| origin publish → validator1 decode | 30 | 1.4 ms | 2.9 ms | 4.4 ms | 5.4 ms | 0 |
+| origin publish → SLOWEST peer | 30 | 1.4 ms | 2.9 ms | 4.4 ms | 5.4 ms | 0 |
+
+**30 of 30 transactions (100%) reached BOTH peers — i.e. 100% of nodes —
+within 500 ms.** The criterion asks for ≥90% of nodes. Margin on the p95 is
+~113x.
+
+**Caveats, stated plainly.**
+- The peer marker ("Processing transaction message") fires BEFORE the peer's
+  mempool insert, so these figures are **lower bounds** on
+  insertion-to-insertion.
+- All three nodes are on one host over loopback. This measures the
+  protocol's propagation path, not real network latency; a WAN benchmark is
+  still required for a production claim.
+- n=30, one direction, one fleet.
+
 ### 1.5 ACTUAL measured numbers `[MEASURED]` (n = 1)
 
 The logs contain exactly one real propagation event (all other txs are coinbase). Raw lines, verbatim:
