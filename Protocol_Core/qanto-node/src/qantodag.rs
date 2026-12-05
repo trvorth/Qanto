@@ -188,6 +188,35 @@ fn proven_view(parent_timestamp: u64, block_timestamp: u64) -> u64 {
     block_timestamp.saturating_sub(parent_timestamp) / LEADER_ROUND_TIMEOUT_SECS
 }
 
+/// Whether the protocol's target block time has elapsed since the parent a
+/// block would be built on.
+///
+/// `target_block_time` is the protocol's target interval between consecutive
+/// blocks, but nothing enforced it: the chain advanced as fast as the
+/// leader-valid candidate rate allowed. Measured live on the 3-validator
+/// testnet it ran at ~473 ms/block against a configured 1000 ms.
+///
+/// Pure — no clock, no state — so the pacing rule can be unit-tested
+/// deterministically. `target_ms == 0` disables the floor.
+///
+/// `parent_ts_secs` is `None` when there is no usable parent timestamp — a
+/// genesis build, or a parent that is not in the block map. There is then
+/// nothing to pace against, so the floor must not block. `Some(0)` is a real
+/// parent whose timestamp is the epoch and IS paced normally.
+pub fn target_block_time_elapsed(
+    now_ms: u64,
+    parent_ts_secs: Option<u64>,
+    target_ms: u64,
+) -> bool {
+    if target_ms == 0 {
+        return true;
+    }
+    match parent_ts_secs {
+        None => true,
+        Some(ts) => now_ms >= ts.saturating_mul(1000).saturating_add(target_ms),
+    }
+}
+
 const ANOMALY_Z_SCORE_THRESHOLD: u128 = 3 * crate::QANTO_SCALE + 500_000_000;
 /// Bridge minting must stay disabled until source-chain finality, receipt
 /// inclusion, and the advertised ZK proof are cryptographically verified.
@@ -4217,6 +4246,61 @@ impl QantoDAG {
                         "SKIP: not a designated leader for next height {} (view-0 leader: {}; \
                          producible views 0..={}; next view in ~{}s)",
                         next_height, v0, max_producible_view, next_view_in
+                    )));
+                }
+            }
+        }
+
+        // --- Protocol target block time (producer-side pacing, P3.2.1) ----
+        //
+        // `target_block_time` is the protocol's target interval between
+        // consecutive blocks, but nothing enforced it, so the chain advanced
+        // as fast as the leader-valid candidate rate allowed. Measured live
+        // on the 3-validator testnet the chain ran at ~473 ms/block against a
+        // configured 1000 ms (222 blocks in 120.1 s): a candidate-creation
+        // attempt that FAILS — the common "not a designated leader" case —
+        // does not advance the producer's pacing timestamp, so the node
+        // retries at the rate of incoming blocks instead of the configured
+        // interval.
+        //
+        // This is a PROPOSER-side rule, not a consensus rule: the accept path
+        // is untouched, so a block produced early is still valid and the
+        // chain stays replayable by a node that does not apply this gate. It
+        // changes only WHEN a node chooses to propose.
+        {
+            // The DAG already carries the configured target interval in
+            // MILLISECONDS (`target_block_time`, set from `Config` at
+            // construction). `0` disables the floor.
+            //
+            // The `performance-test` feature forces a 1-second minimum mining
+            // interval for sub-second targets (see node.rs), so the floor has
+            // to use the same effective target or it would defeat the
+            // feature by holding the proposer to the raw sub-second value.
+            #[cfg(feature = "performance-test")]
+            let target_ms = self.target_block_time.max(1000);
+            #[cfg(not(feature = "performance-test"))]
+            let target_ms = self.target_block_time;
+            if target_ms > 0 {
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let parent_ts_secs = parent_tips
+                    .iter()
+                    .filter_map(|p_id| self.blocks.get(p_id).map(|b| b.timestamp))
+                    .max();
+                if !target_block_time_elapsed(now_ms, parent_ts_secs, target_ms) {
+                    let next_height = parent_tips
+                        .iter()
+                        .filter_map(|p_id| self.blocks.get(p_id).map(|b| b.height + 1))
+                        .max()
+                        .unwrap_or(1);
+                    return Err(QantoDAGError::InvalidBlock(format!(
+                        "SKIP: target block time not elapsed for height {} \
+                         (target {} ms since parent, {} ms elapsed)",
+                        next_height,
+                        target_ms,
+                        now_ms.saturating_sub(parent_ts_secs.unwrap_or(0).saturating_mul(1000))
                     )));
                 }
             }
@@ -11019,5 +11103,71 @@ mod producer_limits_tests {
         dag.set_producer_limits(Some(77), Some(42));
         assert_eq!(dag.effective_tx_cap(0), 77);
         assert_eq!(dag.effective_tx_cap(42), MAX_TRANSACTIONS_PER_BLOCK);
+    }
+}
+
+#[cfg(test)]
+mod target_block_time_tests {
+    use super::*;
+
+    /// The floor is disabled when no target is configured, so every caller
+    /// that builds a DAG directly keeps its previous behaviour.
+    #[test]
+    fn a_zero_target_disables_the_floor() {
+        assert!(target_block_time_elapsed(0, None, 0));
+        assert!(target_block_time_elapsed(1_000, Some(999), 0));
+    }
+
+    /// The floor holds the proposer back until the target interval has
+    /// elapsed since the parent it builds on. This is the rule that was
+    /// missing: without it the live chain ran at ~473 ms/block against a
+    /// configured 1000 ms.
+    #[test]
+    fn the_floor_blocks_until_the_target_has_elapsed() {
+        // Parent timestamp 1000s == 1_000_000 ms; target 1000 ms.
+        assert!(
+            !target_block_time_elapsed(1_000_000, Some(1000), 1000),
+            "with 0 ms elapsed the proposer must be held back"
+        );
+        assert!(
+            !target_block_time_elapsed(1_000_500, Some(1000), 1000),
+            "with 500 ms elapsed the proposer must still be held back"
+        );
+        assert!(
+            target_block_time_elapsed(1_001_000, Some(1000), 1000),
+            "with the full 1000 ms elapsed the proposer may build"
+        );
+        assert!(target_block_time_elapsed(1_001_001, Some(1000), 1000));
+    }
+
+    /// A genesis build has NO parent, so the floor must not block it. This
+    /// distinguishes "no parent" from "a parent whose timestamp is the epoch":
+    /// the first is paced by nothing, the second is paced normally.
+    #[test]
+    fn a_genesis_build_is_not_blocked() {
+        assert!(target_block_time_elapsed(0, None, 1000));
+        assert!(target_block_time_elapsed(500, None, 1000));
+        assert!(
+            !target_block_time_elapsed(500, Some(0), 1000),
+            "a real parent at the epoch must still be paced"
+        );
+    }
+
+    /// A longer target holds the proposer back for longer.
+    #[test]
+    fn a_longer_target_holds_the_proposer_back_longer() {
+        assert!(!target_block_time_elapsed(1_001_000, Some(1000), 2000));
+        assert!(target_block_time_elapsed(1_002_000, Some(1000), 2000));
+    }
+
+    /// The DAG must carry the configured target interval, in MILLISECONDS, so
+    /// the gate reads the same value the operator configured.
+    #[test]
+    fn the_dag_carries_the_configured_target_interval() {
+        let dag = Arc::new(QantoDAG::new_dummy_for_verification());
+        assert_eq!(
+            dag.target_block_time, 1000,
+            "the default target interval is 1000 ms (1 second)"
+        );
     }
 }

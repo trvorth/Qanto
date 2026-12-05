@@ -513,6 +513,52 @@ the expected TTL staleness, not a truncation.
   30 s server timeout, HTTP 408) while `/dag` stayed at 27 ms.
 
 
+### 3.13 Block-time pacing fixed (2026-12-05)
+
+`target_block_time` was configured at 1000 ms and enforced nowhere: the chain
+advanced as fast as the leader-valid candidate rate allowed, ~1.45x faster than
+target. Measured on the live 3-validator testnet, same fleet and same
+measurement before and after:
+
+| live measurement | before | after |
+|---|---|---|
+| chain rate (wall clock) | **691 ms/block** (87 blocks / 60.1 s) | **995 ms/block** (181 blocks / 180.0 s) |
+| `/explorer/stats` `avg_block_interval_ms` | 473.68 | **1000.0** |
+| contiguous inter-block timestamp intervals | — | 239 samples, p50 = mean = p95 = max = **1000 ms** (none over 1200 ms, none under 800 ms) |
+| criterion band (800–1200 ms) | **FAIL** | **PASS** |
+
+**Root cause.** In `decoupled_producer.rs` the candidate-creation pacing
+timestamp `last_creation_at` advances only when a candidate is SUCCESSFULLY
+created (lines 461 and 563). A FAILED creation — the common "SKIP: not a
+designated leader" case, ~50% of attempts — `continue`s without advancing it,
+so the node retries at the rate of incoming blocks. Measured: **40.9% of
+candidate-creation attempts fired FASTER than the configured 1000 ms** (p10 =
+430 ms).
+
+**Fix.** A **producer-side** floor in `create_candidate_block_inner`: a proposer
+may not build a block for height h until `target_block_time` has elapsed since
+the parent it builds on. The decision is the pure function
+`target_block_time_elapsed(now_ms, parent_ts_secs: Option<u64>, target_ms)`,
+pinned by 5 unit tests. It reads the DAG's existing `target_block_time` field
+(milliseconds — `MIN/MAX_TARGET_BLOCK_TIME` = 25..15000 confirm the unit), so
+no new plumbing was needed.
+
+**Operational, not consensus-visible.** The accept path is untouched: a block
+produced early is still valid, and the chain stays replayable by a node that
+does not apply the gate. The change affects only WHEN a node chooses to propose.
+
+**Honest caveats.**
+- The floor paces a proposer whose clock is approximately aligned with the
+  chain. The existing 10 s clock-drift guard (`MAX_CLOCK_DRIFT_SECS`) governs
+  the lagging side, so a clock-AHEAD proposer is not paced by this gate.
+- The `performance-test` feature forces a 1 s minimum mining interval for
+  sub-second targets, so the floor uses the same effective target rather than
+  defeating it.
+- The floor changes only when a node proposes, so a node that does not
+  implement it can still produce a faster chain — the chain stays valid either
+  way.
+
+
 ## 7. References
 
 - `Docs/audits/2026-08-08-master-a-z/MASTER_A_Z_REPORT.md` — Full audit report
@@ -522,4 +568,4 @@ the expected TTL staleness, not a truncation.
 - `Docs/protocol_changes/QCP-011_V2_Genesis_Activation.md` — V2 genesis spec
 - `Docs/protocol_changes/QCP-018_Bridge_Verifier_Activation.md` — Bridge verifier spec
 - `Docs/security/CONSENSUS_INVARIANTS.md` — Consensus safety proofs
-- `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit, **recomputed 2026-11-06: 31 PASS / 19 PARTIAL / 1 FAIL / 1 DORMANT / 1 NOT VERIFIED (53 rows)**; verdict **not mainnet-ready**. The single remaining FAIL is **P0.1.6 — the supply cap is not enforced** (the live chain is measured 2,334,700 QAN over `MAX_TOTAL_SUPPLY`), which is also why the Supply Integrity domain score above is flagged as known-overstated (§3.9). The prior reading of this row (2026-11-02: 23 pass / 19 partial / 7 fail / 3 unverified) is superseded; the fail count fell from 7 to 1 over this session's work, and the one that remains is a governance decision, not an oversight.
+- `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit, **recomputed 2026-12-05: 32 PASS / 18 PARTIAL / 1 FAIL / 1 DORMANT / 1 NOT VERIFIED (53 rows)**; verdict **not mainnet-ready**. The single remaining FAIL is **P0.1.6 — the supply cap is not enforced** (the live chain is measured 2,334,700 QAN over `MAX_TOTAL_SUPPLY`), which is also why the Supply Integrity domain score above is flagged as known-overstated (§3.9). The prior reading of this row (2026-11-02: 23 pass / 19 partial / 7 fail / 3 unverified) is superseded; the fail count fell from 7 to 1 over this session's work, and the one that remains is a governance decision, not an oversight.
