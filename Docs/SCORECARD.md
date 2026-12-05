@@ -552,6 +552,14 @@ at all** in `add_block` (3153-3895), `is_valid_block` (4865-5470),
 block produced early is therefore still valid, and the chain stays replayable
 by a node that does not apply the gate. The change affects only WHEN a node
 chooses to propose.
+**Assurance gap, stated plainly.** Five delegated attempts to obtain an
+independent adversarial review of this change were all killed by a provider
+HTTP 429 rate-limit before producing a verdict. Each one got as far as reading
+the accept path, the MTP-11 enforcement, the clock-drift guard and the
+temporal window, and died on its final synthesis call. So the review above is
+**mine, not an independent one** — the mechanical check is evidence, but no
+second pair of eyes has signed off on it. Treat this section as unreviewed.
+
 
 **Honest caveats.**
 - The floor paces a proposer whose clock is approximately aligned with the
