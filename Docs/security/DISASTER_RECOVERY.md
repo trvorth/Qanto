@@ -119,6 +119,24 @@ Scripts/run_local_testnet.sh resume     # local testnet
 # or, for a single node, start it with the same --data-dir it had before.
 ```
 
+> **`resume` refuses to destroy the chain.** If the local testnet state is
+> incomplete (a missing per-node config, a missing wallet, or a missing
+> genesis), `resume` prints a refusal and exits **1** instead of falling back
+> to a fresh boot. It used to fall back silently, and that fallback wiped a
+> 43,000-block chain on 2026-12-05: the operator asked to resume, the script
+> printed one line, and `start_cluster` then deleted the data, config and log
+> directories. A fresh boot is only ever taken when it is asked for
+> explicitly:
+>
+> ```bash
+> QANTO_TESTNET_ALLOW_FRESH_BOOT=1 Scripts/run_local_testnet.sh resume   # opt in
+> Scripts/run_local_testnet.sh start                                      # or this
+> ```
+>
+> If `resume` refuses, the state really is incomplete — restore it from a
+> backup (section 3) rather than forcing a fresh boot, unless discarding the
+> chain is the intent.
+
 Then confirm the chain matches the backup's fingerprint:
 
 ```bash

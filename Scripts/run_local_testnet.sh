@@ -479,7 +479,9 @@ Behavior:
   - start (default): fresh boot — regenerates the wallet + V2 genesis and WIPES
     chain state, then starts bootnode, validator1 and rpcnode
   - resume: launches the three nodes against their EXISTING configs and chain
-    state (no wipe); falls back to a fresh boot if no complete state exists
+    state (no wipe). If no complete state exists it REFUSES and exits 1 rather
+    than silently wiping the chain; set QANTO_TESTNET_ALLOW_FRESH_BOOT=1 to
+    opt in to the fresh-boot fallback.
   - stop: stop all three nodes
   - status: report per-node state + run the health check
   - Writes runtime metadata to .testnet/runtime.env
@@ -632,7 +634,26 @@ resume_cluster() {
     [[ -f "$(wallet_path_for "${n}")" ]] || missing_wallet=1
   done
   if [[ "${missing}" -ne 0 || "${missing_wallet}" -ne 0 || ! -f "${GENESIS_FILE}" ]]; then
-    echo "No complete local testnet state found; performing a fresh boot."
+    # A fresh boot DELETES the chain: start_cluster removes DATA_ROOT,
+    # CONFIG_ROOT, PID_ROOT and LOG_ROOT. Doing that implicitly, from a
+    # command whose entire contract is "resume the existing chain", is how a
+    # 43,000-block chain was silently destroyed on 2026-12-05 -- the operator
+    # asked to resume, and the script reported only one line ("No complete
+    # local testnet state found; performing a fresh boot") before wiping the
+    # data and the logs. Losing a chain silently is strictly worse than
+    # failing loudly, so the fallback is now opt-in.
+    if [[ "${QANTO_TESTNET_ALLOW_FRESH_BOOT:-0}" != "1" ]]; then
+      echo "No complete local testnet state found." >&2
+      echo "REFUSING to fall back to a fresh boot: a fresh boot DELETES the chain" >&2
+      echo "(data, config and logs are removed). 'resume' must never destroy the" >&2
+      echo "state it was asked to preserve." >&2
+      echo >&2
+      echo "To discard the chain deliberately, run either of:" >&2
+      echo "  QANTO_TESTNET_ALLOW_FRESH_BOOT=1 $0 resume" >&2
+      echo "  $0 start" >&2
+      exit 1
+    fi
+    echo "QANTO_TESTNET_ALLOW_FRESH_BOOT=1 set; performing a fresh boot (chain state WILL be wiped)."
     start_cluster
     return
   fi
