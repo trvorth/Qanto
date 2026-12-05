@@ -1472,6 +1472,48 @@ pub struct IndexedBridgeClaim {
     pub block_height: u64,
 }
 
+/// A one-pass summary of the DAG's transaction activity, used by the anomaly
+/// detector.
+///
+/// This replaces a full deep clone of every block in the DAG that
+/// `detect_anomaly_internal` used to take on every block insertion. The
+/// detector only ever read three things from that map -- the block count,
+/// the multiset of non-coinbase transaction amounts, and the total
+/// transaction count -- so cloning every block, and every transaction inside
+/// it, in order to read them was pure waste. It made each insertion
+/// O(chain length) in both time and allocation.
+///
+/// The three values are captured in a SINGLE pass on purpose: the old code
+/// read `len()` before cloning and the totals after, so a block inserted
+/// concurrently could be counted in one figure and not the other.
+#[derive(Debug, Clone, Default)]
+struct AnomalyBaseline {
+    /// Number of blocks in the DAG when the baseline was captured.
+    block_count: usize,
+    /// Amounts of every non-coinbase transaction in those blocks.
+    tx_amounts: Vec<u128>,
+    /// Total transactions (coinbase included) across those blocks.
+    total_tx_count: u128,
+}
+
+impl AnomalyBaseline {
+    /// Capture the baseline in a single pass over the DAG.
+    fn capture(blocks: &DashMap<String, QantoBlock>) -> Self {
+        let mut baseline = Self::default();
+        for entry in blocks.iter() {
+            baseline.block_count += 1;
+            let block = entry.value();
+            baseline.total_tx_count += block.transactions.len() as u128;
+            for tx in &block.transactions {
+                if !tx.is_coinbase() {
+                    baseline.tx_amounts.push(tx.amount);
+                }
+            }
+        }
+        baseline
+    }
+}
+
 #[derive(Debug)]
 pub struct QantoDAG {
     // --- CRITICAL: Consensus Lock to prevent double-spend race conditions (B-C1) ---
@@ -3317,13 +3359,21 @@ impl QantoDAG {
             ));
         }
 
-        // Create a temporary HashMap for anomaly detection
-        let blocks_map: HashMap<String, QantoBlock> = self
-            .blocks
-            .iter()
-            .map(|entry| (entry.key().clone(), entry.value().clone()))
-            .collect();
-        let anomaly_score = self.detect_anomaly_internal(&blocks_map, &block).await?;
+        // Capture the anomaly baseline in ONE pass over the DAG.
+        //
+        // This used to deep-clone every block in the DAG -- and every
+        // transaction inside it -- into a temporary HashMap on EVERY block
+        // insertion, purely so that the anomaly detector could read three
+        // aggregate values out of it. That made each insertion O(chain
+        // length) in both time and allocation: at 30k blocks, every single
+        // block insertion copied the entire chain.
+        //
+        // The score is advisory only (it is logged, never enforced), so this
+        // is not a consensus-visible change.
+        let anomaly_baseline = AnomalyBaseline::capture(&self.blocks);
+        let anomaly_score = self
+            .detect_anomaly_internal(&anomaly_baseline, &block)
+            .await?;
         if anomaly_score > 900_000_000 {
             // Anomaly scores are node-local heuristics, not committed evidence.
             // They remain advisory and must never mutate consensus stake.
@@ -5451,12 +5501,13 @@ impl QantoDAG {
             }
         }
 
-        let blocks_map: HashMap<String, QantoBlock> = self
-            .blocks
-            .iter()
-            .map(|entry| (entry.key().clone(), entry.value().clone()))
-            .collect();
-        let anomaly_score = self.detect_anomaly_internal(&blocks_map, block).await?;
+        // One-pass anomaly baseline instead of a deep clone of the whole DAG.
+        // See the note at the other call site: the score is advisory (a metric
+        // and a log line), so this is not a consensus-visible change.
+        let anomaly_baseline = AnomalyBaseline::capture(&self.blocks);
+        let anomaly_score = self
+            .detect_anomaly_internal(&anomaly_baseline, block)
+            .await?;
         if anomaly_score > 700_000_000 {
             // 0.7 Scale
             ANOMALIES_DETECTED.inc();
@@ -6145,21 +6196,17 @@ impl QantoDAG {
         Ok(())
     }
 
+
     async fn detect_anomaly_internal(
         &self,
-        blocks_guard: &HashMap<String, QantoBlock>,
+        baseline: &AnomalyBaseline,
         block: &QantoBlock,
     ) -> Result<u64, QantoDAGError> {
-        if blocks_guard.len() < ANOMALY_DETECTION_BASELINE_BLOCKS {
+        if baseline.block_count < ANOMALY_DETECTION_BASELINE_BLOCKS {
             return Ok(0);
         }
 
-        let transaction_amounts: Vec<u128> = blocks_guard
-            .values()
-            .flat_map(|b| &b.transactions)
-            .filter(|tx| !tx.is_coinbase())
-            .map(|tx| tx.amount)
-            .collect();
+        let transaction_amounts: &Vec<u128> = &baseline.tx_amounts;
 
         if transaction_amounts.is_empty() {
             return Ok(0);
@@ -6170,7 +6217,7 @@ impl QantoDAG {
         let mean = sum / count;
 
         let mut sum_sq_diff = 0u128;
-        for &amt in &transaction_amounts {
+        for &amt in transaction_amounts.iter() {
             let diff = amt.abs_diff(mean);
             sum_sq_diff += diff * diff;
         }
@@ -6203,10 +6250,7 @@ impl QantoDAG {
             return Ok(crate::QANTO_SCALE as u64);
         }
 
-        let total_tx_count: u128 = blocks_guard
-            .values()
-            .map(|b_val| b_val.transactions.len() as u128)
-            .sum();
+        let total_tx_count: u128 = baseline.total_tx_count;
         let avg_tx_count = total_tx_count / count;
 
         if avg_tx_count < 1 {
@@ -11168,6 +11212,275 @@ mod target_block_time_tests {
         assert_eq!(
             dag.target_block_time, 1000,
             "the default target interval is 1000 ms (1 second)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod anomaly_baseline_tests {
+    use super::*;
+    use crate::transaction::{Transaction, TransactionKind};
+
+    /// A transaction with a chosen amount and kind.
+    fn tx(amount: u128, kind: TransactionKind) -> Transaction {
+        let mut t = Transaction::new_dummy();
+        t.amount = amount;
+        t.transaction_kind = kind;
+        t
+    }
+
+    /// Build a block carrying the given transactions. The validator identity
+    /// is DERIVED from the signing key, because the block constructor
+    /// enforces that the signing key is bound to the declared validator.
+    fn block_with(
+        signing_key: &QantoPQPrivateKey,
+        public_key: &QantoPQPublicKey,
+        height: u64,
+        transactions: Vec<Transaction>,
+    ) -> QantoBlock {
+        let network_chain_id = crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
+        let pk_bytes: &[u8; 1952] = public_key.as_bytes().try_into().expect("1952 byte key");
+        let validator_id = qanto_core::protocol_identity::validator_id_v2(
+            pk_bytes,
+            network_chain_id,
+            qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
+        );
+        QantoBlock::new(QantoBlockCreationData {
+            validator_private_key: signing_key.clone(),
+            chain_id: 0,
+            parents: vec!["a".repeat(64)],
+            transactions,
+            difficulty: GENESIS_DIFFICULTY as u64,
+            validator: validator_id.to_string(),
+            miner: validator_id.to_string(),
+            timestamp: 1_700_000_000 + height,
+            current_epoch: 17,
+            height,
+            reward: 123_456_789,
+            nonce: 44,
+            effort: u128::from(u64::MAX) + 99,
+            chain_work: U256::ZERO,
+            paillier_pk: vec![],
+            state_parent: "a".repeat(64),
+        })
+        .expect("canonical block")
+    }
+
+    /// THE ORIGINAL IMPLEMENTATION, copied verbatim from before the refactor:
+    /// deep-clone the whole DAG into a HashMap and read the three aggregates
+    /// out of that clone. The one-pass path must reproduce this exactly.
+    async fn reference_score_from_full_clone(
+        blocks: &HashMap<String, QantoBlock>,
+        block: &QantoBlock,
+    ) -> Result<u64, QantoDAGError> {
+        if blocks.len() < ANOMALY_DETECTION_BASELINE_BLOCKS {
+            return Ok(0);
+        }
+
+        let transaction_amounts: Vec<u128> = blocks
+            .values()
+            .flat_map(|b| &b.transactions)
+            .filter(|tx| !tx.is_coinbase())
+            .map(|tx| tx.amount)
+            .collect();
+
+        if transaction_amounts.is_empty() {
+            return Ok(0);
+        }
+
+        let sum: u128 = transaction_amounts.iter().sum();
+        let count = transaction_amounts.len() as u128;
+        let mean = sum / count;
+
+        let mut sum_sq_diff = 0u128;
+        for &amt in &transaction_amounts {
+            let diff = amt.abs_diff(mean);
+            sum_sq_diff += diff * diff;
+        }
+        let variance = sum_sq_diff / count;
+
+        let mut anomaly_detected = false;
+        let threshold_sq_scaled = (ANOMALY_Z_SCORE_THRESHOLD * ANOMALY_Z_SCORE_THRESHOLD * 10000)
+            / (crate::QANTO_SCALE * crate::QANTO_SCALE);
+
+        for tx in block.transactions.iter().filter(|tx| !tx.is_coinbase()) {
+            if variance > 0 {
+                let diff = tx.amount.abs_diff(mean);
+                let diff_sq = diff * diff;
+                if diff_sq * 10000 > threshold_sq_scaled * variance {
+                    anomaly_detected = true;
+                    break;
+                }
+            }
+        }
+
+        if anomaly_detected {
+            return Ok(crate::QANTO_SCALE as u64);
+        }
+
+        let total_tx_count: u128 = blocks
+            .values()
+            .map(|b_val| b_val.transactions.len() as u128)
+            .sum();
+        let avg_tx_count = total_tx_count / count;
+
+        if avg_tx_count < 1 {
+            return if block.transactions.len() > 10 {
+                Ok(crate::QANTO_SCALE as u64)
+            } else {
+                Ok(0)
+            };
+        }
+
+        let diff_count = if block.transactions.len() as u128 > avg_tx_count {
+            block.transactions.len() as u128 - avg_tx_count
+        } else {
+            avg_tx_count - block.transactions.len() as u128
+        };
+
+        Ok((diff_count * crate::QANTO_SCALE / avg_tx_count) as u64)
+    }
+
+    /// Seed a DAG with `count` blocks, each carrying one coinbase and one
+    /// transfer of `amount`.
+    fn seed(dag: &QantoDAG, signing_key: &QantoPQPrivateKey, public_key: &QantoPQPublicKey, count: usize, amount: u128) {
+        for i in 0..count {
+            let block = block_with(
+                signing_key,
+                public_key,
+                i as u64 + 1,
+                // Vary the amount per block so the population has a non-zero
+                // variance -- with uniform amounts the z-score branch is
+                // skipped by construction (`if variance > 0`) and the outlier
+                // case would never exercise it.
+                vec![
+                    tx(amount + i as u128, TransactionKind::Coinbase),
+                    tx(amount + i as u128, TransactionKind::Transfer),
+                ],
+            );
+            dag.blocks.insert(block.id.clone(), block);
+        }
+    }
+
+    /// The one-pass baseline must reproduce the old full-clone score exactly,
+    /// for every shape the detector can see.
+    #[tokio::test]
+    async fn the_one_pass_baseline_reproduces_the_old_full_clone_exactly() {
+        let (public_key, signing_key) = generate_pq_keypair(Some([77u8; 32])).expect("validator keypair");
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        // --- shape 1: below the baseline -> both must score 0 ---------------
+        seed(&dag, &signing_key, &public_key, ANOMALY_DETECTION_BASELINE_BLOCKS - 1, 100);
+        let candidate = block_with(
+            &signing_key,
+            &public_key,
+            999_999,
+            vec![tx(100, TransactionKind::Transfer)],
+        );
+        let clone: HashMap<String, QantoBlock> = dag
+            .blocks
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.value().clone()))
+            .collect();
+        assert_eq!(
+            dag.detect_anomaly_internal(&AnomalyBaseline::capture(&dag.blocks), &candidate)
+                .await
+                .unwrap(),
+            reference_score_from_full_clone(&clone, &candidate)
+                .await
+                .unwrap(),
+            "below the baseline both paths must agree (and be 0)"
+        );
+
+        // --- shape 2: at/above the baseline, uniform amounts ----------------
+        seed(&dag, &signing_key, &public_key, ANOMALY_DETECTION_BASELINE_BLOCKS, 100);
+        let clone: HashMap<String, QantoBlock> = dag
+            .blocks
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.value().clone()))
+            .collect();
+        let expected = reference_score_from_full_clone(&clone, &candidate)
+            .await
+            .unwrap();
+        let actual = dag
+            .detect_anomaly_internal(&AnomalyBaseline::capture(&dag.blocks), &candidate)
+            .await
+            .unwrap();
+        assert_eq!(actual, expected, "uniform amounts must agree");
+
+        // --- shape 3: an OUTLIER candidate trips the z-score branch ---------
+        let outlier = block_with(
+            &signing_key,
+            &public_key,
+            999_998,
+            vec![tx(10_000_000_000_000, TransactionKind::Transfer)],
+        );
+        let expected = reference_score_from_full_clone(&clone, &outlier)
+            .await
+            .unwrap();
+        let actual = dag
+            .detect_anomaly_internal(&AnomalyBaseline::capture(&dag.blocks), &outlier)
+            .await
+            .unwrap();
+        assert_eq!(actual, expected, "the z-score branch must agree");
+        assert_eq!(
+            actual,
+            crate::QANTO_SCALE as u64,
+            "an extreme outlier must still be flagged (the branch is live)"
+        );
+
+        // --- shape 4: a candidate with MANY transactions -------------------
+        let many: Vec<Transaction> = (0..25)
+            .map(|_| tx(100, TransactionKind::Transfer))
+            .collect();
+        let busy = block_with(&signing_key, &public_key, 999_997, many);
+        let expected = reference_score_from_full_clone(&clone, &busy)
+            .await
+            .unwrap();
+        let actual = dag
+            .detect_anomaly_internal(&AnomalyBaseline::capture(&dag.blocks), &busy)
+            .await
+            .unwrap();
+        assert_eq!(actual, expected, "the avg_tx_count branch must agree");
+    }
+
+    /// The baseline must count exactly what the old code read: the block
+    /// count, the non-coinbase amounts, and the total transaction count.
+    #[test]
+    fn the_baseline_aggregates_exactly_what_the_clone_would_have_provided() {
+        let (public_key, signing_key) = generate_pq_keypair(Some([78u8; 32])).expect("validator keypair");
+        let dag = QantoDAG::new_dummy_for_verification();
+        seed(&dag, &signing_key, &public_key, 7, 500);
+
+        let clone: HashMap<String, QantoBlock> = dag
+            .blocks
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.value().clone()))
+            .collect();
+        let baseline = AnomalyBaseline::capture(&dag.blocks);
+
+        assert_eq!(baseline.block_count, clone.len(), "block count must match");
+        assert_eq!(
+            baseline.total_tx_count,
+            clone.values().map(|b| b.transactions.len() as u128).sum(),
+            "total transaction count must match"
+        );
+        let mut expected_amounts: Vec<u128> = clone
+            .values()
+            .flat_map(|b| &b.transactions)
+            .filter(|tx| !tx.is_coinbase())
+            .map(|tx| tx.amount)
+            .collect();
+        expected_amounts.sort_unstable();
+        let mut actual_amounts = baseline.tx_amounts.clone();
+        actual_amounts.sort_unstable();
+        assert_eq!(
+            actual_amounts, expected_amounts,
+            "the multiset of non-coinbase amounts must match"
+        );
+        assert!(
+            actual_amounts.len() == 7,
+            "only the transfer in each block counts, not the coinbase"
         );
     }
 }
