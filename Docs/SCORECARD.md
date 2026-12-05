@@ -543,9 +543,15 @@ pinned by 5 unit tests. It reads the DAG's existing `target_block_time` field
 (milliseconds — `MIN/MAX_TARGET_BLOCK_TIME` = 25..15000 confirm the unit), so
 no new plumbing was needed.
 
-**Operational, not consensus-visible.** The accept path is untouched: a block
-produced early is still valid, and the chain stays replayable by a node that
-does not apply the gate. The change affects only WHEN a node chooses to propose.
+**Operational, not consensus-visible — verified mechanically, not asserted.**
+`target_block_time_elapsed` has exactly **one** non-test call site
+(`qantodag.rs:4292`, inside the producer path). Extracting each accept-path
+function's body and searching it for `target_block_time` finds **no reference
+at all** in `add_block` (3153-3895), `is_valid_block` (4865-5470),
+`is_valid_block_v2` (5475-6095) or `add_block_prevalidated` (7756-7778). A
+block produced early is therefore still valid, and the chain stays replayable
+by a node that does not apply the gate. The change affects only WHEN a node
+chooses to propose.
 
 **Honest caveats.**
 - The floor paces a proposer whose clock is approximately aligned with the
