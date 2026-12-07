@@ -7,7 +7,7 @@ edition = "2024"
 ed25519-dalek = "2.2.0"
 my-blockchain = { version = "0.1.0", path = "../myblockchain" }
 ml-kem = "0.2"
-num-bigint = "0.4.6"
+num-bigint = "0.5.1"
 rand = "0.8.5"
 hex = "0.4.3"
 serde = { version = "1.0", features = ["derive"] }

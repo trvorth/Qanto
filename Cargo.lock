@@ -269,7 +269,7 @@ dependencies = [
  "fnv",
  "hashbrown 0.15.5",
  "itertools 0.13.0",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits 0.2.19",
  "rayon",
@@ -290,7 +290,7 @@ dependencies = [
  "digest",
  "educe",
  "itertools 0.13.0",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits 0.2.19",
  "paste",
  "rayon",
@@ -313,7 +313,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09be120733ee33f7693ceaa202ca41accd5653b779563608f1234f78ae07c4b3"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits 0.2.19",
  "proc-macro2",
  "quote",
@@ -363,7 +363,7 @@ dependencies = [
  "ark-relations",
  "ark-std",
  "educe",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits 0.2.19",
  "tracing 0.1.44",
@@ -390,7 +390,7 @@ dependencies = [
  "ark-std",
  "arrayvec",
  "digest",
- "num-bigint",
+ "num-bigint 0.4.8",
  "rayon",
 ]
 
@@ -2320,7 +2320,7 @@ dependencies = [
  "asn1-rs",
  "displaydoc",
  "nom",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits 0.2.19",
  "rusticata-macros",
 ]
@@ -5979,6 +5979,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
+dependencies = [
+ "num-integer",
+ "num-traits 0.2.19",
+]
+
+[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7434,7 +7444,7 @@ dependencies = [
  "mockall",
  "my-blockchain",
  "nonzero_ext",
- "num-bigint",
+ "num-bigint 0.5.1",
  "num-traits 0.2.19",
  "num_cpus",
  "ocl",
@@ -7640,7 +7650,7 @@ dependencies = [
  "hex",
  "ml-kem",
  "my-blockchain",
- "num-bigint",
+ "num-bigint 0.5.1",
  "rand 0.8.8",
  "serde",
  "thiserror 1.0.69",
