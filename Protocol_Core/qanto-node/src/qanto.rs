@@ -457,22 +457,19 @@ pub async fn run() -> Result<()> {
                         "genesisValidator": wallet_validator,
                         "genesisValidatorPublicKey": pk_hex,
                         "contractAddress": "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394",
-                        "tokenomics": {
-                            "symbol": "QNTO",
-                            "maxSupply": "21000000000",
-                            "tokenDecimals": 9u32,
-                            "smallestUnitsPerQanto": "1000000000",
-                            "maxSupplyBaseUnits": "21000000000000000000"
-                        },
-                        "allocations": [
-                            {
-                                "address": account_address,
-                                "accountPublicKey": pk_hex,
-                                "amountQanto": "21000000000",
-                                "amountBaseUnits": "21000000000000000000",
-                                "role": "testnet-prefund"
-                            }
-                        ]
+                        // Derived from the canonical constants in lib.rs, NOT
+                        // hardcoded. This bootstrap used to emit a SINGLE
+                        // allocation of the ENTIRE 21B supply with
+                        // role = "testnet-prefund", which contradicts the
+                        // declared tokenomics (nothing left to emit) and is
+                        // what clobbered the tracked config/genesis.json with
+                        // an illegal shape. Shared with create_genesis so the
+                        // two paths cannot diverge again.
+                        "tokenomics": crate::genesis_tokenomics_json(),
+                        "allocations": crate::genesis_prefund_allocations_json(
+                            &account_address,
+                            &pk_hex,
+                        )
                     });
 
                     let serialized_genesis = serde_json::to_string_pretty(&genesis)?;

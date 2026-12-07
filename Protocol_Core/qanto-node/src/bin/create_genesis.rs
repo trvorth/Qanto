@@ -107,25 +107,12 @@ fn main() -> Result<(), String> {
     let account_address = wallet.address();
 
     // ---- the DECLARED tokenomics ----------------------------------------
-    // Mirrors lib.rs: ECO_DEV_ALLOC + LIQUIDITY_ALLOC = 20% of MAX_TOTAL_SUPPLY.
-    let eco_dev_qan: u128 = 3_150_000_000;
-    let liquidity_qan: u128 = 1_050_000_000;
-    let max_supply_qan: u128 = 21_000_000_000;
-
-    let eco_dev_base = eco_dev_qan * QAN;
-    let liquidity_base = liquidity_qan * QAN;
-    let max_supply_base = max_supply_qan * QAN;
-
-    // Fail loudly rather than emit a genesis that contradicts the constants.
-    assert_eq!(
-        eco_dev_base + liquidity_base,
-        4_200_000_000 * QAN,
-        "the prefund must be exactly 20% of supply"
-    );
-    assert!(
-        eco_dev_base + liquidity_base < max_supply_base,
-        "the prefund must leave the 80% community budget to be emitted"
-    );
+    // Taken from the canonical constants in lib.rs (via the shared helpers)
+    // rather than re-stated here, so this tool and the node's first-run
+    // bootstrap cannot emit different shapes.
+    let eco_dev_qan = qanto::ECO_DEV_ALLOC / QAN;
+    let liquidity_qan = qanto::LIQUIDITY_ALLOC / QAN;
+    let max_supply_qan = qanto::MAX_TOTAL_SUPPLY / QAN;
 
     let genesis = serde_json::json!({
         "protocolVersion": 2,
@@ -135,29 +122,8 @@ fn main() -> Result<(), String> {
         "genesisValidator": validator_id,
         "genesisValidatorPublicKey": pk_hex,
         "contractAddress": "4a8d50f24c5ffec79ac665d123a3bdecacaa95f9f26751385a5a925c647bd394",
-        "tokenomics": {
-            "symbol": "QNTO",
-            "maxSupply": max_supply_qan.to_string(),
-            "tokenDecimals": 9,
-            "smallestUnitsPerQanto": QAN.to_string(),
-            "maxSupplyBaseUnits": max_supply_base.to_string()
-        },
-        "allocations": [
-            {
-                "address": account_address,
-                "accountPublicKey": pk_hex,
-                "amountQanto": eco_dev_qan.to_string(),
-                "amountBaseUnits": eco_dev_base.to_string(),
-                "role": "ecosystem-development"
-            },
-            {
-                "address": account_address,
-                "accountPublicKey": pk_hex,
-                "amountQanto": liquidity_qan.to_string(),
-                "amountBaseUnits": liquidity_base.to_string(),
-                "role": "liquidity"
-            }
-        ]
+        "tokenomics": qanto::genesis_tokenomics_json(),
+        "allocations": qanto::genesis_prefund_allocations_json(&account_address, &pk_hex)
     });
 
     std::fs::write(dest, serde_json::to_string_pretty(&genesis).unwrap())

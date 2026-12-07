@@ -169,6 +169,66 @@ const _: () = assert!(
     "FATAL: Tokenomics allocations do not sum to MAX_TOTAL_SUPPLY (21B QNTO)"
 );
 
+/// The DECLARED genesis prefund: `ECO_DEV_ALLOC` (15%) + `LIQUIDITY_ALLOC`
+/// (5%) = 20% of `MAX_TOTAL_SUPPLY`.
+///
+/// The remaining 80% (`COMMUNITY_ALLOC`) is emitted over time, so a genesis
+/// document MUST NOT allocate it. A genesis that prefunds the entire supply
+/// leaves nothing to emit, and block rewards then mint on top of an
+/// already-full supply.
+pub const GENESIS_PREFUND: u128 = ECO_DEV_ALLOC + LIQUIDITY_ALLOC;
+
+// Compile-time proof: the prefund is exactly the 20% the V2 tokenomics declare,
+// and it strictly under-fills the supply so the community budget remains.
+const _: () = assert!(
+    GENESIS_PREFUND == MAX_TOTAL_SUPPLY / 5,
+    "FATAL: the genesis prefund must be exactly 20% of MAX_TOTAL_SUPPLY"
+);
+const _: () = assert!(
+    GENESIS_PREFUND < MAX_TOTAL_SUPPLY,
+    "FATAL: a genesis prefund of 100% leaves nothing to emit"
+);
+
+/// The genesis `tokenomics` object, derived from the canonical constants.
+pub fn genesis_tokenomics_json() -> serde_json::Value {
+    serde_json::json!({
+        "symbol": "QNTO",
+        "maxSupply": (MAX_TOTAL_SUPPLY / Q_SCALE).to_string(),
+        "tokenDecimals": 9u32,
+        "smallestUnitsPerQanto": Q_SCALE.to_string(),
+        "maxSupplyBaseUnits": MAX_TOTAL_SUPPLY.to_string()
+    })
+}
+
+/// Build the genesis `allocations` array for a newly created chain.
+///
+/// `create_genesis` and the node's first-run bootstrap BOTH call this, so the
+/// two paths cannot diverge again. They previously each emitted a SINGLE
+/// allocation of the ENTIRE 21B supply with `role = "testnet-prefund"`, which
+/// contradicts the declared tokenomics and is the shape that the total-supply
+/// disjunction in `absolute_genesis` accepts.
+pub fn genesis_prefund_allocations_json(
+    address: &str,
+    public_key_hex: &str,
+) -> serde_json::Value {
+    serde_json::json!([
+        {
+            "address": address,
+            "accountPublicKey": public_key_hex,
+            "amountQanto": (ECO_DEV_ALLOC / Q_SCALE).to_string(),
+            "amountBaseUnits": ECO_DEV_ALLOC.to_string(),
+            "role": "ecosystem-development"
+        },
+        {
+            "address": address,
+            "accountPublicKey": public_key_hex,
+            "amountQanto": (LIQUIDITY_ALLOC / Q_SCALE).to_string(),
+            "amountBaseUnits": LIQUIDITY_ALLOC.to_string(),
+            "role": "liquidity"
+        }
+    ])
+}
+
 /// QAmount: Fixed-point u128 representing a decimal quantity (scale 1e9).
 /// Used for balances, rewards, fees, and stakes.
 pub type QAmount = u128;
@@ -181,3 +241,62 @@ pub type QScore = i128;
 pub type QDifficulty = u64;
 
 pub mod math;
+
+
+#[cfg(test)]
+mod genesis_prefund_tests {
+    use super::*;
+
+    /// Regression: both genesis emitters used to produce a SINGLE allocation of
+    /// the ENTIRE supply with `role = "testnet-prefund"`. That shape contradicts
+    /// the declared tokenomics (nothing left to emit) and is what the
+    /// total-supply disjunction in `absolute_genesis` accepts.
+    #[test]
+    fn the_genesis_prefund_is_the_declared_twenty_percent() {
+        let allocs = genesis_prefund_allocations_json("addr", "pk");
+        let allocs = allocs.as_array().expect("allocations must be an array");
+        assert_eq!(allocs.len(), 2, "the prefund is two declared allocations");
+
+        let total: u128 = allocs
+            .iter()
+            .map(|a| {
+                a["amountBaseUnits"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<u128>()
+                    .unwrap()
+            })
+            .sum();
+        assert_eq!(total, GENESIS_PREFUND);
+        assert!(total < MAX_TOTAL_SUPPLY, "a 100% prefund leaves nothing to emit");
+
+        let roles: Vec<&str> = allocs.iter().map(|a| a["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["ecosystem-development", "liquidity"]);
+
+        for a in allocs {
+            let amount: u128 = a["amountBaseUnits"].as_str().unwrap().parse().unwrap();
+            assert_ne!(amount, MAX_TOTAL_SUPPLY, "no allocation may be the whole supply");
+            // QAN and base-unit amounts must agree at 9 decimals.
+            let qan: u128 = a["amountQanto"].as_str().unwrap().parse().unwrap();
+            assert_eq!(qan * Q_SCALE, amount, "QAN and base units disagree");
+        }
+    }
+
+    #[test]
+    fn tokenomics_matches_the_canonical_constants() {
+        let tok = genesis_tokenomics_json();
+        assert_eq!(
+            tok["maxSupplyBaseUnits"].as_str().unwrap(),
+            MAX_TOTAL_SUPPLY.to_string()
+        );
+        assert_eq!(
+            tok["maxSupply"].as_str().unwrap(),
+            (MAX_TOTAL_SUPPLY / Q_SCALE).to_string()
+        );
+        assert_eq!(tok["tokenDecimals"].as_u64(), Some(9));
+        assert_eq!(
+            tok["smallestUnitsPerQanto"].as_str().unwrap(),
+            Q_SCALE.to_string()
+        );
+    }
+}
