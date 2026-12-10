@@ -4,12 +4,13 @@ import { useQantoBalance } from '../hooks/useQantoBalance';
 import { formatUnits, isAddress, parseUnits } from 'viem';
 import {
   useAccount,
+  useChainId,
   useConnectModal,
   useSendTransaction,
   useWaitForTransactionReceipt,
 } from '../lib/qanto-wallet';
+import { describeMissingContract, getDeployment, hasContractAddress } from '../lib/deployments';
 
-const BRIDGE_CONTRACT_ADDRESS = '0x9F00000000000000000000000000000000000013';
 const REST_BASE = 'https://trvorth-qanto-testnet.hf.space';
 const QANTO_DECIMALS = 9;
 const BRIDGE_SIGNATURE_BYTES = 65;
@@ -39,26 +40,26 @@ const bytesToHex = (bytes: Uint8Array): string => {
 const encodeBridgeLockData = (targetChain: string, recipientAddress: string): string => {
   const chainBytes = new TextEncoder().encode(targetChain);
   const chainLen = chainBytes.length;
-  
+
   const recipientBytes = hexToBytes(recipientAddress);
-  
+
   const dataBytes = new Uint8Array(2 + chainLen + recipientBytes.length);
   dataBytes[0] = 1; // prefix [1]
   dataBytes[1] = chainLen; // chain length
   dataBytes.set(chainBytes, 2);
   dataBytes.set(recipientBytes, 2 + chainLen);
-  
+
   return '0x' + bytesToHex(dataBytes);
 };
 
-const encodeBridgeClaimData = (payload: any): string => {
+const encodeBridgeClaimData = (payload: Record<string, unknown>): string => {
   const jsonString = JSON.stringify(payload);
   const jsonBytes = new TextEncoder().encode(jsonString);
-  
+
   const dataBytes = new Uint8Array(1 + jsonBytes.length);
   dataBytes[0] = 2; // prefix [2]
   dataBytes.set(jsonBytes, 1);
-  
+
   return '0x' + bytesToHex(dataBytes);
 };
 
@@ -113,6 +114,11 @@ const isValidHexPayload = (value: string, expectedBytes?: number): boolean => {
 export const Bridge = () => {
   const { isConnected, address } = useAccount();
   const { openConnectModal } = useConnectModal();
+  const chainId = useChainId();
+
+  const deployment = getDeployment(chainId);
+  const bridgeDeployed = hasContractAddress(chainId, 'BRIDGE');
+  const bridgeAddress = deployment?.contracts.BRIDGE;
 
   const [activeTab, setActiveTab] = useState<'lock' | 'claim'>('lock');
   const [fromChain, setFromChain] = useState('Qanto Testnet');
@@ -131,9 +137,11 @@ export const Bridge = () => {
   // Metrics
   const [bridgeStats, setBridgeStats] = useState({ total_locked: '0', total_claimed: '0' });
 
-  const { sendTransaction, data: txHash, isPending: isWritePending, error: writeError } = useSendTransaction();
+  const { sendTransaction, data: txHash, isPending: isWritePending, error: writeError, chainId: txChainId } =
+    useSendTransaction();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,
+    chainId: txChainId,
   });
 
   const toastId = useRef<string | null>(null);
@@ -157,25 +165,57 @@ export const Bridge = () => {
   };
 
   useEffect(() => {
-    fetchBridgeStats();
-    const interval = setInterval(fetchBridgeStats, 10000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      await fetchBridgeStats();
+    })();
+
+    const interval = setInterval(() => {
+      void fetchBridgeStats();
+    }, 10000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, []);
 
   // Sync default recipient address with connected wallet address
   useEffect(() => {
-    if (address && !recipient) {
-      setRecipient(address);
-    }
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      if (address && !recipient) {
+        setRecipient(address);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [address, recipient]);
 
   const handleBridge = () => {
     if (!isConnected) {
       if (openConnectModal) {
-        openConnectModal();
+        void openConnectModal();
       } else {
         toast.error('Connect wallet to bridge tokens.');
       }
+      return;
+    }
+
+    if (!bridgeDeployed || !bridgeAddress) {
+      toast.error(describeMissingContract(chainId, 'BRIDGE'));
       return;
     }
 
@@ -194,8 +234,8 @@ export const Bridge = () => {
 
     if (activeTab === 'lock') {
       const lockData = encodeBridgeLockData(toChain, recipient);
-      sendTransaction({
-        to: BRIDGE_CONTRACT_ADDRESS as `0x${string}`,
+      void sendTransaction({
+        to: bridgeAddress,
         value: parsedAmount,
         data: lockData as `0x${string}`,
       });
@@ -227,8 +267,8 @@ export const Bridge = () => {
       };
 
       const claimData = encodeBridgeClaimData(claimPayload);
-      sendTransaction({
-        to: BRIDGE_CONTRACT_ADDRESS as `0x${string}`,
+      void sendTransaction({
+        to: bridgeAddress,
         value: 0n,
         data: claimData as `0x${string}`,
       });
@@ -236,38 +276,64 @@ export const Bridge = () => {
   };
 
   useEffect(() => {
-    if (isConfirmed) {
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled || !isConfirmed) {
+        return;
+      }
       if (toastId.current) {
         toast.dismiss(toastId.current);
         toastId.current = null;
       }
       toast.success(activeTab === 'lock' ? 'Cross-chain Lock Confirmed!' : 'Cross-chain Claim Confirmed!');
       refreshBalance();
-      fetchBridgeStats();
-    }
-  }, [isConfirmed, refreshBalance]);
+      await fetchBridgeStats();
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, isConfirmed, refreshBalance]);
 
   useEffect(() => {
-    if (writeError) {
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled || !writeError) {
+        return;
+      }
       if (toastId.current) {
         toast.dismiss(toastId.current);
         toastId.current = null;
       }
       toast.error(`Bridge failed: ${writeError.message || 'Transaction rejected'}`);
-    }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [writeError]);
 
   const isPending = isWritePending || isConfirming;
   const isBridgeSuccess = isConfirmed;
 
+  const notDeployedMessage = bridgeDeployed ? null : describeMissingContract(chainId, 'BRIDGE');
+
   let bridgeButtonText = activeTab === 'lock' ? 'INITIATE LOCK & DEPOSIT' : 'EXECUTE CLAIM';
   if (!isConnected) {
     bridgeButtonText = 'Connect Wallet';
+  } else if (notDeployedMessage) {
+    bridgeButtonText = 'Not Deployed';
   } else if (isPending) {
     bridgeButtonText = 'Transferring...';
   } else if (isBridgeSuccess) {
     bridgeButtonText = 'Transfer Confirmed ✅';
   }
+
+  const bridgeDisabled = isPending || (isConnected && (isBridgeSuccess || notDeployedMessage !== null));
 
   return (
     <div className="w-full max-w-xl mx-auto px-4 py-8 relative z-10">
@@ -461,6 +527,16 @@ export const Bridge = () => {
           {/* Details */}
           <div className="bg-white/[0.02] border border-white/5 rounded-xl p-4 mb-8 text-xs font-mono text-slate-400 space-y-2">
             <div className="flex justify-between">
+              <span>Network:</span>
+              <span className="text-cyan-400">{deployment?.name ?? `Chain ${chainId}`}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Bridge Contract:</span>
+              <span className={bridgeDeployed ? 'text-cyan-400 break-all' : 'text-amber-400'}>
+                {bridgeDeployed ? bridgeAddress : 'not deployed'}
+              </span>
+            </div>
+            <div className="flex justify-between">
               <span>Bridge Fee:</span>
               <span className="text-emerald-400">0.00 QNTO</span>
             </div>
@@ -472,12 +548,15 @@ export const Bridge = () => {
               <span>Total Network Claimed:</span>
               <span className="text-cyan-400">{formatQantoAmount(bridgeStats.total_claimed)} QNTO</span>
             </div>
+            {notDeployedMessage && (
+              <div className="text-[10px] text-amber-400 break-all">{notDeployedMessage}</div>
+            )}
           </div>
 
           <div className="flex flex-col gap-4">
             <button
               onClick={handleBridge}
-              disabled={isPending || (isConnected && isBridgeSuccess)}
+              disabled={bridgeDisabled}
               className={`w-full py-4 px-6 rounded-xl font-bold font-sans text-sm md:text-base border transition-all duration-300 ${
                 !isConnected
                   ? 'bg-cyan-500 hover:bg-cyan-400 text-white shadow-[0_0_20px_rgba(6,182,212,0.4)] border-transparent hover:scale-[1.02]'
@@ -485,6 +564,8 @@ export const Bridge = () => {
                   ? 'bg-slate-800 border-transparent text-slate-500 cursor-not-allowed opacity-70'
                   : isBridgeSuccess
                   ? 'bg-emerald-500/20 border-emerald-500/30 text-emerald-400 cursor-default'
+                  : bridgeDisabled
+                  ? 'bg-slate-800 border-transparent text-slate-500 cursor-not-allowed opacity-70'
                   : 'bg-cyan-500 hover:bg-cyan-400 text-white hover:shadow-[0_0_20px_rgba(6,182,212,0.6)] border-transparent hover:scale-[1.02]'
               }`}
             >
@@ -494,6 +575,7 @@ export const Bridge = () => {
             {isConnected && (
               <div className="flex flex-col gap-2 mt-4 text-[10px] font-mono text-slate-500 break-all text-center">
                 <div>Source Wallet: {address}</div>
+                <div>Network: {deployment?.name ?? `Chain ${chainId}`} (chain {chainId})</div>
                 {txHash && <div className="text-cyan-400">Bridge Tx Hash: {txHash}</div>}
               </div>
             )}

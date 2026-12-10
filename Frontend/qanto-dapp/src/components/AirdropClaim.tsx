@@ -4,59 +4,86 @@ import { useQantoBalance } from '../hooks/useQantoBalance';
 import {
   ConnectButton,
   useAccount,
+  useChainId,
   useSendTransaction,
   useWaitForTransactionReceipt,
 } from '../lib/qanto-wallet';
-
-const AIRDROP_CONTRACT_ADDRESS = '0x9F00000000000000000000000000000000000008';
+import { describeMissingContract, getDeployment, hasContractAddress } from '../lib/deployments';
 
 export function AirdropClaim() {
   const { isConnected, address } = useAccount();
   const { live: balance, refresh: refreshBalance } = useQantoBalance();
+  const chainId = useChainId();
+
+  const deployment = getDeployment(chainId);
+  const airdropDeployed = hasContractAddress(chainId, 'AIRDROP');
+  const airdropAddress = deployment?.contracts.AIRDROP;
+
   const [localClaimed, setLocalClaimed] = useState(false);
 
-  const { sendTransaction, isPending: isWritePending, error, data: txHash } = useSendTransaction({
-    mutation: {
-      onError: (error: any) => {
-        if (toastId.current) {
-          toast.dismiss(toastId.current);
-          toastId.current = null;
-        }
-        if (error.message?.includes('User rejected') || error.code === 4001) {
-          toast.error('Transaction cancelled by user.');
-        } else if (error.message?.includes('insufficient funds')) {
-          toast.error('Insufficient QNTO balance for execution.');
-        } else {
-          toast.error('Blockchain transaction failed.');
-          console.error('Wallet transaction error:', error);
-        }
-      }
-    }
-  });
+  const { sendTransaction, isPending: isWritePending, error, data: txHash, chainId: txChainId } =
+    useSendTransaction({
+      mutation: {
+        onError: (error: Error & { code?: number }) => {
+          if (toastId.current) {
+            toast.dismiss(toastId.current);
+            toastId.current = null;
+          }
+          if (error.message?.includes('User rejected') || error.code === 4001) {
+            toast.error('Transaction cancelled by user.');
+          } else if (error.message?.includes('insufficient funds')) {
+            toast.error('Insufficient QNTO balance for execution.');
+          } else {
+            toast.error('Blockchain transaction failed.');
+            console.error('Wallet transaction error:', error);
+          }
+        },
+      },
+    });
 
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,
+    chainId: txChainId,
   });
 
   const toastId = useRef<string | null>(null);
 
   // Sync claim status from localStorage or balance
   useEffect(() => {
-    if (address) {
-      const claimed = localStorage.getItem(`qanto_airdrop_claimed_${address.toLowerCase()}`);
-      if (claimed === 'true' || balance > 0) {
-        setLocalClaimed(true);
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      if (address) {
+        const claimed = localStorage.getItem(`qanto_airdrop_claimed_${address.toLowerCase()}`);
+        if (claimed === 'true' || balance > 0) {
+          setLocalClaimed(true);
+        } else {
+          setLocalClaimed(false);
+        }
       } else {
         setLocalClaimed(false);
       }
-    } else {
-      setLocalClaimed(false);
-    }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [address, balance]);
+
+  const notDeployedMessage = airdropDeployed ? null : describeMissingContract(chainId, 'AIRDROP');
 
   const handleClaim = () => {
     if (!isConnected) {
       toast.error('Connect your wallet to claim.');
+      return;
+    }
+
+    if (!airdropDeployed || !airdropAddress) {
+      toast.error(describeMissingContract(chainId, 'AIRDROP'));
       return;
     }
 
@@ -65,15 +92,21 @@ export function AirdropClaim() {
     // Generate zero-knowledge airdrop claim parameters passed as raw transaction data
     const claimData = `0x01${address?.slice(2)}`;
 
-    sendTransaction({
-      to: AIRDROP_CONTRACT_ADDRESS as `0x${string}`,
+    void sendTransaction({
+      to: airdropAddress,
       data: claimData as `0x${string}`,
       value: 0n,
     });
   };
 
   useEffect(() => {
-    if (isConfirmed) {
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled || !isConfirmed) {
+        return;
+      }
       if (toastId.current) {
         toast.dismiss(toastId.current);
         toastId.current = null;
@@ -84,12 +117,19 @@ export function AirdropClaim() {
       }
       toast.success('Airdrop Claim Successful!');
       refreshBalance();
-    }
-  }, [isConfirmed, address, refreshBalance]);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [address, isConfirmed, refreshBalance]);
 
   const isPending = isWritePending || isConfirming;
   const isClaimSuccessful = isConfirmed || localClaimed;
   const hasClaimed = localClaimed || balance > 0;
+
+  const claimDisabled =
+    !isConnected || isPending || hasClaimed || isClaimSuccessful || notDeployedMessage !== null;
 
   return (
     <div className="w-full max-w-xl mx-auto px-4 py-8 relative z-10">
@@ -102,7 +142,7 @@ export function AirdropClaim() {
             Pioneer Genesis Airdrop
           </h1>
           <p className="text-sm text-slate-400 font-sans mb-8">
-            Claim your allocation of the 10M TPS Layer-0.
+            Claim your allocation of the 10M TPS Layer-0 on {deployment?.name ?? `chain ${chainId}`}.
           </p>
 
           <div className="bg-black/40 border border-white/5 rounded-2xl p-6 mb-8">
@@ -120,9 +160,9 @@ export function AirdropClaim() {
           <div className="flex flex-col gap-4">
             <button
               onClick={handleClaim}
-              disabled={!isConnected || isPending || hasClaimed || isClaimSuccessful}
+              disabled={claimDisabled}
               className={`w-full py-4 px-6 rounded-xl font-bold font-sans text-sm md:text-base border transition-all duration-300 ${
-                !isConnected || isPending || hasClaimed
+                claimDisabled
                   ? 'bg-slate-700 cursor-not-allowed text-slate-400 border-transparent shadow-none'
                   : isClaimSuccessful
                   ? 'bg-emerald-500/20 border-emerald-500/30 text-emerald-400 cursor-default'
@@ -131,6 +171,8 @@ export function AirdropClaim() {
             >
               {!isConnected
                 ? 'Wallet Disconnected'
+                : notDeployedMessage
+                ? 'AIRDROP NOT DEPLOYED'
                 : hasClaimed
                 ? 'AIRDROP ALREADY CLAIMED 🟢'
                 : isClaimSuccessful
@@ -139,6 +181,12 @@ export function AirdropClaim() {
                 ? 'GENERATING ZERO-KNOWLEDGE PROOF...'
                 : 'EXECUTE ZK-PROOF CLAIM'}
             </button>
+
+            {notDeployedMessage && (
+              <div className="text-[10px] font-mono text-amber-400 break-all text-center">
+                {notDeployedMessage}
+              </div>
+            )}
 
             {!isConnected && (
               <div className="flex flex-col items-center gap-4 mt-2">
@@ -154,6 +202,7 @@ export function AirdropClaim() {
             {isConnected && (
               <div className="flex flex-col gap-2 mt-4 text-[10px] font-mono text-slate-500 break-all text-center">
                 <div>Connected Address: {address}</div>
+                <div>Network: {deployment?.name ?? `Chain ${chainId}`} (chain {chainId})</div>
                 {txHash && <div className="text-cyan-400">Transaction Hash: {txHash}</div>}
               </div>
             )}

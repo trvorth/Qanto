@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
-import { useAccount, useSendTransaction, useWaitForTransactionReceipt } from '../lib/qanto-wallet';
-
-const GOVERNANCE_CONTRACT_ADDRESS = '0x9F00000000000000000000000000000000000010';
+import {
+  useAccount,
+  useChainId,
+  useSendTransaction,
+  useWaitForTransactionReceipt,
+} from '../lib/qanto-wallet';
+import { describeMissingContract, getDeployment, hasContractAddress } from '../lib/deployments';
 
 interface CreateProposalProps {
   onSuccess?: () => void;
@@ -10,15 +14,26 @@ interface CreateProposalProps {
 
 export function CreateProposal({ onSuccess, onCancel }: CreateProposalProps) {
   const { isConnected } = useAccount();
-  const { sendTransaction, error: txError, data: txHash } = useSendTransaction();
+  const chainId = useChainId();
+
+  const deployment = getDeployment(chainId);
+  const governanceDeployed = hasContractAddress(chainId, 'GOVERNANCE');
+  const governanceAddress = deployment?.contracts.GOVERNANCE;
+
+  const { sendTransaction, error: txError, data: txHash, chainId: txChainId } = useSendTransaction();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,
+    chainId: txChainId,
   });
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<'idle' | 'contract' | 'success' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState('');
+
+  const notDeployedMessage = governanceDeployed
+    ? null
+    : describeMissingContract(chainId, 'GOVERNANCE');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,9 +43,15 @@ export function CreateProposal({ onSuccess, onCancel }: CreateProposalProps) {
       return;
     }
 
+    if (!governanceDeployed || !governanceAddress) {
+      setErrorMessage(describeMissingContract(chainId, 'GOVERNANCE'));
+      setStatus('error');
+      return;
+    }
+
     try {
       setStatus('contract');
-      
+
       const jsonStr = JSON.stringify({
         title,
         description,
@@ -44,32 +65,55 @@ export function CreateProposal({ onSuccess, onCancel }: CreateProposalProps) {
       }
 
       await sendTransaction({
-        to: GOVERNANCE_CONTRACT_ADDRESS,
+        to: governanceAddress,
         value: 0n,
         data: hexData as `0x${string}`,
       });
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to submit proposal.');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to submit proposal.');
       setStatus('error');
     }
   };
 
   useEffect(() => {
-    if (isConfirmed && status === 'contract') {
-      setStatus('success');
-      if (onSuccess) {
-        const timer = window.setTimeout(() => onSuccess(), 1500);
-        return () => window.clearTimeout(timer);
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled || !isConfirmed || status !== 'contract') {
+        return;
       }
-    }
-    return undefined;
-  }, [isConfirmed, onSuccess, status]);
+      setStatus('success');
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfirmed, status]);
 
   useEffect(() => {
-    if (txError && status === 'contract') {
+    if (status === 'contract' && onSuccess) {
+      const timer = window.setTimeout(() => onSuccess(), 1500);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [onSuccess, status]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled || !txError || status !== 'contract') {
+        return;
+      }
       setErrorMessage(txError.message || 'Blockchain transaction failed.');
       setStatus('error');
-    }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [status, txError]);
 
   return (
@@ -77,7 +121,7 @@ export function CreateProposal({ onSuccess, onCancel }: CreateProposalProps) {
       <div className="backdrop-blur-md bg-[#0a0a14]/70 border border-white/10 rounded-[28px] p-6 md:p-8 shadow-purple-glow">
         <h2 className="text-xl font-bold text-white mb-1 font-sans text-center">CREATE DAO PROPOSAL</h2>
         <p className="text-xs text-slate-400 text-center mb-6 font-sans">
-          Submit a live governance payload to the testnet DAO without any synthetic CID or mock registry layer.
+          Submit a live governance payload to the {deployment?.name ?? `chain ${chainId}`} DAO without any synthetic CID or mock registry layer.
         </p>
 
         {status === 'success' ? (
@@ -127,6 +171,12 @@ export function CreateProposal({ onSuccess, onCancel }: CreateProposalProps) {
               </div>
             )}
 
+            {notDeployedMessage && (
+              <div className="bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs py-3 px-4 rounded-xl break-words">
+                ⚠️ {notDeployedMessage}
+              </div>
+            )}
+
             <div className="flex items-center gap-3 pt-2">
               <button
                 type="button"
@@ -136,12 +186,12 @@ export function CreateProposal({ onSuccess, onCancel }: CreateProposalProps) {
               >
                 Cancel
               </button>
-              
+
               <button
                 type="submit"
-                disabled={!isConnected || status === 'contract'}
+                disabled={!isConnected || status === 'contract' || notDeployedMessage !== null}
                 className={`flex-1 rounded-xl py-3 text-sm font-sans font-bold transition-all border ${
-                  !isConnected || status === 'contract'
+                  !isConnected || status === 'contract' || notDeployedMessage !== null
                     ? 'bg-slate-800 border-transparent text-slate-500 cursor-not-allowed'
                     : 'bg-cyan-500/10 hover:bg-cyan-500 hover:text-white text-cyan-400 border-cyan-500/30 hover:shadow-[0_0_15px_rgba(6,182,212,0.3)]'
                 }`}

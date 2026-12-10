@@ -1,14 +1,18 @@
 import { useState, useEffect, useCallback } from 'react';
 import { formatUnits } from 'viem';
 import { request, gql } from 'graphql-request';
-import { qantoChain, useAccount, useBalance } from '../lib/qanto-wallet';
+import { useAccount, useBalance, useChainId } from '../lib/qanto-wallet';
+import { getDeployment } from '../lib/deployments';
 
 const GRAPHQL_ENDPOINT = 'https://trvorth-qanto-testnet.hf.space/graphql';
-const RPC_ENDPOINT = qantoChain.rpcUrls.default.http[0];
-const QANTO_DECIMALS = qantoChain.nativeCurrency.decimals;
 
 export function useQantoBalance() {
   const { address, isConnected } = useAccount();
+  const chainId = useChainId();
+  const deployment = getDeployment(chainId);
+  const nativeDecimals = deployment?.nativeCurrency.decimals ?? 9;
+  const rpcEndpoint = deployment?.rpcUrls.default.http[0];
+
   const [balanceData, setBalanceData] = useState({
     confirmed: 0,
     pending: 0,
@@ -22,14 +26,15 @@ export function useQantoBalance() {
     address,
     query: {
       enabled: isConnected && !!address,
-    }
+    },
+    chainId,
   });
 
   const fetchFallbackBalance = useCallback(async () => {
     if (!address) return;
     setBalanceData(prev => ({ ...prev, isLoading: true }));
 
-    // 1. Try GraphQL Fallback
+    // 1. Try GraphQL Fallback (QANTO node only)
     try {
       const query = gql`
         query GetBalance($address: String!) {
@@ -52,9 +57,14 @@ export function useQantoBalance() {
       console.warn('GraphQL Balance fallback failed, trying RPC:', gqlErr);
     }
 
-    // 2. Try RPC Fallback
+    // 2. Try RPC Fallback on the active chain
+    if (!rpcEndpoint) {
+      setBalanceData(prev => ({ ...prev, isLoading: false, isError: true }));
+      return;
+    }
+
     try {
-      const response = await fetch(RPC_ENDPOINT, {
+      const response = await fetch(rpcEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -67,7 +77,7 @@ export function useQantoBalance() {
       const data = await response.json();
       if (data.result) {
         const balanceBaseUnits = BigInt(data.result);
-        const amount = Number(formatUnits(balanceBaseUnits, QANTO_DECIMALS));
+        const amount = Number(formatUnits(balanceBaseUnits, nativeDecimals));
         setBalanceData({
           confirmed: amount,
           pending: 0,
@@ -82,14 +92,14 @@ export function useQantoBalance() {
     }
 
     setBalanceData(prev => ({ ...prev, isLoading: false, isError: true }));
-  }, [address]);
+  }, [address, nativeDecimals, rpcEndpoint]);
 
   // Refresh balance
   const refresh = useCallback(async () => {
     if (refetchWalletBalance) {
       const { data } = await refetchWalletBalance();
       if (data) {
-        const val = Number(formatUnits(data.value, QANTO_DECIMALS));
+        const val = Number(formatUnits(data.value, nativeDecimals));
         setBalanceData({
           confirmed: val,
           pending: 0,
@@ -101,32 +111,45 @@ export function useQantoBalance() {
       }
     }
     await fetchFallbackBalance();
-  }, [refetchWalletBalance, fetchFallbackBalance]);
+  }, [refetchWalletBalance, fetchFallbackBalance, nativeDecimals]);
 
   useEffect(() => {
-    if (isConnected && address) {
-      if (walletBalance) {
-        const val = Number(formatUnits(walletBalance.value, QANTO_DECIMALS));
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+
+      if (isConnected && address) {
+        if (walletBalance) {
+          const val = Number(formatUnits(walletBalance.value, nativeDecimals));
+          setBalanceData({
+            confirmed: val,
+            pending: 0,
+            live: val,
+            isLoading: false,
+            isError: false,
+          });
+        } else {
+          await fetchFallbackBalance();
+        }
+      } else {
         setBalanceData({
-          confirmed: val,
+          confirmed: 0,
           pending: 0,
-          live: val,
+          live: 0,
           isLoading: false,
           isError: false,
         });
-      } else {
-        fetchFallbackBalance();
       }
-    } else {
-      setBalanceData({
-        confirmed: 0,
-        pending: 0,
-        live: 0,
-        isLoading: false,
-        isError: false,
-      });
-    }
-  }, [isConnected, address, walletBalance, fetchFallbackBalance]);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected, address, walletBalance, fetchFallbackBalance, nativeDecimals]);
 
   return {
     ...balanceData,

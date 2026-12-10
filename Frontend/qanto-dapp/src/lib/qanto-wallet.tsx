@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import {
   createContext,
   useCallback,
@@ -13,31 +14,28 @@ import {
   createPublicClient,
   createWalletClient,
   custom,
-  defineChain,
   encodeFunctionData,
   http,
   type Address,
   type Hash,
   type Hex,
+  type PublicClient,
 } from 'viem';
+import {
+  ChainId,
+  getChain,
+  getDefaultChainId,
+  getDeployment,
+  getSupportedDeployments,
+  isChainSupported,
+  QANTO_TESTNET_CHAIN,
+  type ChainDeployment,
+} from './deployments';
 
-export const qantoChain = defineChain({
-  id: 1234,
-  name: 'QANTO Testnet',
-  nativeCurrency: { name: 'QANTO', symbol: 'QNTO', decimals: 9 },
-  rpcUrls: {
-    default: { http: ['https://trvorth-qanto-testnet.hf.space/rpc'] },
-  },
-  blockExplorers: {
-    default: { name: 'Qanto Explorer', url: 'https://qanto.org/explorer' },
-  },
-});
+/** Backwards compatible alias — the QANTO testnet chain definition. */
+export const qantoChain = QANTO_TESTNET_CHAIN;
 
 const queryClient = new QueryClient();
-const publicClient = createPublicClient({
-  chain: qantoChain,
-  transport: http(qantoChain.rpcUrls.default.http[0]),
-});
 
 interface EthereumProvider {
   request(args: { method: string; params?: unknown[] | object }): Promise<unknown>;
@@ -55,10 +53,15 @@ interface WalletContextValue {
   address?: Address;
   isConnected: boolean;
   isConnecting: boolean;
+  isSwitchingChain: boolean;
+  chainId: ChainId;
+  chain?: ChainDeployment;
+  chainError: Error | null;
   connect: () => Promise<Address>;
   disconnect: () => void;
   getProvider: () => EthereumProvider;
   getWalletClient: () => Promise<ReturnType<typeof createWalletClient>>;
+  switchChain: (chainId: ChainId) => Promise<void>;
 }
 
 interface Web3ProviderProps {
@@ -90,6 +93,8 @@ interface ReadContractRequest {
   address: Address;
   functionName: string;
   args?: readonly unknown[];
+  /** Optional chain override — defaults to the currently active chain. */
+  chainId?: number;
 }
 
 interface BalanceHookOptions {
@@ -97,6 +102,8 @@ interface BalanceHookOptions {
   query?: {
     enabled?: boolean;
   };
+  /** Optional chain override — defaults to the currently active chain. */
+  chainId?: number;
 }
 
 interface ConnectButtonProps {
@@ -106,6 +113,12 @@ interface ConnectButtonProps {
 }
 
 const WalletContext = createContext<WalletContextValue | null>(null);
+
+/** Module-level active chain, readable outside of React (e.g. read helpers). */
+let activeChainId: ChainId = getDefaultChainId();
+
+/** Cache of read-only clients, one per supported chain. */
+const publicClientCache = new Map<number, PublicClient>();
 
 function normalizeError(error: unknown): Error {
   if (error instanceof Error) {
@@ -128,8 +141,34 @@ function getInjectedProvider(): EthereumProvider {
   return window.ethereum;
 }
 
-async function ensureQantoChain(provider: EthereumProvider): Promise<void> {
-  const chainIdHex = `0x${qantoChain.id.toString(16)}`;
+function isUserRejected(error: unknown): boolean {
+  const candidate = error as { code?: number; message?: string } | undefined;
+  return (
+    candidate?.code === 4001 ||
+    /user rejected|rejected the request/i.test(candidate?.message ?? '')
+  );
+}
+
+function toHexChainId(chainId: number): string {
+  return `0x${chainId.toString(16)}`;
+}
+
+/**
+ * Ensures the wallet is connected to `targetChainId`.
+ *
+ * - `wallet_switchEthereumChain` for a known chain.
+ * - `wallet_addEthereumChain` (then switch) when the wallet reports the chain
+ *   as unknown (error code 4902).
+ * - A user rejection (4001) is surfaced as a clear error instead of an
+ *   unhandled rejection.
+ */
+async function ensureChain(provider: EthereumProvider, targetChainId: ChainId): Promise<void> {
+  const target = getDeployment(targetChainId);
+  if (!target) {
+    throw new Error(`Unsupported chain id ${targetChainId}.`);
+  }
+
+  const chainIdHex = toHexChainId(targetChainId);
 
   try {
     await provider.request({
@@ -138,59 +177,133 @@ async function ensureQantoChain(provider: EthereumProvider): Promise<void> {
     });
   } catch (error) {
     const switchError = error as { code?: number; message?: string };
-    if (switchError.code !== 4902) {
-      throw normalizeError(error);
+
+    if (switchError.code === 4902) {
+      try {
+        await provider.request({
+          method: 'wallet_addEthereumChain',
+          params: [
+            {
+              chainId: chainIdHex,
+              chainName: target.name,
+              nativeCurrency: target.nativeCurrency,
+              rpcUrls: target.rpcUrls.default.http,
+              blockExplorerUrls: [target.blockExplorer.url],
+            },
+          ],
+        });
+      } catch (addError) {
+        if (isUserRejected(addError)) {
+          throw new Error(
+            `Adding ${target.name} to your wallet was rejected. Enable the network manually and try again.`,
+            { cause: addError },
+          );
+        }
+        throw normalizeError(addError);
+      }
+
+      await provider.request({
+        method: 'wallet_switchEthereumChain',
+        params: [{ chainId: chainIdHex }],
+      });
+      return;
     }
 
-    await provider.request({
-      method: 'wallet_addEthereumChain',
-      params: [
-        {
-          chainId: chainIdHex,
-          chainName: qantoChain.name,
-          nativeCurrency: qantoChain.nativeCurrency,
-          rpcUrls: qantoChain.rpcUrls.default.http,
-          blockExplorerUrls: [qantoChain.blockExplorers.default.url],
-        },
-      ],
-    });
+    if (isUserRejected(error)) {
+      throw new Error(`Switching to ${target.name} was rejected by the user.`, { cause: error });
+    }
+
+    throw normalizeError(error);
   }
+}
+
+/** Reads the chain id currently selected inside the wallet. */
+async function readProviderChainId(provider: EthereumProvider): Promise<number | undefined> {
+  try {
+    const raw = (await provider.request({ method: 'eth_chainId' })) as string | number;
+    if (typeof raw === 'number') {
+      return raw;
+    }
+    if (typeof raw === 'string') {
+      return Number.parseInt(raw, raw.startsWith('0x') ? 16 : 10);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Read-only client for a chain. BSC uses the public RPC endpoints (read-only),
+ * QANTO testnet uses its node RPC.
+ */
+function getPublicClient(chainId: number): PublicClient {
+  const cached = publicClientCache.get(chainId);
+  if (cached) {
+    return cached;
+  }
+
+  const chain = getChain(chainId);
+  if (!chain) {
+    throw new Error(`Unsupported chain id ${chainId}.`);
+  }
+
+  const client = createPublicClient({
+    chain,
+    transport: http(chain.rpcUrls.default.http[0]),
+  });
+
+  publicClientCache.set(chainId, client);
+  return client;
 }
 
 export function Web3Provider({ children }: Web3ProviderProps) {
   const [address, setAddress] = useState<Address | undefined>();
   const [isConnecting, setIsConnecting] = useState(false);
+  const [isSwitchingChain, setIsSwitchingChain] = useState(false);
+  const [chainId, setChainId] = useState<ChainId>(getDefaultChainId());
+  const [chainError, setChainError] = useState<Error | null>(null);
 
   const getProvider = useCallback(() => getInjectedProvider(), []);
 
+  const applyChainId = useCallback((nextChainId: number) => {
+    if (!isChainSupported(nextChainId)) {
+      return;
+    }
+    activeChainId = nextChainId;
+    setChainId(nextChainId);
+  }, []);
+
   const getWalletClient = useCallback(async () => {
     const provider = getProvider();
-    await ensureQantoChain(provider);
+    const chain = getChain(chainId);
+    if (!chain) {
+      throw new Error(`Unsupported chain id ${chainId}.`);
+    }
     return createWalletClient({
-      chain: qantoChain,
+      chain,
       transport: custom(provider),
     });
-  }, [getProvider]);
+  }, [chainId, getProvider]);
 
-  const syncAccounts = useCallback(async () => {
+  /** Reads the connected accounts without mutating state. */
+  const readAccounts = useCallback(async (): Promise<Address | undefined> => {
     try {
       const provider = getProvider();
       const accounts = (await provider.request({
         method: 'eth_accounts',
       })) as string[];
 
-      if (accounts.length > 0) {
-        setAddress(accounts[0] as Address);
-      } else {
-        setAddress(undefined);
-      }
+      return accounts.length > 0 ? (accounts[0] as Address) : undefined;
     } catch {
-      setAddress(undefined);
+      return undefined;
     }
   }, [getProvider]);
 
   useEffect(() => {
-    void syncAccounts();
+    void readAccounts().then((nextAddress) => {
+      setAddress(nextAddress);
+    });
 
     if (typeof window === 'undefined' || !window.ethereum) {
       return;
@@ -203,25 +316,44 @@ export function Web3Provider({ children }: Web3ProviderProps) {
       setAddress(nextAccounts[0] as Address | undefined);
     };
 
-    const handleChainChanged = () => {
-      void syncAccounts();
+    const handleChainChanged = (chainIdHex: unknown) => {
+      const parsed =
+        typeof chainIdHex === 'string'
+          ? Number.parseInt(chainIdHex, chainIdHex.startsWith('0x') ? 16 : 10)
+          : typeof chainIdHex === 'number'
+            ? chainIdHex
+            : Number.NaN;
+
+      if (Number.isFinite(parsed) && isChainSupported(parsed)) {
+        applyChainId(parsed);
+      }
+
+      void readAccounts().then((nextAddress) => {
+        setAddress(nextAddress);
+      });
     };
 
     provider.on('accountsChanged', handleAccountsChanged);
     provider.on('chainChanged', handleChainChanged);
 
+    void readProviderChainId(provider).then((detected) => {
+      if (detected !== undefined && isChainSupported(detected)) {
+        applyChainId(detected);
+      }
+    });
+
     return () => {
       provider.removeListener('accountsChanged', handleAccountsChanged);
       provider.removeListener('chainChanged', handleChainChanged);
     };
-  }, [syncAccounts]);
+  }, [applyChainId, readAccounts]);
 
   const connect = useCallback(async () => {
     setIsConnecting(true);
+    setChainError(null);
 
     try {
       const provider = getProvider();
-      await ensureQantoChain(provider);
 
       const accounts = (await provider.request({
         method: 'eth_requestAccounts',
@@ -233,29 +365,88 @@ export function Web3Provider({ children }: Web3ProviderProps) {
       }
 
       setAddress(nextAddress);
+
+      // Detect the wallet's current chain and move it to the configured default chain.
+      const detectedChainId = await readProviderChainId(provider);
+      const targetChainId = getDefaultChainId();
+
+      if (detectedChainId !== undefined && detectedChainId !== targetChainId) {
+        try {
+          await ensureChain(provider, targetChainId);
+          applyChainId(targetChainId);
+        } catch (error) {
+          const normalized = normalizeError(error);
+          setChainError(normalized);
+          if (detectedChainId !== undefined && isChainSupported(detectedChainId)) {
+            applyChainId(detectedChainId);
+          }
+        }
+      } else if (detectedChainId !== undefined && isChainSupported(detectedChainId)) {
+        applyChainId(detectedChainId);
+      }
+
       return nextAddress;
     } catch (error) {
       throw normalizeError(error);
     } finally {
       setIsConnecting(false);
     }
-  }, [getProvider]);
+  }, [applyChainId, getProvider]);
 
   const disconnect = useCallback(() => {
     setAddress(undefined);
   }, []);
+
+  const switchChain = useCallback(
+    async (targetChainId: ChainId) => {
+      setChainError(null);
+      setIsSwitchingChain(true);
+
+      try {
+        const provider = getProvider();
+        await ensureChain(provider, targetChainId);
+        applyChainId(targetChainId);
+      } catch (error) {
+        const normalized = normalizeError(error);
+        setChainError(normalized);
+        throw normalized;
+      } finally {
+        setIsSwitchingChain(false);
+      }
+    },
+    [applyChainId, getProvider],
+  );
+
+  const chain = useMemo(() => getDeployment(chainId), [chainId]);
 
   const contextValue = useMemo<WalletContextValue>(
     () => ({
       address,
       isConnected: Boolean(address),
       isConnecting,
+      isSwitchingChain,
+      chainId,
+      chain,
+      chainError,
       connect,
       disconnect,
       getProvider,
       getWalletClient,
+      switchChain,
     }),
-    [address, connect, disconnect, getProvider, getWalletClient, isConnecting],
+    [
+      address,
+      chain,
+      chainError,
+      chainId,
+      connect,
+      disconnect,
+      getProvider,
+      getWalletClient,
+      isConnecting,
+      isSwitchingChain,
+      switchChain,
+    ],
   );
 
   return (
@@ -291,6 +482,29 @@ export function useConnectModal() {
   };
 }
 
+/** Currently active chain id (defaults to `VITE_DEFAULT_CHAIN_ID`, i.e. BSC Testnet). */
+export function useChainId(): ChainId {
+  return useWalletContext().chainId;
+}
+
+/** Deployment metadata for the currently active chain. */
+export function useActiveChain(): ChainDeployment | undefined {
+  return useWalletContext().chain;
+}
+
+/** Imperative chain switching helper. */
+export function useSwitchChain() {
+  const { chainId, chain, isSwitchingChain, chainError, switchChain } = useWalletContext();
+  return {
+    chainId,
+    chain,
+    isSwitchingChain,
+    chainError,
+    switchChain,
+    supportedChains: getSupportedDeployments(),
+  };
+}
+
 export function ConnectButton({ label }: ConnectButtonProps) {
   const { address, isConnected, isConnecting, connect, disconnect } = useWalletSession();
 
@@ -300,7 +514,13 @@ export function ConnectButton({ label }: ConnectButtonProps) {
       return;
     }
 
-    await connect();
+    try {
+      await connect();
+    } catch (error) {
+      // Surfaced through the provider's chainError state; swallow to avoid
+      // an unhandled rejection from the click handler.
+      console.warn('Wallet connection failed:', normalizeError(error).message);
+    }
   };
 
   return (
@@ -317,7 +537,7 @@ export function ConnectButton({ label }: ConnectButtonProps) {
 }
 
 export function useSendTransaction(options?: MutationCallbacks) {
-  const { address, connect, getWalletClient } = useWalletContext();
+  const { address, connect, getWalletClient, getProvider, chainId } = useWalletContext();
   const [data, setData] = useState<Hash | undefined>();
   const [error, setError] = useState<Error | null>(null);
   const [isPending, setIsPending] = useState(false);
@@ -331,10 +551,25 @@ export function useSendTransaction(options?: MutationCallbacks) {
 
       try {
         const account = address ?? (await connect());
+        const chain = getChain(chainId);
+        if (!chain) {
+          throw new Error(`Unsupported chain id ${chainId}.`);
+        }
+
+        // Never broadcast on the wrong chain — verify the wallet really is on
+        // the chain the dapp is targeting before sending.
+        const provider = getProvider();
+        const walletChainId = await readProviderChainId(provider);
+        if (walletChainId !== undefined && walletChainId !== chainId) {
+          throw new Error(
+            `Wallet is on chain ${walletChainId} but this action targets chain ${chainId}. Switch the network and try again.`,
+          );
+        }
+
         const walletClient = await getWalletClient();
         const hash = await walletClient.sendTransaction({
           account,
-          chain: qantoChain,
+          chain,
           to: request.to,
           value: request.value ?? 0n,
           data: request.data,
@@ -352,10 +587,10 @@ export function useSendTransaction(options?: MutationCallbacks) {
         setIsPending(false);
       }
     },
-    [address, connect, getWalletClient, options],
+    [address, chainId, connect, getProvider, getWalletClient, options],
   );
 
-  return { sendTransaction, data, error, isPending, isSuccess };
+  return { sendTransaction, data, error, isPending, isSuccess, chainId };
 }
 
 export function useWriteContract(options?: MutationCallbacks) {
@@ -384,11 +619,18 @@ export function useWriteContract(options?: MutationCallbacks) {
     error: sendTransactionState.error,
     isPending: sendTransactionState.isPending,
     isSuccess: sendTransactionState.isSuccess,
+    chainId: sendTransactionState.chainId,
   };
 }
 
+/**
+ * Reads a contract on the given chain (defaults to the currently active chain).
+ */
 export async function readQantoContract(request: ReadContractRequest) {
-  return publicClient.readContract({
+  const targetChainId = request.chainId ?? activeChainId;
+  const client = getPublicClient(targetChainId);
+
+  return client.readContract({
     abi: request.abi,
     address: request.address,
     functionName: request.functionName,
@@ -396,73 +638,85 @@ export async function readQantoContract(request: ReadContractRequest) {
   });
 }
 
-export function getQantoPublicClient() {
-  return publicClient;
+/**
+ * Public (read-only) client for the given chain — defaults to the active chain.
+ */
+export function getQantoPublicClient(chainId?: number) {
+  return getPublicClient(chainId ?? activeChainId);
 }
 
-export function useWaitForTransactionReceipt({ hash }: { hash?: Hash }) {
+export function useWaitForTransactionReceipt({ hash, chainId }: { hash?: Hash; chainId?: number }) {
   const [isLoading, setIsLoading] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const lastHashRef = useRef<Hash | undefined>(undefined);
+  const targetChainId = chainId ?? activeChainId;
 
   useEffect(() => {
     let cancelled = false;
 
-    if (!hash) {
-      setIsLoading(false);
+    void (async () => {
+      await Promise.resolve();
+
+      if (cancelled) {
+        return;
+      }
+
+      if (!hash) {
+        setIsLoading(false);
+        setIsSuccess(false);
+        setError(null);
+        lastHashRef.current = undefined;
+        return;
+      }
+
+      if (lastHashRef.current === hash && (isLoading || isSuccess)) {
+        return;
+      }
+
+      lastHashRef.current = hash;
+      setIsLoading(true);
       setIsSuccess(false);
       setError(null);
-      lastHashRef.current = undefined;
-      return () => {
-        cancelled = true;
-      };
-    }
 
-    if (lastHashRef.current === hash && (isLoading || isSuccess)) {
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    lastHashRef.current = hash;
-    setIsLoading(true);
-    setIsSuccess(false);
-    setError(null);
-
-    void publicClient
-      .waitForTransactionReceipt({ hash })
-      .then(() => {
-        if (cancelled) {
-          return;
-        }
-        setIsSuccess(true);
-      })
-      .catch((nextError) => {
-        if (cancelled) {
-          return;
-        }
+      let client: PublicClient;
+      try {
+        client = getPublicClient(targetChainId);
+      } catch (nextError) {
         setError(normalizeError(nextError));
-      })
-      .finally(() => {
-        if (cancelled) {
-          return;
-        }
         setIsLoading(false);
-      });
+        return;
+      }
+
+      try {
+        await client.waitForTransactionReceipt({ hash });
+        if (!cancelled) {
+          setIsSuccess(true);
+        }
+      } catch (nextError) {
+        if (!cancelled) {
+          setError(normalizeError(nextError));
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [hash, isLoading, isSuccess]);
+  }, [hash, isLoading, isSuccess, targetChainId]);
 
   return { isLoading, isSuccess, error };
 }
 
-export function useBalance({ address, query }: BalanceHookOptions) {
+export function useBalance({ address, query, chainId }: BalanceHookOptions) {
   const enabled = query?.enabled ?? Boolean(address);
   const [data, setData] = useState<{ value: bigint } | undefined>();
   const [error, setError] = useState<Error | null>(null);
+  const targetChainId = chainId ?? activeChainId;
 
   const refetch = useCallback(async () => {
     if (!enabled || !address) {
@@ -470,8 +724,17 @@ export function useBalance({ address, query }: BalanceHookOptions) {
       return { data: undefined };
     }
 
+    let client: PublicClient;
     try {
-      const value = await publicClient.getBalance({ address });
+      client = getPublicClient(targetChainId);
+    } catch (nextError) {
+      const unsupported = normalizeError(nextError);
+      setError(unsupported);
+      return { data: undefined, error: unsupported };
+    }
+
+    try {
+      const value = await client.getBalance({ address });
       const nextData = { value };
       setData(nextData);
       setError(null);
@@ -481,10 +744,24 @@ export function useBalance({ address, query }: BalanceHookOptions) {
       setError(normalized);
       return { data: undefined, error: normalized };
     }
-  }, [address, enabled]);
+  }, [address, enabled, targetChainId]);
 
   useEffect(() => {
-    void refetch();
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+
+      if (cancelled) {
+        return;
+      }
+
+      await refetch();
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [refetch]);
 
   return { data, error, refetch };

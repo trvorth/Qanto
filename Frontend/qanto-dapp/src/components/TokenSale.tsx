@@ -1,11 +1,16 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { request, gql } from 'graphql-request';
-import { ConnectButton, useAccount, useSendTransaction } from '../lib/qanto-wallet';
+import {
+  ConnectButton,
+  useAccount,
+  useChainId,
+  useSendTransaction,
+} from '../lib/qanto-wallet';
+import { describeMissingContract, getDeployment, hasContractAddress } from '../lib/deployments';
 
-const TGE_CONTRACT_ADDRESS = '0x9F00000000000000000000000000000000000009';
 const GRAPHQL_ENDPOINT = 'https://trvorth-qanto-testnet.hf.space/graphql';
-const RATE = 10000; // 1 ETH = 10,000 QNTO
+const RATE = 10000; // 1 native token = 10,000 QNTO
 
 /**
  * Canonical supply constants — mathematically sealed.
@@ -17,13 +22,22 @@ const MAX_PURCHASABLE_QNTO = COMMUNITY_ALLOCATION_QNTO; // Hard ceiling for TGE
 
 export function TokenSale() {
   const { isConnected, address } = useAccount();
+  const chainId = useChainId();
+
+  const deployment = getDeployment(chainId);
+  const tgeDeployed = hasContractAddress(chainId, 'TGE');
+  const tgeAddress = deployment?.contracts.TGE;
+
   const [ethAmount, setEthAmount] = useState('0.1');
   const { sendTransaction, isPending, isSuccess, error, data: txHash } = useSendTransaction();
 
   // Query actual TGE Raised balance on-chain via GraphQL
   const { data: totalRaised } = useQuery<number>({
-    queryKey: ['tgeTotalRaised'],
+    queryKey: ['tgeTotalRaised', chainId, tgeAddress],
     queryFn: async () => {
+      if (!tgeAddress) {
+        return 0;
+      }
       try {
         const query = gql`
           query GetTgeBalance($address: String!) {
@@ -35,21 +49,28 @@ export function TokenSale() {
         const res = await request<{ balance: { amount: number } }>(
           GRAPHQL_ENDPOINT,
           query,
-          { address: TGE_CONTRACT_ADDRESS }
+          { address: tgeAddress }
         );
         return res.balance?.amount || 0;
-      } catch (err) {
+      } catch {
         return 0;
       }
     },
+    enabled: tgeDeployed,
     refetchInterval: 5000,
   });
 
+  const notDeployedMessage = tgeDeployed ? null : describeMissingContract(chainId, 'TGE');
+
   const handleBuy = () => {
     if (!ethAmount || parseFloat(ethAmount) <= 0 || isNaN(parseFloat(ethAmount))) return;
-    
-    sendTransaction({
-      to: TGE_CONTRACT_ADDRESS as `0x${string}`,
+
+    if (!tgeDeployed || !tgeAddress) {
+      return;
+    }
+
+    void sendTransaction({
+      to: tgeAddress,
       value: BigInt(Math.floor(parseFloat(ethAmount) * 10 ** 18)),
     });
   };
@@ -61,6 +82,14 @@ export function TokenSale() {
   const clampedQnto = Math.min(rawQnto, MAX_PURCHASABLE_QNTO);
   const calculatedQnto = clampedQnto.toLocaleString();
   const isOverCap = rawQnto > MAX_PURCHASABLE_QNTO;
+
+  const buyDisabled =
+    !isConnected ||
+    isPending ||
+    !ethAmount ||
+    parseFloat(ethAmount) <= 0 ||
+    isOverCap ||
+    notDeployedMessage !== null;
 
   return (
     <div className="w-full max-w-xl mx-auto px-4 py-8 relative z-10">
@@ -76,7 +105,7 @@ export function TokenSale() {
             Fair Launch: 21,000,000,000 QNTO — 80% Community, 15% Ecosystem, 5% Liquidity.
           </p>
           <p className="text-sm text-slate-400 text-center font-sans mb-8">
-            1 ETH = 10,000 $QNTO. Zero VC. Zero team tokens. Zero pre-mine.
+            1 native token = 10,000 $QNTO. Zero VC. Zero team tokens. Zero pre-mine.
           </p>
 
           {/* Progress bar or info */}
@@ -99,7 +128,7 @@ export function TokenSale() {
           {/* Input field */}
           <div className="mb-6">
             <label className="block text-xs font-mono uppercase tracking-wider text-slate-400 mb-2">
-              Purchase Amount (ETH)
+              Purchase Amount ({deployment?.nativeCurrency.symbol ?? 'NATIVE'})
             </label>
             <div className="relative">
               <input
@@ -108,12 +137,12 @@ export function TokenSale() {
                 min="0.001"
                 value={ethAmount}
                 onChange={(e) => setEthAmount(e.target.value)}
-                disabled={isPending}
+                disabled={isPending || notDeployedMessage !== null}
                 className="w-full bg-black/40 border border-white/10 focus:border-cyan-500/50 rounded-xl py-4 px-5 text-white font-mono text-lg outline-none transition-all"
                 placeholder="0.1"
               />
               <span className="absolute right-5 top-1/2 -translate-y-1/2 font-mono text-sm text-slate-500">
-                ETH
+                {deployment?.nativeCurrency.symbol ?? 'NATIVE'}
               </span>
             </div>
           </div>
@@ -137,15 +166,17 @@ export function TokenSale() {
           <div className="flex flex-col gap-4">
             <button
               onClick={handleBuy}
-              disabled={!isConnected || isPending || !ethAmount || parseFloat(ethAmount) <= 0 || isOverCap}
+              disabled={buyDisabled}
               className={`w-full py-4 px-6 rounded-xl font-bold font-sans text-sm md:text-base border transition-all duration-300 ${
-                !isConnected || isPending || !ethAmount || parseFloat(ethAmount) <= 0 || isOverCap
+                buyDisabled
                   ? 'bg-slate-700 cursor-not-allowed text-slate-400 border-transparent shadow-none'
                   : 'bg-cyan-500 hover:bg-cyan-400 text-white shadow-[0_0_20px_rgba(6,182,212,0.4)] border-transparent hover:scale-[1.02]'
               }`}
             >
               {!isConnected
                 ? 'Wallet Disconnected'
+                : notDeployedMessage
+                ? 'TGE NOT DEPLOYED'
                 : isPending
                 ? 'EXECUTING TGE TRANSACTION...'
                 : isSuccess
@@ -153,8 +184,14 @@ export function TokenSale() {
                 : 'BUY $QNTO'}
             </button>
 
+            {notDeployedMessage && (
+              <div className="text-[10px] font-mono text-amber-400 break-all text-center">
+                {notDeployedMessage}
+              </div>
+            )}
+
             {!isConnected && (
-              <div className="flex flex-col items-center gap-4 mt-2">
+              <div className="flex flex-col items-center gap-4">
                 <p className="text-xs text-slate-400 font-sans">
                   Connect your Web3 wallet to participate.
                 </p>
@@ -167,6 +204,7 @@ export function TokenSale() {
             {isConnected && (
               <div className="flex flex-col gap-2 mt-4 text-[10px] font-mono text-slate-500 break-all text-center">
                 <div>Connected Address: {address}</div>
+                <div>Network: {deployment?.name ?? `Chain ${chainId}`} (chain {chainId})</div>
                 {txHash && <div className="text-cyan-400">Transaction Hash: {txHash}</div>}
               </div>
             )}

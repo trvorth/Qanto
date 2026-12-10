@@ -4,12 +4,13 @@ import { toast } from 'react-hot-toast';
 import { useQantoBalance } from '../hooks/useQantoBalance';
 import {
   useAccount,
+  useChainId,
   useConnectModal,
   useSendTransaction,
   useWaitForTransactionReceipt,
 } from '../lib/qanto-wallet';
+import { describeMissingContract, getDeployment, hasContractAddress } from '../lib/deployments';
 
-const STAKING_CONTRACT_ADDRESS = '0x9F00000000000000000000000000000000000011';
 const REST_BASE = 'https://trvorth-qanto-testnet.hf.space';
 const QANTO_DECIMALS = 9;
 
@@ -24,6 +25,12 @@ interface StakingStats {
 export const Staking = () => {
   const { isConnected, address } = useAccount();
   const { openConnectModal } = useConnectModal();
+  const chainId = useChainId();
+
+  const deployment = getDeployment(chainId);
+  const stakingDeployed = hasContractAddress(chainId, 'STAKING');
+  const stakingAddress = deployment?.contracts.STAKING;
+
   const [activeTab, setActiveTab] = useState<'stake' | 'unstake' | 'delegate'>('stake');
   const [stakeAmount, setStakeAmount] = useState('');
   const [unstakeAmount, setUnstakeAmount] = useState('');
@@ -33,40 +40,67 @@ export const Staking = () => {
   const [stakingStats, setStakingStats] = useState<StakingStats | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+
     const fetchStats = async () => {
       try {
         const res = await fetch(`${REST_BASE}/staking`, { signal: AbortSignal.timeout(5000) });
         if (res.ok) {
           const data: StakingStats = await res.json();
-          setStakingStats(data);
+          if (!cancelled) {
+            setStakingStats(data);
+          }
         }
       } catch (err) {
         console.error('Failed to fetch staking stats', err);
       }
     };
-    fetchStats();
-    const interval = setInterval(fetchStats, 10000);
-    return () => clearInterval(interval);
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      await fetchStats();
+    })();
+
+    const interval = setInterval(() => {
+      void fetchStats();
+    }, 10000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, []);
 
   const totalStaked = stakingStats ? BigInt(stakingStats.total_staked) : 0n;
   const totalStakedDisplay = Number(totalStaked) / 10 ** QANTO_DECIMALS;
   const minStake = stakingStats?.min_stake ?? '1000';
 
-  const { sendTransaction, data: txHash, isPending: isWritePending, error: sendError } = useSendTransaction();
+  const { sendTransaction, data: txHash, isPending: isWritePending, error: sendError, chainId: txChainId } =
+    useSendTransaction();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,
+    chainId: txChainId,
   });
 
   const toastId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (sendError) {
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled || !sendError) {
+        return;
+      }
       if (toastId.current) {
         toast.dismiss(toastId.current);
         toastId.current = null;
       }
-      if (sendError.message?.includes('User rejected') || (sendError as any).code === 4001) {
+      const coded = sendError as Error & { code?: number };
+      if (sendError.message?.includes('User rejected') || coded.code === 4001) {
         toast.error('Transaction cancelled by user.');
       } else if (sendError.message?.includes('insufficient funds')) {
         toast.error('Insufficient QNTO balance for execution.');
@@ -74,7 +108,11 @@ export const Staking = () => {
         toast.error('Blockchain transaction failed.');
         console.error('Wallet transaction error:', sendError);
       }
-    }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [sendError]);
 
   const parseQantoAmount = (value: string) => {
@@ -102,10 +140,15 @@ export const Staking = () => {
   const handleAction = () => {
     if (!isConnected) {
       if (openConnectModal) {
-        openConnectModal();
+        void openConnectModal();
       } else {
         toast.error('Connect your wallet to proceed.');
       }
+      return;
+    }
+
+    if (!stakingDeployed || !stakingAddress) {
+      toast.error(describeMissingContract(chainId, 'STAKING'));
       return;
     }
 
@@ -116,8 +159,8 @@ export const Staking = () => {
         return;
       }
       toastId.current = toast.loading('Submitting stake transaction to the live staking contract...');
-      sendTransaction({
-        to: STAKING_CONTRACT_ADDRESS as `0x${string}`,
+      void sendTransaction({
+        to: stakingAddress,
         value: parsedStake,
       });
     } else if (activeTab === 'unstake') {
@@ -134,8 +177,8 @@ export const Staking = () => {
       for (let i = 0; i < bytes.length; i++) {
         hexData += bytes[i].toString(16).padStart(2, '0');
       }
-      sendTransaction({
-        to: STAKING_CONTRACT_ADDRESS as `0x${string}`,
+      void sendTransaction({
+        to: stakingAddress,
         value: 0n,
         data: hexData as `0x${string}`,
       });
@@ -159,8 +202,8 @@ export const Staking = () => {
       for (let i = 0; i < 20; i++) {
         hexData += bytes[i].toString(16).padStart(2, '0');
       }
-      sendTransaction({
-        to: STAKING_CONTRACT_ADDRESS as `0x${string}`,
+      void sendTransaction({
+        to: stakingAddress,
         value: parsedDelegate,
         data: hexData as `0x${string}`,
       });
@@ -169,35 +212,51 @@ export const Staking = () => {
 
   // Monitor transaction confirmation
   useEffect(() => {
-    if (isConfirmed) {
+    let cancelled = false;
+
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled || !isConfirmed) {
+        return;
+      }
       if (toastId.current) {
         toast.dismiss(toastId.current);
         toastId.current = null;
       }
+      const networkName = deployment?.name ?? `chain ${chainId}`;
       if (activeTab === 'stake') {
-        toast.success('Stake transaction confirmed on QANTO Testnet.');
+        toast.success(`Stake transaction confirmed on ${networkName}.`);
         setStakeAmount('');
       } else if (activeTab === 'unstake') {
-        toast.success('Unstake transaction confirmed on QANTO Testnet.');
+        toast.success(`Unstake transaction confirmed on ${networkName}.`);
         setUnstakeAmount('');
       } else if (activeTab === 'delegate') {
-        toast.success('Delegation transaction confirmed on QANTO Testnet.');
+        toast.success(`Delegation transaction confirmed on ${networkName}.`);
         setDelegateAmount('');
       }
       refreshBalance();
-    }
-  }, [isConfirmed, refreshBalance]);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, chainId, deployment?.name, isConfirmed, refreshBalance]);
 
   const isPending = isConfirming || isWritePending;
+  const notDeployedMessage = stakingDeployed ? null : describeMissingContract(chainId, 'STAKING');
 
   // Determine button details
   let buttonText = 'SUBMIT STAKE';
   let buttonColorClass = 'bg-cyan-500 hover:bg-cyan-400 text-white shadow-[0_0_20px_rgba(6,182,212,0.4)] border-transparent hover:scale-[1.02]';
-  
+
   if (!isConnected) {
     buttonText = 'Connect Wallet';
+  } else if (notDeployedMessage) {
+    buttonText = 'Not Deployed';
+    buttonColorClass = 'bg-slate-800 border-transparent text-slate-500 cursor-not-allowed opacity-70';
   } else if (isPending) {
     buttonText = 'Processing Transaction...';
+    buttonColorClass = 'bg-slate-800 border-transparent text-slate-500 cursor-not-allowed opacity-70';
   } else {
     if (activeTab === 'stake') {
       buttonText = 'SUBMIT STAKE';
@@ -222,7 +281,7 @@ export const Staking = () => {
             Sentinel Node Staking
           </h1>
           <p className="text-sm text-slate-400 font-sans mb-8">
-            Manage live stake, unstake, and delegation transactions against the testnet staking protocol. Displayed values come directly from the node.
+            Manage live stake, unstake, and delegation transactions against the staking protocol on {deployment?.name ?? `chain ${chainId}`}. Displayed values come directly from the node.
           </p>
 
           {/* Staking Stats Grid */}
@@ -378,12 +437,18 @@ export const Staking = () => {
                 </div>
               </div>
             )}
-            
+
             {/* Details */}
             <div className="bg-white/[0.02] border border-white/5 rounded-xl p-4 mt-4 mb-6 text-xs font-mono text-slate-400 space-y-2">
               <div className="flex justify-between">
+                <span>Network</span>
+                <span className="text-cyan-400">{deployment?.name ?? `Chain ${chainId}`}</span>
+              </div>
+              <div className="flex justify-between">
                 <span>Protocol Address</span>
-                <span className="text-cyan-400">{STAKING_CONTRACT_ADDRESS}</span>
+                <span className={stakingDeployed ? 'text-cyan-400 break-all' : 'text-amber-400'}>
+                  {stakingDeployed ? stakingAddress : 'not deployed'}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span>Minimum Stake</span>
@@ -393,13 +458,16 @@ export const Staking = () => {
                 <span>Data Source</span>
                 <span>/staking live node endpoint</span>
               </div>
+              {notDeployedMessage && (
+                <div className="text-[10px] text-amber-400 break-all">{notDeployedMessage}</div>
+              )}
             </div>
           </div>
 
           <div className="flex flex-col gap-4">
             <button
               onClick={handleAction}
-              disabled={isPending}
+              disabled={isPending || (isConnected && notDeployedMessage !== null)}
               className={`w-full py-4 px-6 rounded-xl font-bold font-sans text-sm md:text-base border transition-all duration-300 ${
                 isPending
                   ? 'bg-slate-800 border-transparent text-slate-500 cursor-not-allowed opacity-70'
@@ -412,6 +480,7 @@ export const Staking = () => {
             {isConnected && (
               <div className="flex flex-col gap-2 mt-4 text-[10px] font-mono text-slate-500 break-all">
                 <div>Staking Signer Address: {address}</div>
+                <div>Network: {deployment?.name ?? `Chain ${chainId}`} (chain {chainId})</div>
                 {txHash && <div className="text-cyan-400">Transaction Hash: {txHash}</div>}
               </div>
             )}

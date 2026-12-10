@@ -3,9 +3,14 @@ import { useQuery } from '@tanstack/react-query';
 import { request, gql } from 'graphql-request';
 import { AddressDisplay } from './AddressDisplay';
 import { CreateProposal } from './CreateProposal';
-import { ConnectButton, useAccount, useSendTransaction } from '../lib/qanto-wallet';
+import {
+  ConnectButton,
+  useAccount,
+  useChainId,
+  useSendTransaction,
+} from '../lib/qanto-wallet';
+import { describeMissingContract, getDeployment, hasContractAddress } from '../lib/deployments';
 
-const GOVERNANCE_CONTRACT_ADDRESS = '0x9F00000000000000000000000000000000000010';
 const GRAPHQL_ENDPOINT = 'https://trvorth-qanto-testnet.hf.space/graphql';
 
 interface ProposalGQL {
@@ -36,8 +41,14 @@ const GET_PROPOSALS = gql`
 
 export function Governance() {
   const { isConnected, address } = useAccount();
+  const chainId = useChainId();
+
+  const deployment = getDeployment(chainId);
+  const governanceDeployed = hasContractAddress(chainId, 'GOVERNANCE');
+  const governanceAddress = deployment?.contracts.GOVERNANCE;
+
   const { sendTransaction, isPending, isSuccess, error, data: txHash } = useSendTransaction();
-  
+
   const [votedProposalId, setVotedProposalId] = useState<string | null>(null);
   const [votedDirection, setVotedDirection] = useState<'FOR' | 'AGAINST' | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -48,14 +59,22 @@ export function Governance() {
       try {
         const result = await request<{ proposals: ProposalGQL[] }>(GRAPHQL_ENDPOINT, GET_PROPOSALS);
         return result;
-      } catch (err) {
+      } catch {
         return { proposals: [] };
       }
     },
     refetchInterval: 3000,
   });
 
+  const notDeployedMessage = governanceDeployed
+    ? null
+    : describeMissingContract(chainId, 'GOVERNANCE');
+
   const handleVote = (proposalId: string, support: number) => {
+    if (!governanceDeployed || !governanceAddress) {
+      return;
+    }
+
     const dir = support === 1 ? 'FOR' : 'AGAINST';
     setVotedProposalId(proposalId);
     setVotedDirection(dir);
@@ -65,8 +84,8 @@ export function Governance() {
       .join('');
     const data = `0x${support.toString().padStart(2, '0')}${hexProposalId}`;
 
-    sendTransaction({
-      to: GOVERNANCE_CONTRACT_ADDRESS as `0x${string}`,
+    void sendTransaction({
+      to: governanceAddress,
       data: data as `0x${string}`,
       value: 0n,
     });
@@ -75,7 +94,6 @@ export function Governance() {
   return (
     <div id="governance" className="w-full max-w-xl mx-auto px-4 py-8 relative z-10">
       <div className="backdrop-blur-md bg-[#0a0a14]/60 border border-white/10 rounded-[28px] p-6 md:p-8 shadow-purple-glow relative overflow-hidden">
-        {/* Decorative background radial glow */}
         <div className="absolute -top-1/2 -left-1/2 w-[200%] h-[200%] bg-[radial-gradient(circle,rgba(139,92,246,0.05)_0%,transparent_60%)] animate-spin z-0 pointer-events-none" style={{ animationDuration: '35s' }} />
 
         <div className="relative z-10">
@@ -83,7 +101,7 @@ export function Governance() {
             SOVEREIGN DAO
           </h2>
           <p className="text-xs text-slate-400 text-center font-sans mb-6">
-            Cast your cryptographic weight to direct Qanto Layer-0 SAGA AI parameters.
+            Cast your cryptographic weight to direct Qanto Layer-0 SAGA AI parameters on {deployment?.name ?? `chain ${chainId}`}.
           </p>
 
           {/* Header Action to Create Proposal */}
@@ -97,7 +115,7 @@ export function Governance() {
           </div>
 
           {showCreateForm ? (
-            <CreateProposal 
+            <CreateProposal
               onSuccess={() => {
                 setShowCreateForm(false);
                 refetchProposals();
@@ -115,7 +133,7 @@ export function Governance() {
                   {proposalsData.proposals.map((proposal) => {
                     const titleText = proposal.id;
                     const descText = proposal.justification || `Proposal type: ${proposal.proposalType}`;
-                    
+
                     const propTotalVotes = proposal.votesFor + proposal.votesAgainst;
                     const propPctFor = propTotalVotes > 0 ? ((proposal.votesFor / propTotalVotes) * 100).toFixed(1) : '0.0';
                     const propPctAgainst = propTotalVotes > 0 ? ((proposal.votesAgainst / propTotalVotes) * 100).toFixed(1) : '0.0';
@@ -139,7 +157,7 @@ export function Governance() {
                         <h3 className="text-sm font-bold text-white mb-2 font-sans break-all">
                           {titleText}
                         </h3>
-                        
+
                         <p className="text-xs text-slate-400 font-mono mb-4 leading-relaxed bg-white/5 p-3 rounded-xl border border-white/5 break-all">
                           {descText}
                         </p>
@@ -150,7 +168,7 @@ export function Governance() {
                             <span>FOR: {proposal.votesFor.toLocaleString()} weight ({propPctFor}%)</span>
                             <span>AGAINST: {proposal.votesAgainst.toLocaleString()} weight ({propPctAgainst}%)</span>
                           </div>
-                          
+
                           <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden flex">
                             <div className="bg-cyan-400 h-full transition-all duration-500" style={{ width: `${propPctFor}%` }} />
                             <div className="bg-rose-500 h-full transition-all duration-500" style={{ width: `${propPctAgainst}%` }} />
@@ -161,15 +179,15 @@ export function Governance() {
                           <div className="grid grid-cols-2 gap-3">
                             <button
                               onClick={() => handleVote(proposal.id, 1)}
-                              disabled={!isConnected || isPending}
-                              className="py-2 px-4 rounded-lg font-bold font-sans text-xs border bg-cyan-500/5 hover:bg-cyan-500 hover:text-white text-cyan-400 border-cyan-500/20 transition-all duration-300"
+                              disabled={!isConnected || isPending || notDeployedMessage !== null}
+                              className="py-2 px-4 rounded-lg font-bold font-sans text-xs border bg-cyan-500/5 hover:bg-cyan-500 hover:text-white text-cyan-400 border-cyan-500/20 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               VOTE FOR
                             </button>
                             <button
                               onClick={() => handleVote(proposal.id, 0)}
-                              disabled={!isConnected || isPending}
-                              className="py-2 px-4 rounded-lg font-bold font-sans text-xs border bg-rose-500/5 hover:bg-rose-500 hover:text-white text-rose-400 border-rose-500/20 transition-all duration-300"
+                              disabled={!isConnected || isPending || notDeployedMessage !== null}
+                              className="py-2 px-4 rounded-lg font-bold font-sans text-xs border bg-rose-500/5 hover:bg-rose-500 hover:text-white text-rose-400 border-rose-500/20 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               VOTE AGAINST
                             </button>
@@ -191,6 +209,12 @@ export function Governance() {
 
               {/* Status Message */}
               <div className="flex flex-col gap-4 mt-6">
+                {notDeployedMessage && (
+                  <div className="text-[10px] font-mono text-amber-400 break-all text-center">
+                    {notDeployedMessage}
+                  </div>
+                )}
+
                 {!isConnected && (
                   <div className="flex flex-col items-center gap-4">
                     <p className="text-xs text-slate-400 font-sans">
@@ -211,7 +235,7 @@ export function Governance() {
                     {isSuccess && (
                       <div className="mt-4 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs">
                         <div className="font-bold mb-1">🎉 VOTE CAST SUCCESSFUL!</div>
-                        <div>Vote transaction confirmed on Qanto Testnet.</div>
+                        <div>Vote transaction confirmed on {deployment?.name ?? `chain ${chainId}`}.</div>
                         {txHash && <div className="mt-1 font-mono text-[10px] break-all">Hash: {txHash}</div>}
                         <div className="mt-1 text-slate-400">
                           Voted {votedDirection} on proposal {votedProposalId ? `${votedProposalId.slice(0, 15)}...` : ''}
