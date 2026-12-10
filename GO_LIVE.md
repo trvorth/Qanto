@@ -25,6 +25,23 @@ separate fixes; do not treat "contracts compile" as "bridge works."
 | Deploy script chain guards | refuses wrong chain id / missing committee |
 | Dapp address handling | zero-address fallback, no hardcoded/fake addresses |
 
+### Progress as of 2026-12-10 (Tier B, digest parity)
+
+The cross-chain bridge is **not live**, but the first blocker is characterized
+and half-resolved: the Rust canonical release digest is now implemented and
+proven byte-for-byte equal to `QantoBridge.releaseDigest`
+(`qanto-relayer/src/release_digest.rs`, pinned to a contract-derived vector;
+commit `75aba00`, plus a Foundry conformance test). Still required before a
+claim can be authorized on-chain: **threshold committee multi-sig** (the
+relayer signs with one key; the contract needs a threshold), **capacity
+accounting** (QCP-031), **EVM submission** (nothing broadcasts today), and
+**verifier alignment** (the ML-DSA stub path must not be the authorization
+path). Also found: the zk-sdk helper named `keccak_bytes` actually uses the
+custom qanhash32x, not keccak256 — it cannot reproduce the on-chain digest,
+which is why the parity module uses sha3 Keccak256 directly.
+
+See `Docs/protocol_changes/QCP-034_Bridge_Claim_Signature_Alignment.md`.
+
 Deployment script: `SmartContracts/scripts/deploy_bsc.js`
 Verification: `SmartContracts/scripts/verify_bsc_deployment.js`
 Deploys: `QANTO` (BEP-20), `QantoBridge`, `WQNTO`, `QUSD`, `QantoFaucet`
@@ -42,7 +59,9 @@ deployer's, so only the bridge can mint.
    a keccak256 domain-separated digest, and explicitly says "NOT EIP-712."
    These cannot verify the same signatures. Either the Rust side must sign with
    secp256k1/keccak to match BSC, or BSC must gain a PQ verifier — a design
-   decision, not a patch.
+   decision, not a patch. (The digest parity itself is now implemented and
+   proven — see Progress above; the signing/wiring, threshold, capacity, and
+   submission steps remain.)
 
 2. **The Rust bridge verifier is a stub, not production-real.**
    `bridge_verifier.rs:361` ("In production, this would verify actual
