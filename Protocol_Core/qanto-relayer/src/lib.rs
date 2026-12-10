@@ -20,11 +20,13 @@
 
 mod adapters;
 mod config;
+mod release_digest;
 mod coordinator;
 mod error;
 mod ports;
 mod runtime;
 
+pub use release_digest::release_digest;
 pub use config::RelayerConfig;
 pub use error::{RelayerError, RelayerResult};
 pub use runtime::RuntimeBuilder;
