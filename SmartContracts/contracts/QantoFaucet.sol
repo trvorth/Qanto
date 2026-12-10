@@ -16,7 +16,8 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
  *  - Global daily drip limit (MAX_DAILY_MINT) prevents bulk abuse
  *  - Pause circuit-breaker for emergency shutdown
  *  - Reentrancy guard on stateful methods
- *  - Production-network guard: reverts on chain IDs 1 (Mainnet) and 137 (Polygon)
+ *  - Production-network guard: reverts on chain IDs 1 (Ethereum Mainnet),
+ *    56 (BNB Smart Chain Mainnet) and 137 (Polygon)
  *
  * Deployment policy: MUST NOT be deployed on production networks.
  * Enforced at constructor time via network guard.
@@ -61,9 +62,16 @@ contract QantoFaucet is Ownable2Step, Pausable, ReentrancyGuard {
     // ─── Constructor ──────────────────────────────────────────────────────────
 
     constructor() Ownable(msg.sender) {
-        // Refuse deployment on known production chain IDs
+        // Refuse deployment on ANY production chain ID.
+        //
+        // The list must include every chain on which this faucet must never
+        // exist. BSC mainnet (56) was previously missing from this list, which
+        // meant the faucet could have been deployed on BNB Smart Chain
+        // mainnet and handed out a 10,000,000 eQNTO supply. The deployment
+        // script refused to deploy it there, but the contract's own guard is
+        // the authoritative boundary and must be correct on its own.
         uint256 chainId = block.chainid;
-        if (chainId == 1 || chainId == 137) {
+        if (chainId == 1 || chainId == 56 || chainId == 137) {
             revert ProductionNetworkForbidden(chainId);
         }
         _dailyWindowStart = block.timestamp;

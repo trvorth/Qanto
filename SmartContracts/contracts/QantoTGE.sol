@@ -43,7 +43,15 @@ contract QantoTGE is Ownable, ReentrancyGuard {
         isPresaleActive = !isPresaleActive;
     }
 
-    function withdrawETH() external onlyOwner {
+    /**
+     * @notice Withdraw the native currency raised by the presale.
+     * @dev The `nonReentrant` guard is REQUIRED here, not decorative: this
+     *      function sends ETH to the owner, and the owner may be a contract
+     *      that calls back into this contract during the transfer. Without the
+     *      guard, a reentrant call could observe and move the same balance
+     *      twice. `buyTokens` already carries the guard; this path did not.
+     */
+    function withdrawETH() external onlyOwner nonReentrant {
         (bool success, ) = payable(owner()).call{value: address(this).balance}("");
         require(success, "ETH withdrawal failed.");
     }

@@ -1,0 +1,47 @@
+# OpenZeppelin v5 is resolved from the npm install that Hardhat already uses
+# (see remappings.txt), so there is exactly ONE copy of the library in the
+# tree. `forge install` is deliberately not used: a second vendored copy
+# would let the two build systems drift apart, and the point of this directory
+# is that the Foundry suite and the Hardhat suite compile the SAME dependency
+# version. If node_modules is absent, run `npm install` in SmartContracts/.
+#
+# forge-std IS vendored under lib/ because it is a test-only dependency with
+# no npm distribution.
+
+[profile.default]
+src = "contracts"
+out = "forge-out"
+libs = ["lib"]
+test = "test/foundry"
+script = "script/foundry"
+cache_path = "forge-cache"
+solc_version = "0.8.24"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+# The DEX router's liquidity and swap entry points need more EVM stack slots
+# than the legacy code generator provides, exactly as in the Hardhat build.
+via_ir = true
+bytecode_hash = "none"
+# The Qanto token standard is 9 decimals; no FFI or RPC access is required for
+# the default suite, so every test is deterministic and offline.
+ffi = false
+fs_permissions = [{ access = "read", path = "./" }]
+
+[profile.default.fuzz]
+runs = 256
+
+[fmt]
+line_length = 100
+tab_width = 4
+bracket_spacing = false
+int_types = "long"
+
+[rpc_endpoints]
+# Free, public, key-less BSC endpoints. No paid provider, no metered plan.
+bsc = "${BSC_RPC_URL}"
+bscTestnet = "${BSC_TESTNET_RPC_URL}"
+
+[etherscan]
+bsc = { key = "${BSCSCAN_API_KEY}", chain = 56 }
+bscTestnet = { key = "${BSCSCAN_API_KEY}", chain = 97 }

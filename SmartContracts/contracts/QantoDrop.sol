@@ -12,7 +12,22 @@ contract QantoDrop is Ownable, ReentrancyGuard {
 
     IERC20 public immutable qntoToken;
     bytes32 public merkleRoot;
-    mapping(bytes32 => mapping(address => bool)) private _claimedByRoot;
+
+    /**
+     * @notice Accounts that have already claimed, per account.
+     * @dev Claim state is deliberately NOT keyed by the Merkle root.
+     *
+     *      Keying it by root allowed a double claim: an account that had
+     *      claimed under root R1 could claim again under a new root R2 that
+     *      still contained the same leaf, because `_claimedByRoot[R2][addr]`
+     *      was false. The owner only has to publish a new root once, after
+     *      which every previously-claimed account could take its allocation
+     *      again, draining the drop.
+     *
+     *      Tracking the account alone makes a claim a once-per-account event
+     *      regardless of how the root evolves.
+     */
+    mapping(address => bool) private _claimed;
 
     event Claimed(address indexed claimant, uint256 amount);
     event MerkleRootUpdated(bytes32 newRoot);
@@ -32,19 +47,20 @@ contract QantoDrop is Ownable, ReentrancyGuard {
     }
 
     function hasClaimed(address account) external view returns (bool) {
-        return _claimedByRoot[merkleRoot][account];
+        return _claimed[account];
     }
 
     function claim(uint256 amount, bytes32[] calldata merkleProof) external nonReentrant {
-        require(!_claimedByRoot[merkleRoot][msg.sender], "QantoDrop: Airdrop already claimed.");
-        
+        // Once per account, across every root this contract has ever published.
+        require(!_claimed[msg.sender], "QantoDrop: Airdrop already claimed.");
+
         // Verify the merkle proof
         bytes32 node = keccak256(abi.encodePacked(msg.sender, amount));
         require(MerkleProof.verify(merkleProof, merkleRoot, node), "QantoDrop: Invalid proof.");
 
-        _claimedByRoot[merkleRoot][msg.sender] = true;
+        _claimed[msg.sender] = true;
         qntoToken.safeTransfer(msg.sender, amount);
-        
+
         emit Claimed(msg.sender, amount);
     }
 
