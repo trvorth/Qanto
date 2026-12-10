@@ -667,12 +667,119 @@ async fn test_bridge_fail_closed_invariant() {
         "fail-closed bridge must reject a claim without committee signatures"
     );
     let err_msg = res.unwrap_err().to_string();
+    // NOTE (QCP-031): in this build the capacity gate is frequently the
+    // OPERATIVE rejection, not the signature gate. With total_bridge_locked at
+    // its initial value of 0 and a non-zero claim amount, the claim is
+    // rejected with "exceeds available bridge locked capacity (locked: 0,
+    // already claimed: 0)". That is still fail-closed (nothing is minted) but
+    // it is the QCP-031 defect, not correct behaviour: a legitimate claim is
+    // rejected because the lock counter was never populated.
+    //
+    // All of these are fail-closed, so all are acceptable here. The capacity
+    // defect itself is pinned by
+    // `test_bridge_capacity_is_zero_by_default_and_blocks_any_claim` below.
     assert!(
         err_msg.contains("Bridge claims are disabled")
             || err_msg.contains("inclusion proof failed")
             || err_msg.contains("Bridge claim rejected by verifier")
             || err_msg.contains("exceeds available bridge locked capacity"),
         "Expected the fail-closed bridge rejection, got: {err_msg}"
+    );
+
+    dag.shutdown().await.ok();
+}
+
+/// Test: QCP-031 defect pin.
+///
+/// Property: the bridge capacity counter starts at 0 and is never incremented
+/// by any production code path (`process_bridge_lock` has zero call sites), so
+/// the capacity gate rejects EVERY claim with a positive amount regardless of
+/// whether the claim is otherwise valid.
+///
+/// This test fails if the counter is ever populated by production code (which
+/// would indicate the QCP-031 fix landed and this pin should be replaced with
+/// a positive "accepts valid claim" test).
+///
+/// It is written as a defect pin, not as a statement that rejection is correct.
+#[tokio::test]
+async fn test_bridge_capacity_is_zero_by_default_and_blocks_any_claim() {
+    use std::sync::Arc;
+
+    use qanto::{
+        qantodag::{QantoDAG, QantoDagConfig},
+        saga::PalletSaga,
+        types::UTXO,
+    };
+    use tokio::sync::RwLock;
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let storage_config = qanto::qanto_storage::StorageConfig {
+        data_dir: temp_dir.path().to_path_buf(),
+        max_file_size: 64 * 1024 * 1024,
+        compression_enabled: false,
+        encryption_enabled: false,
+        wal_enabled: true,
+        sync_writes: false,
+        cache_size: 16 * 1024 * 1024,
+        compaction_threshold: 1,
+        max_open_files: 100,
+        memtable_size: 16 * 1024 * 1024,
+        write_buffer_size: 4 * 1024 * 1024,
+        batch_size: 1000,
+        parallel_writers: 2,
+        enable_write_batching: true,
+        enable_bloom_filters: true,
+        enable_async_io: false,
+        sync_interval: std::time::Duration::from_millis(100),
+        compression_level: 3,
+    };
+    let db = qanto::qanto_storage::QantoStorage::new(storage_config).expect("storage");
+    let config = QantoDagConfig {
+        num_chains: 1,
+        target_block_time: 1000,
+        initial_validator: "test_bridge_capacity_pin_validator".to_string(),
+        genesis_timestamp: 1_717_250_400,
+        dev_fee_rate: 100_000_000,
+        additional_validators: Vec::new(),
+        genesis_validator_public_keys: Vec::new(),
+        genesis_validator_id: None,
+    };
+    let dag = QantoDAG::new(
+        config,
+        std::sync::Arc::new(PalletSaga::new(
+            #[cfg(feature = "infinite-strata")]
+            None,
+        )),
+        db,
+        qanto::config::LoggingConfig::default(),
+    )
+    .expect("DAG construction");
+
+    // THE DEFECT: the counter is zero by default.
+    assert_eq!(
+        *dag.total_bridge_locked.read().await,
+        0,
+        "total_bridge_locked must start at 0; a non-zero value would          indicate the QCP-031 fix (wiring process_bridge_lock) has landed"
+    );
+
+    // A trivially small claim that any sane capacity would accept is still
+    // rejected, and rejected specifically for capacity.
+    let mut tx = qanto::transaction::Transaction::new_dummy();
+    tx.metadata.insert("bridge_source_tx_hash".to_string(), "0xCAPACITYPIN".to_string());
+    tx.metadata.insert("bridge_recipient".to_string(), "0xabc".to_string());
+    tx.metadata.insert("bridge_amount".to_string(), "1".to_string());
+    tx.metadata.insert("bridge_source_chain".to_string(), "1".to_string());
+    tx.metadata.insert("bridge_nonce".to_string(), "1".to_string());
+    tx.metadata.insert("bridge_relayer_signatures".to_string(), String::new());
+
+    let utxos: Arc<RwLock<HashMap<String, UTXO>>> = Arc::new(RwLock::new(HashMap::new()));
+    let res = dag.process_bridge_claim(&tx, &utxos).await;
+
+    assert!(res.is_err(), "a claim must not succeed while capacity is 0");
+    let err = res.unwrap_err().to_string();
+    assert!(
+        err.contains("exceeds available bridge locked capacity"),
+        "Expected the capacity-gate rejection that demonstrates the QCP-031          defect (counter never incremented), got: {err}. If the verifier now          rejects first for a different reason, re-check whether the fix landed."
     );
 
     dag.shutdown().await.ok();

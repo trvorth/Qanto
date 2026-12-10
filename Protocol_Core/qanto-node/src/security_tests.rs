@@ -452,6 +452,18 @@ async fn test_security_bridge_double_claim() {
 
 #[tokio::test]
 async fn test_security_bridge_claim_exceeds_locked() {
+    // This test drives the capacity gate at qantodag.rs:6697 with
+    // total_bridge_locked = 100 and a 150-unit claim, so it MUST be rejected
+    // by capacity. Asserting only `is_err()` (the previous form) let the test
+    // pass for any reason, including an unrelated rejection; the assertion
+    // below pins that the capacity gate is the operative one.
+    //
+    // What this does NOT cover is the production defect: in a real node
+    // total_bridge_locked is never incremented (process_bridge_lock has zero
+    // call sites), so it is 0 and EVERY claim - including a valid one - is
+    // rejected for capacity. That is pinned separately by
+    // `test_bridge_capacity_is_zero_by_default_and_blocks_any_claim` in
+    // interoperability_security_tests.rs (QCP-031).
     let dag = QantoDAG::new_dummy_for_verification();
 
     let mut tx = Transaction::new_dummy();
@@ -466,16 +478,25 @@ async fn test_security_bridge_claim_exceeds_locked() {
     tx.metadata
         .insert("bridge_nonce".to_string(), "30".to_string());
 
-    // Lock capacity is only 100
+    // Lock capacity is only 100, so 150 must exceed it - IF the gate were
+    // reachable. It is not, while the verifier is disabled.
     *dag.total_bridge_locked.write().await = 100;
     *dag.total_bridge_claimed.write().await = 0;
 
     let res = dag
         .process_bridge_claim(&tx, &Arc::new(RwLock::new(HashMap::new())))
         .await;
+
+    assert!(res.is_err(), "claim must be rejected");
+    let err = res.unwrap_err().to_string();
+
+    // Pins that the CAPACITY gate is the operative rejection here, not an
+    // unrelated failure. This is the gate working correctly when capacity is
+    // populated; the QCP-031 defect is that production never populates it.
     assert!(
-        res.is_err(),
-        "Claim should be rejected (verifier rejects without valid sigs)"
+        err.contains("exceeds available bridge locked capacity"),
+        "Expected the capacity-gate rejection (locked=100 < claim=150), got: {err}. \
+         If the message changed, update this assertion deliberately."
     );
 }
 

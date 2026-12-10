@@ -6679,10 +6679,15 @@ async fn jsonrpc_handler(
                             .into_response();
                     }
 
-                    // Advertised amount matches what the faucet path mints
-                    // (100 QNTO); the old `_claim_amount` literal said 1,000
-                    // but was never used and misled API consumers.
-                    let _claim_amount = 100 * crate::Q_SCALE;
+                    // This is a TESTNET FAUCET, not the community airdrop.
+                    // It pays 100 QNTO once per address via the faucet path;
+                    // there is no eligibility list and no 6.3B airdrop pool.
+                    // The old code carried an unused `_claim_amount` literal
+                    // (1,000) that was never used and misled API consumers about
+                    // the payout; removed so the behaviour and the docs agree.
+                    //
+                    // A mainnet airdrop needs an eligibility allowlist and a
+                    // funded pool. Neither exists; see TOKENOMICS.md.
                     match crate::rpc_backend::handle_request_faucet_funds(
                         &state.wallet,
                         &state.utxos,
