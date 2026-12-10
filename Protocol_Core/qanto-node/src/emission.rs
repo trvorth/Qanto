@@ -481,12 +481,21 @@ impl Emission {
         }
     }
 
+    /// Flat-to-cap emission policy factor (1.0 = no decay).
+    ///
+    /// QCP-033 replaced the previous 0.999-per-period multiplier with a flat
+    /// reward that runs to the 21B hard cap. The old factor was decorative:
+    /// 0.999^40 = 0.9608, i.e. only ~4% decline across the entire emission.
+    /// A constant reward with a hard cap is one rule to explain and cannot
+    /// exceed the cap. The dormant V2 path still uses HALVING_FACTOR_FIXED.
+    pub const EMISSION_FLAT_FACTOR: u128 = crate::QANTO_SCALE; // 1.0 = flat
+
     pub fn default_with_timestamp(genesis_timestamp: u64, num_chains: u32) -> Self {
         Self::new(
             INITIAL_REWARD,
             TOTAL_SUPPLY,
             HALVING_PERIOD,
-            HALVING_FACTOR_FIXED,
+            Self::EMISSION_FLAT_FACTOR,
             genesis_timestamp,
             num_chains,
         )

@@ -59,16 +59,41 @@ fn test_emission_supply_tracking() {
 }
 
 #[test]
-fn test_halving_mechanism() {
+fn test_flat_emission_until_cap() {
+    // QCP-033: flat-to-cap. The reward is constant (no halving) and issuance
+    // stops at the hard cap. This replaced the old decorative 0.999 decay.
+    use qanto::emission::Emission;
     let genesis_time = 1_000_000u64;
-    let num_chains = 1u32;
-    let emission = Emission::default_with_timestamp(genesis_time, num_chains);
+    let scale = qanto::emission::SCALE;
+    let flat = qanto::emission::Emission::EMISSION_FLAT_FACTOR;
 
-    let initial_reward = emission.calculate_reward(genesis_time).unwrap();
-    let hp = emission::HALVING_PERIOD;
-    let reward_after_halving = emission.calculate_reward(genesis_time + hp).unwrap();
+    // Small synthetic cap so the test terminates quickly: 3 blocks' worth.
+    let cap = 3 * 50 * scale;
+    let mut e = Emission::new(
+        50 * scale,
+        cap,
+        qanto::emission::HALVING_PERIOD,
+        flat,
+        genesis_time,
+        1,
+    );
 
-    assert!(reward_after_halving < initial_reward);
+    let initial = e.calculate_reward(genesis_time).unwrap();
+    assert_eq!(initial, 50 * scale);
+    // Flat: no decay across periods.
+    assert_eq!(e.calculate_reward(genesis_time + qanto::emission::HALVING_PERIOD).unwrap(), 50 * scale);
+    assert_eq!(e.calculate_reward(genesis_time + 1000 * qanto::emission::HALVING_PERIOD).unwrap(), 50 * scale);
+
+    // Mint until the cap, then issuance must stop (reward 0).
+    for _ in 0..10 {
+        let r = e.calculate_reward(genesis_time).unwrap();
+        if r == 0 {
+            break;
+        }
+        e.update_supply(r).unwrap();
+    }
+    assert_eq!(e.current_supply(), cap);
+    assert_eq!(e.calculate_reward(genesis_time).unwrap(), 0, "issuance must stop at the cap");
 }
 
 #[test]

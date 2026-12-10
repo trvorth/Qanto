@@ -1,9 +1,34 @@
 # Qanto Tokenomics
 
-> **Version:** 1.0.0  
-> **Last Updated:** 2026-09-10  
+> **Version:** 1.2.0  
+> **Last Updated:** 2026-12-10  
 > **Status:** Research codebase — not safe for testnet  
 > **Related:** [QCP-021 Testnet Launch Plan](../protocol_changes/QCP-021_Testnet_Launch.md) | [Fee Model](../protocol_changes/fee-model.md) | [State Sustainability](./state-sustainability.md)
+>
+> **Changelog**
+>
+> - **1.2.0 (2026-12-10):** Emission changed from a decorative `0.999`/97-day
+>   decay to **flat 50 QNTO/block with a hard stop at the 21B cap** (QCP-033).
+>   The old factor was ~4% decline over the entire emission. See
+>   `Docs/protocol_changes/QCP-033_Finite_Emission_Schedule.md`.
+> - **1.1.0 (2026-12-10):** Corrected the allocation, supply and airdrop
+>   descriptions to match the values actually compiled into the node. The
+>   previous 30/25/20/15/10 split and the "no minting post-genesis" claim
+>   described a model that was never implemented. See the supersession notice
+>   under Genesis Allocation. The 80/15/5 model with a 20% genesis prefund and
+>   80% emission is what the chain enforces.
+
+---
+
+## Canonical implementation note
+
+The numbers in this document must always be read against the source of truth:
+`Protocol_Core/qanto-node/src/lib.rs` (`MAX_TOTAL_SUPPLY`, `COMMUNITY_ALLOC`,
+`ECO_DEV_ALLOC`, `LIQUIDITY_ALLOC`, `GENESIS_PREFUND`) and
+`Protocol_Core/qanto-node/src/emission.rs` (`INITIAL_REWARD`,
+`HALVING_FACTOR_FIXED`, `EMISSION_V2_COMMUNITY_CAP`). Those carry compile-time
+assertions; this document does not. If this document and the source disagree,
+the source wins and this document is wrong.
 
 ---
 
@@ -43,38 +68,69 @@ Qanto (QNTO) is the native utility and governance token of the Qanto Layer-0 blo
 
 | Parameter | Value |
 |-----------|-------|
-| **Total Supply** | 21,000,000,000 QNTO (21 billion) |
+| **Total Supply (cap)** | 21,000,000,000 QNTO (21 billion) |
 | **Decimal Precision** | 9 (1 QNTO = 1,000,000,000 base units) |
-| **Supply Type** | Fixed cap — mathematically sealed at genesis |
-| **Mint Authority** | None — no inflationary minting post-genesis |
+| **Supply Model** | Hard cap of 21B, but **not** fully issued at genesis. 20% is prefunded at genesis; the remaining 80% is emitted over time by block rewards (asymptotic decay, bounded by the cap). Supply therefore grows from 20% to 100% of cap over time and never exceeds 21B. |
+| **Mint Authority** | No discretionary mint. Emissions are the only issuance, they are rule-bound (see Emission Schedule), and they stop at the 21B cap. There is no admin mint key. |
 
-### Genesis Allocation
+### Genesis Allocation (canonical, enforced)
 
-| Allocation | Percentage | Amount (QNTO) | Vesting | Purpose |
-|------------|------------|---------------|---------|---------|
-| Community Airdrop | 30% | 6,300,000,000 | 100% at genesis | Broad distribution to early adopters, GitHub contributors, Discord community, bug reporters |
-| Validator Rewards Pool | 25% | 5,250,000,000 | 10-year linear release | Security budget — block rewards and staking incentives |
-| Ecosystem Fund | 20% | 4,200,000,000 | 4-year, 1-year cliff | Grants, developer tooling, partnerships, integrations |
-| Team & Contributors | 15% | 3,150,000,000 | 4-year, 1-year cliff | Core team alignment with long-term protocol success |
-| Treasury | 10% | 2,100,000,000 | Governance-controlled | Protocol operations, security bounties, emergency reserves |
+The following are the values **compiled into the node and asserted at compile
+time** (`qanto-node/src/lib.rs`, `qanto-node/src/emission.rs`). They are the
+single source of truth; any document that disagrees with them is wrong.
 
-### Vesting Schedule Detail
+| Allocation | Percentage | Amount (QNTO) | When | Purpose |
+|------------|------------|---------------|------|---------|
+| Community Emission Pool | 80% | 16,800,000,000 | Emitted over time by block rewards (asymptotic decay), capped | Security budget, validator/staking rewards, public distribution |
+| Ecosystem & Development Fund | 15% | 3,150,000,000 | Prefunded at genesis | Grants, developer tooling, partnerships, integrations |
+| Public Liquidity | 5% | 1,050,000,000 | Prefunded at genesis | DEX bootstrapping |
+| **Genesis prefund (total)** | **20%** | **4,200,000,000** | At genesis | ECO_DEV (15%) + LIQUIDITY (5%) |
 
-```
-Year 0:  6.3B (airdrop) + 0.525B (validator) + 0 (ecosystem) + 0 (team) + 0.21B (treasury) = 7.035B
-Year 1:  +0.525B (validator) + 1.05B (ecosystem) + 0.7875B (team) + 0.21B (treasury) = 9.6075B
-Year 2:  +0.525B (validator) + 1.05B (ecosystem) + 0.7875B (team) + 0.21B (treasury) = 12.18B
-Year 3:  +0.525B (validator) + 1.05B (ecosystem) + 0.7875B (team) + 0.21B (treasury) = 14.7525B
-Year 4:  +0.525B (validator) + 0 (ecosystem) + 0.7875B (team) + 0.21B (treasury) = 16.275B
-Year 5:  +0.525B (validator) + 0 + 0 + 0.21B (treasury) = 17.01B
-Year 6:  +0.525B (validator) + 0 + 0 + 0.21B (treasury) = 17.745B
-Year 7:  +0.525B (validator) + 0 + 0 + 0.21B (treasury) = 18.48B
-Year 8:  +0.525B (validator) + 0 + 0 + 0.21B (treasury) = 19.215B
-Year 9:  +0.525B (validator) + 0 + 0 + 0.21B (treasury) = 19.95B
-Year 10: +0.525B (validator) + 0 + 0 + 0.21B (treasury) = 20.685B
-```
+The compile-time assertion `COMMUNITY_ALLOC + ECO_DEV_ALLOC + LIQUIDITY_ALLOC
+== MAX_TOTAL_SUPPLY` must hold or the crate will not build, and
+`GENESIS_PREFUND == MAX_TOTAL_SUPPLY / 5` must hold. A genesis that prefunds
+the full 21B would leave nothing to emit and cause block rewards to mint on an
+already-full supply, so only 20% is prefunded.
 
-Remaining ~315M QNTO stays in treasury reserve for long-term protocol needs.
+> **Supersedes an earlier schedule.** A previous draft of this document described
+> a 30% airdrop / 25% validator / 20% ecosystem / 15% team / 10% treasury split
+> (6.3B / 5.25B / 4.2B / 3.15B / 2.1B). **That schedule was never implemented
+> and does not exist on-chain.** If you intend to adopt it, it requires a
+> protocol-change proposal and code changes — it must not be described as the
+> current distribution in the meantime. Note also that the "Community Airdrop"
+> is not a 6.3B pool in the code: `qanto_claimAirdrop` is a **testnet faucet**
+> paying 100 QNTO once per address (see the note below), not an allocation of a
+> 6.3B pool.
+
+### Issuance / Vesting Schedule (canonical)
+
+The earlier per-year vesting table was derived from the superseded 30/25/20/15/10
+schedule and is void. The actual issuance is rule-bound emission, not a
+manual vesting table:
+
+- **Genesis:** 4.2B QNTO (20%) exists at launch — 3.15B Ecosystem & Development
+  Fund plus 1.05B Public Liquidity.
+- **Then:** the 16.8B Community Emission Pool (80%) is released by block
+  rewards at a **flat 50 QNTO per block, with no decay**. Issuance stops when
+  total supply reaches the 21B hard cap. (This is the QCP-033 model, adopted
+  2026-12-10. The previous `0.999`-per-period multiplier was decorative —
+  `0.999^40 = 0.9608`, only ~4% decline across the whole emission — and was
+  replaced by a single flat rule that cannot exceed the cap.)
+- **No manual cliffs or team vesting exist in the code.** There is no team
+  allocation and no treasury allocation in the sealed constants. If a team or
+  treasury allocation is desired, it is a new allocation requiring a protocol
+  change and corresponding code — it cannot be described as existing today.
+
+### Airdrop: what the code actually does
+
+`qanto_claimAirdrop` is a **testnet faucet**, not the 6.3B community airdrop
+described in earlier drafts. It grants **100 QNTO once per address** via the
+faucet path and records the address as claimed. There is no eligibility list
+and no 6.3B pool behind it. Consequently:
+
+- It is suitable for testnet bootstrapping only.
+- A mainnet airdrop requires an eligibility/allowlist mechanism and a funded
+  pool — neither exists yet. This is a backlog item, not a shipping feature.
 
 ---
 

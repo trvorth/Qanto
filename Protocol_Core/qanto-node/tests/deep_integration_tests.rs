@@ -937,22 +937,31 @@ fn test_emission_supply_cap() {
 /// Test: Halving reduces reward monotonically.
 /// Property: Reward at halving N+1 is always less than reward at halving N.
 #[test]
-fn test_halving_monotonicity() {
+fn test_emission_flat_monotone() {
+    // QCP-033: flat-to-cap replaced the halving curve. Issuance is constant
+    // (non-increasing, in fact equal) until the 21B cap, then zero. This test
+    // previously asserted a strict decrease per period under the decorative
+    // 0.999 decay; that behavior no longer exists by design.
     let genesis_time = 1_000_000u64;
     let emission = Emission::default_with_timestamp(genesis_time, 1);
 
     let hp = emission::HALVING_PERIOD;
     let mut prev_reward = emission.calculate_reward(genesis_time).unwrap();
+    assert!(prev_reward > 0, "genesis reward must be positive");
 
     for n in 1..=10 {
         let ts = genesis_time + n * hp;
         let reward = emission.calculate_reward(ts).unwrap();
         assert!(
-            reward < prev_reward,
-            "reward must decrease after halving {}: {} >= {}",
+            reward <= prev_reward,
+            "reward must never increase (period {}): {} > {}",
             n,
             reward,
             prev_reward
+        );
+        assert_eq!(
+            reward, prev_reward,
+            "QCP-033 flat schedule: reward must be constant before the cap"
         );
         prev_reward = reward;
     }

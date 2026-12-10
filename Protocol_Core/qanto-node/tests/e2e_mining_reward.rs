@@ -22,13 +22,13 @@ fn test_emission_supply_reduction_after_reward() {
     emission.update_supply(reward_y0).unwrap();
     assert_eq!(emission.current_supply(), 50_000_000_000);
 
-    // After 3 halving periods (~291 days): reward = 50 * 0.999^3 ≈ 49.85 QAN
+    // QCP-033: flat-to-cap. The reward is constant (no 0.999 decay) and runs
+    // to the 21B hard cap. After 3 periods (~291 days) it is still 50 QNTO.
     let hp = emission::HALVING_PERIOD;
     let reward_after_3_periods = emission.calculate_reward(genesis_time + 3 * hp).unwrap();
-    // 50 * 0.999^3 = 50 * 0.997002999 = 49.85014995 QAN
-    assert_eq!(reward_after_3_periods, 49 * emission::SCALE + 850_149_950);
+    assert_eq!(reward_after_3_periods, 50 * emission::SCALE);
     emission.update_supply(reward_after_3_periods).unwrap();
-    assert_eq!(emission.current_supply(), 50_000_000_000 + 49_850_149_950);
+    assert_eq!(emission.current_supply(), 100_000_000_000);
 
     assert!(emission.current_supply() < emission.total_supply());
 }
@@ -86,19 +86,28 @@ fn test_halving_10_year_schedule() {
     let hp = emission::HALVING_PERIOD;
     let _factor = emission::HALVING_FACTOR_FIXED; // 999_000_000 = 0.999
 
-    // With factor 0.999 per period: 50 → 49.95 → 49.90005 → ...
+    // QCP-033: flat-to-cap. The reward is constant at 50 across periods;
+    // there is no 0.999 per-period decay (that factor was decorative:
+    // 0.999^40 = 0.9608, ~4% over the whole emission).
     assert_eq!(emission.calculate_reward(genesis_time).unwrap(), 50 * scale);
     assert_eq!(
         emission.calculate_reward(genesis_time + hp).unwrap(),
-        49 * scale + 950_000_000
+        50 * scale
     );
     assert_eq!(
         emission.calculate_reward(genesis_time + 2 * hp).unwrap(),
-        49 * scale + 900_050_000
+        50 * scale
     );
     assert_eq!(
         emission.calculate_reward(genesis_time + 3 * hp).unwrap(),
-        49 * scale + 850_149_950
+        50 * scale
+    );
+    // And it does not decay even far out, until the hard cap stops it.
+    assert_eq!(
+        emission
+            .calculate_reward(genesis_time + 1000 * emission::HALVING_PERIOD)
+            .unwrap(),
+        50 * scale
     );
 }
 
