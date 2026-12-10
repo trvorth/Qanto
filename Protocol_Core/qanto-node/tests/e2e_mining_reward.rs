@@ -66,6 +66,22 @@ fn emission_total_supply_never_breached() {
 }
 
 #[test]
+fn v2_period_blocks_are_pinned_to_31ms_assumption() {
+    // QCP-033 §6: EMISSION_V2_PERIOD_BLOCKS is derived from a 31ms target
+    // block time. Pin it so nobody "tidies" the assumption away, and so any
+    // future activation on a non-31ms chain is visibly a deliberate change.
+    let period_blocks = emission::EMISSION_V2_PERIOD_BLOCKS;
+    let derived = (emission::EMISSION_V2_PERIOD_DURATION_SECONDS * 1_000)
+        .div_ceil(emission::EMISSION_V2_TARGET_BLOCK_TIME_MS);
+    assert_eq!(period_blocks, derived, "V2 period blocks must derive from 31ms");
+    assert_eq!(emission::EMISSION_V2_TARGET_BLOCK_TIME_MS, 31);
+    // At 31ms this is ~270.97M blocks/period; at a 1s chain the same reward
+    // would be ~8.4M blocks/period. Activating V2 on a 1s chain without
+    // recomputation would over-issue by ~32x per period.
+    assert_eq!(period_blocks, 270_967_742);
+}
+
+#[test]
 fn emission_per_chain_splits_reward() {
     let genesis_time = 1_000_000u64;
     for num_chains in [1u32, 2, 4, 8] {

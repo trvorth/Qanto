@@ -32,6 +32,14 @@ pub const EMISSION_V2_TARGET_BLOCK_TIME_MS: u64 = 31;
 /// Duration represented by one reward-decay period, in seconds.
 pub const EMISSION_V2_PERIOD_DURATION_SECONDS: u64 = HALVING_PERIOD;
 /// Number of blocks in one reward-decay period, rounded up.
+///
+/// COUPLING WARNING (QCP-033 §6): this is derived from a 31ms target block
+/// time (`EMISSION_V2_TARGET_BLOCK_TIME_MS`). It therefore describes a
+/// high-throughput (~32+ BPS) chain. V2 must NOT be activated on a chain with
+/// a different block time without recomputing this constant, or it will
+/// over-issue: at a 1s block time the same period would emit ~8.4M blocks'
+/// worth of reward, and the community pool would be reached in ~4 months
+/// instead of ~years. V2 is dormant; this is a trap for future activation.
 pub const EMISSION_V2_PERIOD_BLOCKS: u64 =
     (EMISSION_V2_PERIOD_DURATION_SECONDS * 1_000).div_ceil(EMISSION_V2_TARGET_BLOCK_TIME_MS);
 /// Initial chain-0 subsidy under the inactive V2 rules.
