@@ -130,3 +130,10 @@ tarpaulin-report.json
 /fuzz/artifacts/
 Protocol_Core/qanto-node/fuzz/corpus/
 Protocol_Core/qanto-node/fuzz/artifacts/
+# [FOUNDRY]
+SmartContracts/forge-out/
+SmartContracts/forge-cache/
+SmartContracts/cache/
+# forge-std is a vendored, test-only Foundry dependency. Re-create it with:
+#   git clone --depth 1 --branch v1.9.7 https://github.com/foundry-rs/forge-std.git SmartContracts/lib/forge-std
+SmartContracts/lib/
