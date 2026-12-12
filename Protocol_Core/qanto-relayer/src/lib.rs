@@ -21,12 +21,16 @@
 mod adapters;
 mod config;
 mod release_digest;
+mod release_submit;
 mod coordinator;
 mod error;
 mod ports;
 mod runtime;
 
 pub use release_digest::release_digest;
+pub use release_submit::{
+    build_release_calldata, sign_compact, sign_eip1559, submit_raw, verify_threshold,
+};
 pub use config::RelayerConfig;
 pub use error::{RelayerError, RelayerResult};
 pub use runtime::RuntimeBuilder;

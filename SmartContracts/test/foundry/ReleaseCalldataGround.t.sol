@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Test} from "forge-std/Test.sol";
+
+/// Ground truth for the Rust relayer's `build_release_calldata` (QCP-034).
+///
+/// This test IS the generator of the pinned vector: it encodes the release
+/// call with Solidity's own `abi.encodeWithSelector` for fixed inputs and
+/// ASSERTS the bytes equal the vector the Rust side pins
+/// (`RELEASE_CD3_EXPECTED_HEX` in `release_submit.rs`). Both directions are
+/// covered: this asserts the Solidity encoding has not drifted, and the Rust
+/// unit test asserts the Rust encoding matches the same bytes. The vector was
+/// additionally cross-checked byte-for-byte against ethers v6 `AbiCoder`.
+contract ReleaseCalldataGroundTest is Test {
+    function test_Ground() public pure {
+        address token = address(0x2e234DAe75C793f67A35089C9d99245E1C58470b);
+        address recipient = address(0xB0B);
+        uint256 amount = 1_000_000_000;
+        bytes32 sourceTxHash = keccak256("sourcetx");
+        uint256 nonce = 7;
+
+        bytes[] memory sigs = new bytes[](3);
+        for (uint i; i < 3; i++) {
+            bytes memory one = new bytes(65);
+            for (uint j; j < 64; j++) {
+                one[j] = 0x11;
+            }
+            one[64] = bytes1(uint8(0x10 + i));
+            sigs[i] = one;
+        }
+        bytes memory cd = abi.encodeWithSelector(
+            bytes4(keccak256("release(address,address,uint256,bytes32,uint256,bytes[])")),
+            token,
+            recipient,
+            amount,
+            sourceTxHash,
+            nonce,
+            sigs
+        );
+        bytes memory expected = hex"d172b2b50000000000000000000000002e234dae75c793f67a35089c9d99245e1c58470b0000000000000000000000000000000000000000000000000000000000000b0b000000000000000000000000000000000000000000000000000000003b9aca00009fa3ece370b5b70296b3c48adf33d148202f1e9b2f2b329ebf8370d10fdf90000000000000000000000000000000000000000000000000000000000000000700000000000000000000000000000000000000000000000000000000000000c00000000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000e00000000000000000000000000000000000000000000000000000000000000160000000000000000000000000000000000000000000000000000000000000004111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000411111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000041111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111200000000000000000000000000000000000000000000000000000000000000";
+        assertEq(cd, expected, "release calldata drifted from the pinned vector shared with the Rust relayer");
+        assertEq(cd.length, 708, "708 = 4 selector + 6*32 head + 32 len + 3*(32 + 96)");
+    }
+}
