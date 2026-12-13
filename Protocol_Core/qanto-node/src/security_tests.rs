@@ -182,6 +182,7 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         total_bridge_locked: StdArc::new(tokio::sync::RwLock::new(0)),
         total_bridge_claimed: StdArc::new(tokio::sync::RwLock::new(0)),
         processed_bridge_claims: StdArc::new(DashMap::new()),
+        bridge_lock_receipts: StdArc::new(tokio::sync::RwLock::new(HashMap::new())),
         tx_index: StdArc::new(DashMap::new()),
         address_index: StdArc::new(DashMap::new()),
         validator_blocks_index: StdArc::new(DashMap::new()),
@@ -331,6 +332,126 @@ async fn test_security_chain_id_replay_protection() {
     );
 }
 
+/// QCP-031: build a claim tx carrying a fully verified QCP-018 source bundle
+/// (canonical inclusion proof over the lock-event tree + 14/21 ML-DSA-65
+/// signatures from the live testnet-seeded committee), mirroring the
+/// construction in `qantodag.rs`'s
+/// `e2e_bridge_claim_with_valid_proof_and_committee_sigs_mints` so the bundle
+/// passes `verify_bridge_source_proof` unchanged. Needed by tests that must
+/// reach checks BEHIND the verification step (dedup, receipt gate, capacity
+/// gate) under the QCP-031 gate ordering.
+pub(crate) fn verified_bridge_claim_tx(
+    source_chain: &str,
+    source_tx: &str,
+    recipient: &str,
+    amount: u128,
+    claim_nonce: u64,
+) -> Transaction {
+    use my_blockchain::qanto_hash::QantoHasher;
+
+    use crate::bridge_verifier::{
+        build_bridge_merkle_tree, compute_message_id, generate_bridge_merkle_proof,
+        serialize_bridge_merkle_proof, BridgeMessage,
+    };
+
+    // Lock event derived EXACTLY as verify_bridge_source_proof derives it
+    // from the claim metadata, and the header root from the header.
+    let lock_event = format!("{source_chain}:{source_tx}:{amount}:{recipient}");
+    let leaf_hashes: Vec<[u8; 32]> = ["ev0", "ev1", lock_event.as_str(), "ev3", "ev4", "ev5", "ev6"]
+        .iter()
+        .map(|ev| {
+            let mut h = QantoHasher::new();
+            h.update(b"QANTO\0BRIDGE-LOCK-LEAF\0");
+            h.update(ev.as_bytes());
+            h.finalize()
+        })
+        .collect();
+    let tree_root = {
+        let levels = build_bridge_merkle_tree(&leaf_hashes);
+        levels[levels.len() - 1][0]
+    };
+    let mut hdr = b"block-header-42".to_vec();
+    hdr.extend_from_slice(&tree_root);
+    let block_header_hex = hex::encode(hdr);
+    let proof = generate_bridge_merkle_proof(&leaf_hashes, 2).expect("proof generation");
+    let proof_hex = hex::encode(serialize_bridge_merkle_proof(&proof));
+
+    let sender_bytes: [u8; 32] = {
+        let mut b = [0u8; 32];
+        let padded =
+            crate::transaction::pad_ethereum_address("0x9F00000000000000000000000000000000000013");
+        let hex_part = padded.trim_start_matches("0x");
+        let raw = hex::decode(&hex_part[..hex_part.len().min(40)]).expect("sender hex");
+        b[32 - raw.len()..].copy_from_slice(&raw);
+        b
+    };
+    let receiver_bytes: [u8; 32] = {
+        let mut b = [0u8; 32];
+        let hex_part = recipient.trim_start_matches("0x");
+        let raw = hex::decode(&hex_part[..hex_part.len().min(40)]).expect("receiver hex");
+        b[32 - raw.len()..].copy_from_slice(&raw);
+        b
+    };
+    let unsigned = BridgeMessage {
+        message_id: [0u8; 32],
+        source_chain_id: source_chain.parse().expect("numeric chain id"),
+        sender: sender_bytes,
+        receiver: receiver_bytes,
+        amount,
+        token_id: [0u8; 32],
+        source_height: claim_nonce,
+        nonce: claim_nonce,
+        source_merkle_root: tree_root,
+    };
+    let message = BridgeMessage {
+        message_id: compute_message_id(&unsigned),
+        ..unsigned
+    };
+
+    let signing_preimage = {
+        let mut p = Vec::with_capacity(47);
+        p.extend_from_slice(b"qanto.bridge.v1");
+        p.extend_from_slice(&message.message_id);
+        p
+    };
+    let mut sigs: Vec<(u64, crate::post_quantum_crypto::QantoPQSignature)> = Vec::new();
+    for id in 0u64..14 {
+        let mut seed = [0u8; 32];
+        seed[..8].copy_from_slice(&id.to_be_bytes());
+        seed[8..16].copy_from_slice(b"TESTNET\0");
+        let (_, sk) = crate::post_quantum_crypto::generate_pq_keypair(Some(seed))
+            .expect("testnet committee key generation");
+        let sig = crate::post_quantum_crypto::pq_sign(&sk, &signing_preimage).expect("signing");
+        sigs.push((id, sig));
+    }
+    let sig_str = sigs
+        .iter()
+        .map(|(id, sig)| format!("{:x}:{}", id, hex::encode(&sig.0)))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let mut tx = Transaction::new_dummy();
+    tx.metadata
+        .insert("bridge_source_tx_hash".to_string(), source_tx.to_string());
+    tx.metadata
+        .insert("bridge_recipient".to_string(), recipient.to_string());
+    tx.metadata
+        .insert("bridge_amount".to_string(), amount.to_string());
+    tx.metadata
+        .insert("bridge_source_chain".to_string(), source_chain.to_string());
+    tx.metadata
+        .insert("bridge_nonce".to_string(), claim_nonce.to_string());
+    tx.metadata
+        .insert("bridge_merkle_proof".to_string(), proof_hex);
+    tx.metadata
+        .insert("bridge_receipt_proof".to_string(), "receipt".to_string());
+    tx.metadata
+        .insert("bridge_block_header".to_string(), block_header_hex);
+    tx.metadata
+        .insert("bridge_relayer_signatures".to_string(), sig_str);
+    tx
+}
+
 #[tokio::test]
 async fn test_security_bridge_claim_zero_signers() {
     let dag = QantoDAG::new_dummy_for_verification();
@@ -452,34 +573,35 @@ async fn test_security_bridge_double_claim() {
 
 #[tokio::test]
 async fn test_security_bridge_claim_exceeds_locked() {
-    // This test drives the capacity gate at qantodag.rs:6697 with
-    // total_bridge_locked = 100 and a 150-unit claim, so it MUST be rejected
-    // by capacity. Asserting only `is_err()` (the previous form) let the test
-    // pass for any reason, including an unrelated rejection; the assertion
-    // below pins that the capacity gate is the operative one.
-    //
-    // What this does NOT cover is the production defect: in a real node
-    // total_bridge_locked is never incremented (process_bridge_lock has zero
-    // call sites), so it is 0 and EVERY claim - including a valid one - is
-    // rejected for capacity. That is pinned separately by
-    // `test_bridge_capacity_is_zero_by_default_and_blocks_any_claim` in
-    // interoperability_security_tests.rs (QCP-031).
+    // QCP-031 (live-capacity semantics): the gate is now
+    // `amount > total_locked`, where total_locked is the LIVE sum of
+    // unconsumed lock receipts, and a claim only reaches the gate after
+    // (a) its source proof verifies and (b) a matching unconsumed lock
+    // receipt exists for its claim key. This test drives the gate with a
+    // fully verified bundle, a matching unconsumed receipt, and live
+    // capacity drained below the claim amount, so it MUST be rejected by
+    // capacity. The assertion pins that the capacity gate — not the
+    // verification, dedup, or receipt gate — is the operative rejection.
     let dag = QantoDAG::new_dummy_for_verification();
 
-    let mut tx = Transaction::new_dummy();
-    tx.metadata
-        .insert("bridge_source_tx_hash".to_string(), "0x123".to_string());
-    tx.metadata
-        .insert("bridge_recipient".to_string(), "0xabc".to_string());
-    tx.metadata
-        .insert("bridge_amount".to_string(), "150".to_string()); // Claiming 150
-    tx.metadata
-        .insert("bridge_source_chain".to_string(), "Ethereum".to_string());
-    tx.metadata
-        .insert("bridge_nonce".to_string(), "30".to_string());
+    let source_chain = "1";
+    let source_tx = "0xEXCEEDLOCK";
+    // Full-width even-length hex address: the live receiver parsing
+    // hex-decodes up to 40 chars and rejects odd-length input.
+    let recipient = "0xdddddddddddddddddddddddddddddddddddddd";
+    let amount: u128 = 150; // Claiming 150
+    let tx = verified_bridge_claim_tx(source_chain, source_tx, recipient, amount, 30);
 
-    // Lock capacity is only 100, so 150 must exceed it - IF the gate were
-    // reachable. It is not, while the verifier is disabled.
+    // A matching unconsumed receipt exists (as if the lock had been
+    // registered), but live capacity is only 100 — so 150 must exceed it.
+    dag.bridge_lock_receipts.write().await.insert(
+        format!("{source_chain}:{source_tx}"),
+        crate::qantodag::BridgeLockReceipt {
+            amount,
+            recipient: recipient.to_string(),
+            consumed: false,
+        },
+    );
     *dag.total_bridge_locked.write().await = 100;
     *dag.total_bridge_claimed.write().await = 0;
 
@@ -491,8 +613,7 @@ async fn test_security_bridge_claim_exceeds_locked() {
     let err = res.unwrap_err().to_string();
 
     // Pins that the CAPACITY gate is the operative rejection here, not an
-    // unrelated failure. This is the gate working correctly when capacity is
-    // populated; the QCP-031 defect is that production never populates it.
+    // unrelated failure.
     assert!(
         err.contains("exceeds available bridge locked capacity"),
         "Expected the capacity-gate rejection (locked=100 < claim=150), got: {err}. \
@@ -667,34 +788,22 @@ async fn test_security_coinbase_signature_validation() {
 
 #[tokio::test]
 async fn test_security_node_restart_claim_replay() {
-    // Test replay protection after restart
+    // Test replay protection after restart.
+    // QCP-031: the claim-dedup check runs AFTER the source-proof
+    // verification, so the replayed claim carries a fully verified bundle and
+    // is rejected by the dedup map (as if the processed-claim marker had been
+    // restored from persistence after a restart).
     let dag = QantoDAG::new_dummy_for_verification();
-    let mut tx = Transaction::new_dummy();
-    tx.metadata
-        .insert("bridge_source_tx_hash".to_string(), "0xRESTART".to_string());
-    tx.metadata
-        .insert("bridge_recipient".to_string(), "0xabc".to_string());
-    tx.metadata
-        .insert("bridge_amount".to_string(), "50".to_string());
-    tx.metadata
-        .insert("bridge_source_chain".to_string(), "Ethereum".to_string());
-    tx.metadata
-        .insert("bridge_nonce".to_string(), "20".to_string());
-    *dag.total_bridge_locked.write().await = 10000;
+    let tx = verified_bridge_claim_tx("1", "0xRESTART", "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 50, 20);
     dag.processed_bridge_claims
-        .insert("Ethereum:0xRESTART".to_string(), true);
+        .insert("1:0xRESTART".to_string(), true);
     let utxos = Arc::new(RwLock::new(HashMap::new()));
-    // Fail-closed with the live verifier: the claim lacks an inclusion proof,
-    // so rejection comes from the inclusion-proof check (and the dedup map
-    // would additionally reject a replayed claim that got that far).
     let res = dag.process_bridge_claim(&tx, &utxos).await;
-    assert!(res.is_err());
+    assert!(res.is_err(), "replayed claim must be rejected");
     let err_msg = res.unwrap_err().to_string();
     assert!(
-        err_msg.contains("inclusion proof failed")
-            || err_msg.contains("Bridge claims are disabled")
-            || err_msg.contains("already processed"),
-        "Expected fail-closed bridge rejection, got: {err_msg}"
+        err_msg.contains("already processed"),
+        "Expected the claim-dedup (replay) rejection, got: {err_msg}"
     );
 }
 

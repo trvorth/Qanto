@@ -2872,6 +2872,13 @@ impl Node {
                     .route("/mining", get(mining_status_handler))
                     .route("/airdrop", get(handle_airdrop_status))
                     .route("/bridge", get(handle_bridge_status))
+                    // QCP-031: relayer intake for verified source-chain lock
+                    // observations — the only path that creates bridge claim
+                    // capacity.
+                    .route(
+                        "/bridge/lock-receipt",
+                        post(handle_bridge_lock_receipt_registration),
+                    )
                     .route("/tx/{hash}", get(get_tx_details))
                     .route("/address/{address}", get(get_address_details))
                     .route("/validator/{validator}", get(get_validator_details))
@@ -6157,6 +6164,36 @@ async fn handle_bridge_status(
             "processed_claims_count": processed_claims_count,
             "processed_claims": processed_claims,
         })))
+    }
+}
+
+/// QCP-031: relayer intake for a verified source-chain lock observation.
+///
+/// Accepts the same payload shape as the `qanto_bridgeMint` claim submission
+/// (`BridgeMintRequest`) and runs it through
+/// `rpc_backend::handle_bridge_lock_registration`, which applies the
+/// IDENTICAL cryptographic verification (canonical message, inclusion proof,
+/// 14/21 ML-DSA-65 committee attestation) before creating bridge claim
+/// capacity — no new trust model.
+async fn handle_bridge_lock_receipt_registration(
+    State(state): State<AppState>,
+    Json(request): Json<crate::rpc_backend::BridgeMintRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    match crate::rpc_backend::handle_bridge_lock_registration(&state.dag, &state.utxos, request)
+        .await
+    {
+        Ok(registration) => Ok(Json(serde_json::json!({
+            "status": "registered",
+            "tx_id": format!("0x{}", registration.tx_id),
+            "source_chain": registration.source_chain,
+            "source_tx_hash": registration.source_tx_hash,
+            "amount": registration.amount.to_string(),
+        }))),
+        Err(error) => Err(ApiError {
+            code: 400,
+            message: error,
+            details: None,
+        }),
     }
 }
 

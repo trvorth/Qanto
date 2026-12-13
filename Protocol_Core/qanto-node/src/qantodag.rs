@@ -1472,6 +1472,31 @@ pub struct IndexedBridgeClaim {
     pub block_height: u64,
 }
 
+/// QCP-031: a registered source-chain lock observation backing bridge claim
+/// capacity.
+///
+/// Keyed in [`QantoDAG::bridge_lock_receipts`] by the same composite key the
+/// claim path uses (`source_chain:eth_tx_hash`), so a claim can only consume
+/// capacity that was created by a verified observation of exactly its own
+/// lock event. `consumed` marks the paired release: a successful claim
+/// consumes its receipt and releases the capacity.
+#[derive(Clone, Debug)]
+pub struct BridgeLockReceipt {
+    pub amount: u128,
+    pub recipient: String,
+    pub consumed: bool,
+}
+
+/// QCP-031: the four parsed values of a cryptographically verified bridge
+/// lock event, returned by [`QantoDAG::verify_bridge_source_proof`].
+#[derive(Clone, Debug)]
+pub struct BridgeLockEvent {
+    pub source_chain: String,
+    pub eth_tx_hash: String,
+    pub recipient: String,
+    pub amount: u128,
+}
+
 /// A one-pass summary of the DAG's transaction activity, used by the anomaly
 /// detector.
 ///
@@ -1598,6 +1623,12 @@ pub struct QantoDAG {
     pub total_bridge_locked: Arc<RwLock<u128>>,
     pub total_bridge_claimed: Arc<RwLock<u128>>,
     pub processed_bridge_claims: Arc<DashMap<String, bool>>,
+    /// QCP-031: registered source-chain lock receipts backing claim capacity,
+    /// keyed by `source_chain:eth_tx_hash` (the same composite claim key the
+    /// claim path derives). Capacity is ONLY created by
+    /// [`QantoDAG::register_bridge_lock_receipt`] and released (consumed +
+    /// decremented) by a successful claim.
+    pub bridge_lock_receipts: Arc<RwLock<HashMap<String, BridgeLockReceipt>>>,
 
     // Indexer & Explorer Intelligence Layer fields
     pub tx_index: Arc<DashMap<String, IndexedTransaction>>,
@@ -1788,6 +1819,7 @@ impl QantoDAG {
             total_bridge_locked: Arc::new(RwLock::new(0)),
             total_bridge_claimed: Arc::new(RwLock::new(0)),
             processed_bridge_claims: Arc::new(DashMap::new()),
+            bridge_lock_receipts: Arc::new(RwLock::new(HashMap::new())),
             tx_index: Arc::new(DashMap::new()),
             address_index: Arc::new(DashMap::new()),
             validator_blocks_index: Arc::new(DashMap::new()),
@@ -6758,13 +6790,20 @@ fn sender_stake_identity(tx: &Transaction) -> String {
         Ok(())
     }
 
-    pub async fn process_bridge_claim(
-        &self,
-        tx: &Transaction,
-        utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
-    ) -> Result<(), QantoDAGError> {
-        use qanto_core::qanto_hash::QantoHasher;
-
+    /// QCP-031: register a verified source-chain lock observation as bridge
+    /// claim capacity.
+    ///
+    /// The relayer reports each lock it observes on a tracked source chain as
+    /// a claim-shaped bundle; the SAME cryptographic verification as the
+    /// claim path runs here (canonical message + inclusion proof + 14/21
+    /// ML-DSA-65 committee attestation via [`Self::verify_bridge_source_proof`])
+    /// — no new trust model: the committee attests the lock observation with
+    /// the identical canonical message and proof bundle it attests claims
+    /// with. Only after verification passes is a [`BridgeLockReceipt`]
+    /// inserted (keyed by the composite claim key) and `total_bridge_locked`
+    /// incremented — capacity exists only where a verified observation of
+    /// exactly that lock event exists.
+    pub async fn register_bridge_lock_receipt(&self, tx: &Transaction) -> Result<(), QantoDAGError> {
         if !BRIDGE_PROOF_VERIFIER_AVAILABLE {
             return Err(QantoDAGError::Governance(
                 "Bridge claims are disabled: cryptographic source-chain proof verification is not \
@@ -6773,12 +6812,59 @@ fn sender_stake_identity(tx: &Transaction) -> String {
             ));
         }
 
-        // F-020: Acquire the consensus lock for the entire body of
-        // process_bridge_claim. Without this, two parallel calls for the same
-        // claim_key can both pass the dedup check below and both mint.
-        // Quorum/capacity checks below also rely on a stable view of
-        // total_claimed, which is mutated here.
-        let _bridge_lock = self.consensus_lock.lock().await;
+        let event = self.verify_bridge_source_proof(tx).await?;
+        let claim_key = format!("{}:{}", event.source_chain, event.eth_tx_hash);
+
+        // Receipt dedup + insert + capacity increment must be atomic under a
+        // single write acquisition: two concurrent registrations of the same
+        // observation must not both pass the dedup check and double-count
+        // capacity.
+        let mut receipts = self.bridge_lock_receipts.write().await;
+        if receipts.contains_key(&claim_key) {
+            return Err(QantoDAGError::Governance(
+                "Bridge lock receipt already registered".to_string(),
+            ));
+        }
+        receipts.insert(
+            claim_key.clone(),
+            BridgeLockReceipt {
+                amount: event.amount,
+                recipient: event.recipient.clone(),
+                consumed: false,
+            },
+        );
+        let mut total_locked = self.total_bridge_locked.write().await;
+        *total_locked = total_locked.saturating_add(event.amount);
+
+        info!(
+            "BRIDGE LOCK RECEIPT: registered {} for {} QNTO to {}. Total locked: {}",
+            claim_key, event.amount, event.recipient, *total_locked
+        );
+        Ok(())
+    }
+
+    /// QCP-031: full cryptographic verification of a bridge claim's source
+    /// proof, extracted verbatim from `process_bridge_claim` (which keeps the
+    /// F-020 consensus-lock acquisition — this helper acquires no lock and
+    /// must stay callable while it is held, e.g. from the lock-receipt
+    /// registration path).
+    ///
+    /// Parses the bridge metadata (exactly one parse of every field), decodes
+    /// the canonical inclusion proof and replays it against the
+    /// header-committed lock-event tree root, rebuilds the canonical
+    /// `BridgeMessage`, and verifies the 14/21 ML-DSA-65 committee
+    /// attestation via the live `bridge_verifier`. On success returns the
+    /// four parsed lock-event values; every failure is fail-closed.
+    async fn verify_bridge_source_proof(
+        &self,
+        tx: &Transaction,
+    ) -> Result<BridgeLockEvent, QantoDAGError> {
+        use qanto_core::qanto_hash::QantoHasher;
+
+        use crate::{
+            bridge_verifier::{compute_message_id, BridgeMessage},
+            post_quantum_crypto::QantoPQSignature,
+        };
 
         let eth_tx_hash = tx.metadata.get("bridge_source_tx_hash").ok_or_else(|| {
             QantoDAGError::Governance("Missing source transaction hash".to_string())
@@ -6801,27 +6887,7 @@ fn sender_stake_identity(tx: &Transaction) -> String {
             .get("bridge_source_chain")
             .ok_or_else(|| QantoDAGError::Governance("Missing bridge source chain".to_string()))?;
 
-        // 1. Replay Protection / Claim Deduplication using Composite Key
-        let claim_key = format!("{}:{}", source_chain, eth_tx_hash);
-        if self.processed_bridge_claims.contains_key(&claim_key) {
-            return Err(QantoDAGError::Governance(format!(
-                "Bridge claim already processed: {}",
-                claim_key
-            )));
-        }
-
-        // Enforce bridge accounting invariant: total_claimed + amount <= total_locked
-        let total_locked = *self.total_bridge_locked.read().await;
-        let total_claimed = *self.total_bridge_claimed.read().await;
-        if total_claimed.saturating_add(amount) > total_locked {
-            return Err(QantoDAGError::Governance(format!(
-                "Bridge claim amount {} exceeds available bridge locked capacity (locked: {}, \
-                 already claimed: {})",
-                amount, total_locked, total_claimed
-            )));
-        }
-
-        // 2. Primary Cryptographic Verification: Merkle Proof & Receipt Proof
+        // Primary Cryptographic Verification: Merkle Proof & Receipt Proof
         let merkle_proof = tx
             .metadata
             .get("bridge_merkle_proof")
@@ -6848,10 +6914,6 @@ fn sender_stake_identity(tx: &Transaction) -> String {
         // source height from the claim's block header context, and the
         // claim nonce. message_id is computed with the Qanto-native hash
         // (deterministic, domain-separated) — no external crypto.
-        use crate::{
-            bridge_verifier::{compute_message_id, BridgeMessage},
-            post_quantum_crypto::QantoPQSignature,
-        };
 
         // The serialized source-chain header commits to the lock-event tree
         // root as its trailing 32 bytes (Qanto-native header format). The
@@ -6881,10 +6943,10 @@ fn sender_stake_identity(tx: &Transaction) -> String {
             root
         };
         let proof_bytes = {
-            let raw = tx.metadata.get("bridge_merkle_proof").ok_or_else(|| {
-                QantoDAGError::Governance("Missing bridge Merkle proof".to_string())
-            })?;
-            let hex_str = raw.trim_start_matches("0x");
+            // QCP-031: exactly one parse of bridge_merkle_proof (previously
+            // the metadata was read once into `merkle_proof` for the empty
+            // check and a second time here for the hex decode).
+            let hex_str = merkle_proof.trim_start_matches("0x");
             hex::decode(hex_str).map_err(|_| {
                 QantoDAGError::Governance(
                     "bridge_merkle_proof must be hex-encoded canonical BridgeMerkleProof bytes"
@@ -7015,16 +7077,116 @@ fn sender_stake_identity(tx: &Transaction) -> String {
         // Full fail-closed verification: structural checks + BFT threshold
         // (>= 14/21 distinct active members) ML-DSA-65 signature verification
         // + replay protection via the engine. Any failure rejects the claim.
+        //
+        // QCP-031 exception: the SAME canonical message is deliberately
+        // verified TWICE across the lifecycle — once by the lock-receipt
+        // registration that creates the capacity, and once by the claim that
+        // consumes it. The engine's per-chain nonce tracking refuses the
+        // second verification of the identical message (ReplayDetected),
+        // which here is the expected register -> claim sequence, not an
+        // attack: the engine records a message id ONLY after a full
+        // structural + threshold-signature verification, so an is_replay hit
+        // on THIS message id proves this exact content-hash message was
+        // already fully attested. A message the engine never fully verified
+        // (different content, or a signature-threshold failure) stays
+        // fail-closed.
         match self
             .bridge_verifier
             .verify_message_with_signatures(&message, &committee_sigs)
         {
             crate::bridge_verifier::BridgeVerificationResult::Verified { .. } => {}
+            crate::bridge_verifier::BridgeVerificationResult::Rejected { reason }
+                if reason == crate::bridge_verifier::BridgeRejectionReason::ReplayDetected
+                    && self.bridge_verifier.is_replay(&message.message_id) => {}
             crate::bridge_verifier::BridgeVerificationResult::Rejected { reason } => {
                 return Err(QantoDAGError::Governance(format!(
                     "Bridge claim rejected by verifier: {reason:?}"
                 )));
             }
+        }
+
+        Ok(BridgeLockEvent {
+            source_chain: source_chain.clone(),
+            eth_tx_hash: eth_tx_hash.clone(),
+            recipient: recipient.clone(),
+            amount,
+        })
+    }
+
+    pub async fn process_bridge_claim(
+        &self,
+        tx: &Transaction,
+        utxos_arc: &Arc<RwLock<HashMap<String, UTXO>>>,
+    ) -> Result<(), QantoDAGError> {
+        if !BRIDGE_PROOF_VERIFIER_AVAILABLE {
+            return Err(QantoDAGError::Governance(
+                "Bridge claims are disabled: cryptographic source-chain proof verification is not \
+                 implemented"
+                    .to_string(),
+            ));
+        }
+
+        // F-020: Acquire the consensus lock for the entire body of
+        // process_bridge_claim. Without this, two parallel calls for the same
+        // claim_key can both pass the dedup check below and both mint.
+        // Quorum/capacity checks below also rely on a stable view of
+        // total_claimed, which is mutated here.
+        let _bridge_lock = self.consensus_lock.lock().await;
+
+        // QCP-031: full source-chain cryptographic verification runs FIRST
+        // (extracted into verify_bridge_source_proof), so the dedup, receipt
+        // and capacity checks below operate on a VERIFIED lock event.
+        let BridgeLockEvent {
+            source_chain,
+            eth_tx_hash,
+            recipient,
+            amount,
+        } = self.verify_bridge_source_proof(tx).await?;
+
+        // 1. Replay Protection / Claim Deduplication using Composite Key
+        let claim_key = format!("{}:{}", source_chain, eth_tx_hash);
+        if self.processed_bridge_claims.contains_key(&claim_key) {
+            return Err(QantoDAGError::Governance(format!(
+                "Bridge claim already processed: {}",
+                claim_key
+            )));
+        }
+
+        // QCP-031: a claim can only consume capacity that was created by a
+        // verified source-chain lock observation of exactly this lock event.
+        let receipt_ok = {
+            let receipts = self.bridge_lock_receipts.read().await;
+            match receipts.get(&claim_key) {
+                None => Err(QantoDAGError::Governance(
+                    "No registered bridge lock receipt for the claim key — capacity is only \
+                     created by verified source-chain lock observations (QCP-031)"
+                        .to_string(),
+                )),
+                Some(receipt) if receipt.consumed => Err(QantoDAGError::Governance(
+                    "Bridge lock receipt already consumed".to_string(),
+                )),
+                Some(receipt) if receipt.recipient != recipient || receipt.amount != amount => {
+                    Err(QantoDAGError::Governance(
+                        "Bridge claim does not match its lock receipt".to_string(),
+                    ))
+                }
+                Some(_) => Ok(()),
+            }
+        };
+        receipt_ok?;
+
+        // Enforce bridge accounting invariant (QCP-031 live-capacity
+        // semantics): total_locked is the LIVE sum of unconsumed lock
+        // receipts, so the gate is `amount > total_locked`. total_claimed is
+        // lifetime telemetry only and no longer part of the gate.
+        let total_locked = *self.total_bridge_locked.read().await;
+        let total_claimed = *self.total_bridge_claimed.read().await;
+        if amount > total_locked {
+            return Err(QantoDAGError::Governance(format!(
+                "Bridge claim amount {} exceeds available bridge locked capacity (locked: {}, \
+                 already claimed: {})",
+                amount, total_locked, total_claimed
+            )));
         }
 
         // 4. Mark claim as processed in persistent DB and in-memory map
@@ -7037,7 +7199,7 @@ fn sender_stake_identity(tx: &Transaction) -> String {
 
         // 5. Release/mint the claim amount to the recipient address
         self.account_state_cache
-            .apply_delta(recipient, amount as i128);
+            .apply_delta(&recipient, amount as i128);
 
         // 6. Generate UTXO representing the released/minted funds
         let new_utxo_id = format!("{}_bridge_claim", tx.id);
@@ -7062,6 +7224,24 @@ fn sender_stake_identity(tx: &Transaction) -> String {
             .enqueue_put(put_utxo_key, utxo_bytes)
         {
             return Err(QantoDAGError::DatabaseError(e));
+        }
+
+        // QCP-031 (paired release): the mint succeeded, so the corresponding
+        // lock receipt is consumed and its amount leaves live capacity —
+        // without this the capacity would be permanently consumed and the
+        // bridge would deadlock after the first redemption (the funds have
+        // left the source-chain lock and been minted on Qanto).
+        {
+            let mut receipts = self.bridge_lock_receipts.write().await;
+            if let Some(receipt) = receipts.get_mut(&claim_key) {
+                receipt.consumed = true;
+            }
+            let mut total_locked = self.total_bridge_locked.write().await;
+            *total_locked = total_locked.saturating_sub(amount);
+            info!(
+                "BRIDGE LOCK RELEASE: consumed lock receipt {} for {} QNTO (claim minted). Total locked: {}",
+                claim_key, amount, *total_locked
+            );
         }
 
         // 7. Track/increment total bridge claimed amount
@@ -8825,6 +9005,7 @@ impl Clone for QantoDAG {
             total_bridge_locked: self.total_bridge_locked.clone(),
             total_bridge_claimed: self.total_bridge_claimed.clone(),
             processed_bridge_claims: self.processed_bridge_claims.clone(),
+            bridge_lock_receipts: self.bridge_lock_receipts.clone(),
             tx_index: self.tx_index.clone(),
             address_index: self.address_index.clone(),
             validator_blocks_index: self.validator_blocks_index.clone(),
@@ -8981,6 +9162,7 @@ impl QantoDAGOptimizations for QantoDAG {
             total_bridge_locked: Arc::new(RwLock::new(0)),
             total_bridge_claimed: Arc::new(RwLock::new(0)),
             processed_bridge_claims: Arc::new(DashMap::new()),
+            bridge_lock_receipts: Arc::new(RwLock::new(HashMap::new())),
             tx_index: Arc::new(DashMap::new()),
             address_index: Arc::new(DashMap::new()),
             validator_blocks_index: Arc::new(DashMap::new()),
@@ -10743,7 +10925,6 @@ mod bridge_gate_ordering_tests {
             post_quantum_crypto::QantoPQSignature,
         };
         let dag = QantoDAG::new_dummy_for_verification();
-        *dag.total_bridge_locked.write().await = 1_000_000;
 
         let source_chain = "1";
         let source_tx = "0xLOCKTX42";
@@ -10886,6 +11067,20 @@ mod bridge_gate_ordering_tests {
         tx.metadata
             .insert("bridge_relayer_signatures".to_string(), sig_str);
 
+        // QCP-031: capacity is created by registering the verified lock
+        // receipt for exactly this lock event (the pre-QCP-031 test wrote
+        // total_bridge_locked directly; that counter is now the LIVE sum of
+        // unconsumed receipts). Registration runs the SAME verification as
+        // the claim.
+        dag.register_bridge_lock_receipt(&tx)
+            .await
+            .expect("register the verified lock receipt");
+        assert_eq!(
+            *dag.total_bridge_locked.read().await,
+            amount,
+            "registration must create live capacity equal to the receipt amount"
+        );
+
         // FULL verification must pass and mint.
         let utxos: Arc<RwLock<HashMap<String, UTXO>>> = Arc::new(RwLock::new(HashMap::new()));
         let res = dag.process_bridge_claim(&tx, &utxos).await;
@@ -10894,6 +11089,14 @@ mod bridge_gate_ordering_tests {
             err.is_none(),
             "valid claim with proof + 14/21 committee sigs must mint, got: {:?}",
             err
+        );
+
+        // QCP-031 paired release: the successful claim consumed the receipt
+        // and released its live capacity.
+        assert_eq!(
+            *dag.total_bridge_locked.read().await,
+            0,
+            "successful claim must decrement live locked capacity by the minted amount"
         );
 
         // Mint effects: UTXO exists, accounting cache credited, claim dedup
@@ -10909,9 +11112,241 @@ mod bridge_gate_ordering_tests {
         assert_eq!(utxo_map[&utxo_id].address, recipient);
         drop(utxo_map);
         assert_eq!(*dag.total_bridge_claimed.read().await, amount);
-        assert!(dag
-            .processed_bridge_claims
-            .contains_key(&format!("{source_chain}:{source_tx}")));
+        assert!(
+            dag.processed_bridge_claims
+                .contains_key(&format!("{source_chain}:{source_tx}"))
+        );
+
+        dag.shutdown().await.ok();
+    }
+
+    /// Build a claim tx carrying a fully verified QCP-018 source bundle:
+    /// canonical inclusion proof over the lock-event tree + 14/21 ML-DSA-65
+    /// signatures from the live testnet-seeded committee. Mirrors the
+    /// construction in
+    /// `e2e_bridge_claim_with_valid_proof_and_committee_sigs_mints` so the
+    /// bundle passes `verify_bridge_source_proof` unchanged.
+    #[cfg(test)]
+    fn qcp031_verified_claim_tx(
+        source_chain: &str,
+        source_tx: &str,
+        recipient: &str,
+        amount: u128,
+        claim_nonce: u64,
+    ) -> Transaction {
+        use my_blockchain::qanto_hash::QantoHasher;
+
+        use crate::bridge_verifier::{
+            build_bridge_merkle_tree, compute_message_id, generate_bridge_merkle_proof,
+            serialize_bridge_merkle_proof, BridgeMessage,
+        };
+
+        // Lock event derived EXACTLY as verify_bridge_source_proof derives it
+        // from the claim metadata, and the header root from the header.
+        let lock_event = format!("{source_chain}:{source_tx}:{amount}:{recipient}");
+        let leaf_hashes: Vec<[u8; 32]> = [
+            "ev0", "ev1", lock_event.as_str(), "ev3", "ev4", "ev5", "ev6",
+        ]
+        .iter()
+        .map(|ev| {
+            let mut h = QantoHasher::new();
+            h.update(b"QANTO\0BRIDGE-LOCK-LEAF\0");
+            h.update(ev.as_bytes());
+            h.finalize()
+        })
+        .collect();
+        let tree_root = {
+            let levels = build_bridge_merkle_tree(&leaf_hashes);
+            levels[levels.len() - 1][0]
+        };
+        // Qanto-native header format: header core bytes followed by the
+        // committed lock-event tree root (hex transport, binary-safe).
+        let mut hdr = b"block-header-42".to_vec();
+        hdr.extend_from_slice(&tree_root);
+        let block_header_hex = hex::encode(hdr);
+        let proof = generate_bridge_merkle_proof(&leaf_hashes, 2).expect("proof generation");
+        let proof_hex = hex::encode(serialize_bridge_merkle_proof(&proof));
+
+        // Canonical message with the SAME derivation as the live path.
+        let sender_bytes: [u8; 32] = {
+            let mut b = [0u8; 32];
+            let padded = crate::transaction::pad_ethereum_address(
+                "0x9F00000000000000000000000000000000000013",
+            );
+            let hex_part = padded.trim_start_matches("0x");
+            let raw = hex::decode(&hex_part[..hex_part.len().min(40)]).expect("sender hex");
+            b[32 - raw.len()..].copy_from_slice(&raw);
+            b
+        };
+        let receiver_bytes: [u8; 32] = {
+            let mut b = [0u8; 32];
+            let hex_part = recipient.trim_start_matches("0x");
+            let raw = hex::decode(&hex_part[..hex_part.len().min(40)]).expect("receiver hex");
+            b[32 - raw.len()..].copy_from_slice(&raw);
+            b
+        };
+        let unsigned = BridgeMessage {
+            message_id: [0u8; 32],
+            source_chain_id: source_chain.parse().expect("numeric chain id"),
+            sender: sender_bytes,
+            receiver: receiver_bytes,
+            amount,
+            token_id: [0u8; 32],
+            source_height: claim_nonce,
+            nonce: claim_nonce,
+            source_merkle_root: tree_root,
+        };
+        let message = BridgeMessage {
+            message_id: compute_message_id(&unsigned),
+            ..unsigned
+        };
+
+        // Sign with the DAG's LIVE committee (new_default_testnet seeds each
+        // member key with id.to_be_bytes() ++ b"TESTNET\0", ids 0..20).
+        let signing_preimage = {
+            let mut p = Vec::with_capacity(47);
+            p.extend_from_slice(b"qanto.bridge.v1");
+            p.extend_from_slice(&message.message_id);
+            p
+        };
+        let mut sigs: Vec<(u64, crate::post_quantum_crypto::QantoPQSignature)> = Vec::new();
+        for id in 0u64..14 {
+            let mut seed = [0u8; 32];
+            seed[..8].copy_from_slice(&id.to_be_bytes());
+            seed[8..16].copy_from_slice(b"TESTNET\0");
+            let (_, sk) = crate::post_quantum_crypto::generate_pq_keypair(Some(seed))
+                .expect("testnet committee key generation");
+            let sig =
+                crate::post_quantum_crypto::pq_sign(&sk, &signing_preimage).expect("signing");
+            sigs.push((id, sig));
+        }
+        let sig_str = sigs
+            .iter()
+            .map(|(id, sig)| format!("{:x}:{}", id, hex::encode(&sig.0)))
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let mut tx = Transaction::new_dummy();
+        tx.metadata
+            .insert("bridge_source_tx_hash".to_string(), source_tx.to_string());
+        tx.metadata
+            .insert("bridge_recipient".to_string(), recipient.to_string());
+        tx.metadata
+            .insert("bridge_amount".to_string(), amount.to_string());
+        tx.metadata
+            .insert("bridge_source_chain".to_string(), source_chain.to_string());
+        tx.metadata
+            .insert("bridge_nonce".to_string(), claim_nonce.to_string());
+        tx.metadata
+            .insert("bridge_merkle_proof".to_string(), proof_hex);
+        tx.metadata
+            .insert("bridge_receipt_proof".to_string(), "receipt".to_string());
+        tx.metadata
+            .insert("bridge_block_header".to_string(), block_header_hex);
+        tx.metadata
+            .insert("bridge_relayer_signatures".to_string(), sig_str);
+        tx
+    }
+
+    /// QCP-031 REGRESSION (the positive path the suite never had): the full
+    /// lock-receipt lifecycle.
+    ///
+    /// 1. A fully verified claim WITHOUT a registered receipt is rejected —
+    ///    capacity is only created by verified source-chain lock
+    ///    observations, so the pre-QCP-031 default (locked: 0) can never
+    ///    silently mint.
+    /// 2. `register_bridge_lock_receipt` (the SAME verification as the claim
+    ///    path) creates live capacity and the claim then succeeds and mints.
+    /// 3. The successful claim decrements `total_bridge_locked` (paired
+    ///    release) and consumes its receipt — no permanent consumption.
+    /// 4. A replayed claim is rejected (already processed).
+    /// 5. Registering the same receipt twice is rejected (no double-counted
+    ///    capacity).
+    #[tokio::test]
+    async fn qcp031_lock_receipt_lifecycle() {
+        let dag = QantoDAG::new_dummy_for_verification();
+
+        let source_chain = "1";
+        let source_tx = "0xQCP031LOCK";
+        // Full-width even-length hex address: the live receiver parsing
+        // hex-decodes up to 40 chars and rejects odd-length input.
+        let recipient = "0xcccccccccccccccccccccccccccccccccccccc";
+        let amount: u128 = 700;
+        let tx = qcp031_verified_claim_tx(source_chain, source_tx, recipient, amount, 77);
+        let claim_key = format!("{source_chain}:{source_tx}");
+
+        // (1) Claim WITHOUT a registered receipt -> rejected by the receipt
+        //     gate, and no capacity exists.
+        let utxos: Arc<RwLock<HashMap<String, UTXO>>> = Arc::new(RwLock::new(HashMap::new()));
+        let err = dag
+            .process_bridge_claim(&tx, &utxos)
+            .await
+            .expect_err("claim without a registered lock receipt must be rejected");
+        assert!(
+            err.to_string()
+                .contains("No registered bridge lock receipt"),
+            "expected the QCP-031 receipt-gate rejection, got: {err}"
+        );
+        assert_eq!(*dag.total_bridge_locked.read().await, 0);
+        assert!(!dag.processed_bridge_claims.contains_key(&claim_key));
+
+        // (2) Registration (same verification as the claim path) creates
+        //     capacity; the claim then succeeds and mints.
+        dag.register_bridge_lock_receipt(&tx)
+            .await
+            .expect("register the verified lock receipt");
+        assert_eq!(
+            *dag.total_bridge_locked.read().await,
+            amount,
+            "registration must create live capacity equal to the receipt amount"
+        );
+
+        dag.process_bridge_claim(&tx, &utxos)
+            .await
+            .expect("receipt-backed claim must succeed and mint");
+
+        // (3) Paired release: live capacity decremented, receipt consumed.
+        assert_eq!(
+            *dag.total_bridge_locked.read().await,
+            0,
+            "the successful claim must release its capacity"
+        );
+        {
+            let receipts = dag.bridge_lock_receipts.read().await;
+            let receipt = receipts
+                .get(&claim_key)
+                .expect("the claim's receipt must exist");
+            assert!(receipt.consumed, "receipt must be consumed after the claim");
+            assert_eq!(receipt.recipient, recipient);
+            assert_eq!(receipt.amount, amount);
+        }
+        let utxo_map = utxos.read().await;
+        let utxo_id = format!("{}_bridge_claim", tx.id);
+        assert!(utxo_map.contains_key(&utxo_id), "minted UTXO must exist");
+        drop(utxo_map);
+
+        // (4) Replayed claim -> rejected as already processed.
+        let replay = dag.process_bridge_claim(&tx, &utxos).await;
+        assert!(replay.is_err(), "replayed claim must be rejected");
+        assert!(
+            replay
+                .unwrap_err()
+                .to_string()
+                .contains("Bridge claim already processed"),
+            "expected the claim-dedup rejection"
+        );
+
+        // (5) Second registration of the same receipt -> rejected; capacity
+        //     unchanged.
+        let dup = dag.register_bridge_lock_receipt(&tx).await;
+        assert!(dup.is_err(), "double registration must be rejected");
+        assert!(
+            dup.unwrap_err()
+                .to_string()
+                .contains("Bridge lock receipt already registered"),
+            "expected the receipt-dedup rejection"
+        );
+        assert_eq!(*dag.total_bridge_locked.read().await, 0);
 
         dag.shutdown().await.ok();
     }

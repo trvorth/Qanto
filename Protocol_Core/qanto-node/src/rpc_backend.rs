@@ -861,3 +861,49 @@ pub async fn handle_bridge_claim_submission(
         amount,
     })
 }
+
+/// QCP-031: success payload of a lock-receipt registration — mirrors
+/// [`BridgeClaimExecution`]'s field conventions.
+#[derive(Clone, Debug)]
+pub struct BridgeLockRegistration {
+    pub tx_id: String,
+    pub source_chain: String,
+    pub source_tx_hash: String,
+    pub amount: u128,
+}
+
+/// QCP-031: relayer intake for a source-chain lock observation.
+///
+/// Builds the same canonical claim-shaped transaction as
+/// [`handle_bridge_claim_submission`] and runs it through
+/// [`QantoDAG::register_bridge_lock_receipt`], which applies the IDENTICAL
+/// cryptographic verification (canonical message + inclusion proof + 14/21
+/// ML-DSA-65 committee attestation) before creating bridge capacity — no new
+/// trust model.
+pub async fn handle_bridge_lock_registration(
+    dag: &crate::qantodag::QantoDAG,
+    // Kept in the signature to mirror the claim-intake shape; registration
+    // mints nothing, so no UTXO set is touched.
+    _utxos_arc: &Arc<RwLock<HashMap<String, crate::types::UTXO>>>,
+    request: BridgeMintRequest,
+) -> Result<BridgeLockRegistration, String> {
+    let (tx, _recipient, amount) = request.build_transaction()?;
+    dag.register_bridge_lock_receipt(&tx)
+        .await
+        .map_err(|err| format!("Bridge lock registration failed: {err}"))?;
+
+    Ok(BridgeLockRegistration {
+        tx_id: tx.id.clone(),
+        source_chain: tx
+            .metadata
+            .get("bridge_source_chain")
+            .cloned()
+            .unwrap_or_default(),
+        source_tx_hash: tx
+            .metadata
+            .get("bridge_source_tx_hash")
+            .cloned()
+            .unwrap_or_default(),
+        amount,
+    })
+}
