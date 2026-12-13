@@ -682,6 +682,7 @@ async fn test_bridge_fail_closed_invariant() {
         err_msg.contains("Bridge claims are disabled")
             || err_msg.contains("inclusion proof failed")
             || err_msg.contains("Bridge claim rejected by verifier")
+            || err_msg.contains("Missing bridge")
             || err_msg.contains("exceeds available bridge locked capacity"),
         "Expected the fail-closed bridge rejection, got: {err_msg}"
     );
@@ -689,20 +690,16 @@ async fn test_bridge_fail_closed_invariant() {
     dag.shutdown().await.ok();
 }
 
-/// Test: QCP-031 defect pin.
+/// Test: QCP-031 fail-closed claim path (replaces the former defect pin).
 ///
-/// Property: the bridge capacity counter starts at 0 and is never incremented
-/// by any production code path (`process_bridge_lock` has zero call sites), so
-/// the capacity gate rejects EVERY claim with a positive amount regardless of
-/// whether the claim is otherwise valid.
-///
-/// This test fails if the counter is ever populated by production code (which
-/// would indicate the QCP-031 fix landed and this pin should be replaced with
-/// a positive "accepts valid claim" test).
-///
-/// It is written as a defect pin, not as a statement that rejection is correct.
+/// Property: capacity is created ONLY by verified source-chain lock receipts
+/// (QCP-031, commit 40ff546). The counter starts at 0, and a claim with no
+/// registered receipt — and no cryptographic bundle — is rejected fail-closed
+/// during verification, before any capacity or receipt logic could mint.
+/// The positive register->claim->release lifecycle is covered by the
+/// `qcp031_lock_receipt_lifecycle` unit test in qantodag.rs.
 #[tokio::test]
-async fn test_bridge_capacity_is_zero_by_default_and_blocks_any_claim() {
+async fn test_bridge_claims_fail_closed_without_lock_receipt() {
     use std::sync::Arc;
 
     use qanto::{
@@ -755,15 +752,15 @@ async fn test_bridge_capacity_is_zero_by_default_and_blocks_any_claim() {
     )
     .expect("DAG construction");
 
-    // THE DEFECT: the counter is zero by default.
+    // The counter is zero by default: capacity exists only via receipts.
     assert_eq!(
         *dag.total_bridge_locked.read().await,
         0,
-        "total_bridge_locked must start at 0; a non-zero value would          indicate the QCP-031 fix (wiring process_bridge_lock) has landed"
+        "total_bridge_locked must start at 0; capacity is created only by        verified lock receipts (QCP-031)"
     );
 
-    // A trivially small claim that any sane capacity would accept is still
-    // rejected, and rejected specifically for capacity.
+    // A claim with no receipt and no cryptographic bundle is rejected
+    // fail-closed during verification — nothing is ever minted.
     let mut tx = qanto::transaction::Transaction::new_dummy();
     tx.metadata.insert("bridge_source_tx_hash".to_string(), "0xCAPACITYPIN".to_string());
     tx.metadata.insert("bridge_recipient".to_string(), "0xabc".to_string());
@@ -775,11 +772,19 @@ async fn test_bridge_capacity_is_zero_by_default_and_blocks_any_claim() {
     let utxos: Arc<RwLock<HashMap<String, UTXO>>> = Arc::new(RwLock::new(HashMap::new()));
     let res = dag.process_bridge_claim(&tx, &utxos).await;
 
-    assert!(res.is_err(), "a claim must not succeed while capacity is 0");
+    assert!(res.is_err(), "a claim with no receipt must not succeed");
     let err = res.unwrap_err().to_string();
     assert!(
-        err.contains("exceeds available bridge locked capacity"),
-        "Expected the capacity-gate rejection that demonstrates the QCP-031          defect (counter never incremented), got: {err}. If the verifier now          rejects first for a different reason, re-check whether the fix landed."
+        err.contains("Missing bridge")
+            || err.contains("No registered bridge lock receipt")
+            || err.contains("rejected by verifier")
+            || err.contains("inclusion proof failed")
+            || err.contains("Bridge claims are disabled"),
+        "Expected the fail-closed verification-stage rejection, got: {err}"
+    );
+    assert!(
+        !err.contains("SUCCESS") && !err.contains("Minted"),
+        "the fail-closed path must never mint, got: {err}"
     );
 
     dag.shutdown().await.ok();
