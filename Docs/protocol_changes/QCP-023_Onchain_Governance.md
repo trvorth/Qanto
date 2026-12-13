@@ -1,10 +1,57 @@
 # QCP-023: On-Chain Governance Activation
 
-**Status:** Proposed  
-**Created:** 2026-09-10  
-**Author:** Protocol Engineering & Security Team  
-**Category:** Governance / Protocol  
+**Status:** Phase-1 wiring IMPLEMENTED (advisory rule governance live-behind-height-sentinel); full Demos contract design (§3-§9) remains the Phase-1..3 plan below
+**Created:** 2026-09-10
+**Phase-1 wiring recorded:** 2026-12-12
+**Author:** Protocol Engineering & Security Team
+**Category:** Governance / Protocol
 **Supersedes:** QCP-015 (On-Chain Treasury partial overlap)
+
+---
+
+## 0. Phase-1 implementation status (2026-12-12)
+
+TODO §4.4 recorded the governance machinery as VERIFIED DEAD: the tx kinds
+(`TransactionKind::Proposal`/`Vote`), the RPC intake decoder (magic-receiver
+convention, `node.rs`), and the handlers (`QantoDAG::process_proposal` /
+`process_vote`) existed, but **zero production call sites** dispatched the
+handlers, so no vote could ever reach the tally. The Phase-1 wiring closes that
+gap following the QCP-021 delegation precedent:
+
+| Piece | Location | Behavior |
+|---|---|---|
+| Activation sentinel | `governance_tx.rs` `GOVERNANCE_ACTIVATION_HEIGHT = 8_000` | Blocks below the gate reject both kinds (historical replay byte-identical); at/above they are admitted after fail-closed shape validation |
+| Accept-path carve-out | `qantodag.rs` `is_valid_block` non-transfer gate | Delegate-style carve-out — a missing one here halts the chain exactly AT the activation height (live-caught for delegation, QCP-021) |
+| Second validation path | `qantodag.rs` V2 block validation | SAME carve-out — both validation paths must agree or a block valid on one dies on the other |
+| Producer holding | `qantodag.rs` candidate filter | Proposal/Vote txs are HELD below the gate (mirrors the Delegate hold) |
+| Shape validation | `governance_tx.rs::validate_governance_tx_shape` | PURE function of (tx, height): sink target, positive dust, payload metadata, UpdateRule field completeness. Deliberately does NOT read the in-memory proposal map (consensus purity — a validity rule reading node-local mutable state would let two nodes accept different blocks for the same height) |
+| Apply dispatch | `qantodag.rs::add_block` post-commit | Proposal → `process_proposal`, Vote → `process_vote`; handler failures are logged, never fatal (effects are advisory) |
+| Atomic persistence | block's durable batch, `GOVTX:<height>:<index>:<txid>` keys | Raw governance txs persist atomically with the applying block — pure function of the block |
+| Boot replay | `node.rs` startup, after the delegation restore | Replays persisted governance txs through the SAME handlers the live path uses — one code path, no divergence; replay failures logged and skipped (advisory state only) |
+| Governance-purity hardening | `consensus.rs::validate_proof_of_stake` | Previously read the governance-mutable `min_validator_stake` epoch rule — a consensus-path reader of node-local mutable governance state, the same defect class as the 2026-11-05 `base_block_subsidy` fix. Now reads the same pure constant the live leader schedule uses |
+
+**Honest scope limits (recorded, not hidden):**
+
+1. The wired system is **stake-weighted advisory rule governance** through the
+   SAGA tally (`tally_proposals`, whitelist + `[min, max]` bounds at tally
+   time). It is NOT the full Demos design in §3-§9: no governor contract, no
+   timelock, no snapshot-at-creation voting power, no security council. Those
+   remain the Phase-1..3 plan (§10) with their own approvals.
+2. The enactment bar is the `proposal_vote_threshold` rule (stake-weighted
+   `votes_for >= threshold`; default 100 QAN, governance-mutable within
+   `[10, 1000]`). There is NO quorum-vs-total-supply check and NO
+   approval-percentage check — the treasury constants
+   (`PROPOSAL_QUORUM_PERCENT`, `PROPOSAL_APPROVAL_THRESHOLD`) are not yet
+   consulted by the tally, and `PalletSaga` has no reliable total-stake source
+   to compute a quorum against. Blast radius is bounded because every mutable
+   rule is non-consensus-visible (the whitelist excludes them deliberately),
+   but the low default bar is a real weakness for anything beyond advisory
+   rules.
+3. Handler failures post-commit (e.g. proposer stake dropping below threshold
+   between admission and apply) skip the effect with a logged warning; the tx's
+   sink dust still moved. Accounting wart, not a safety issue.
+4. Activation of the 8,000 gate on any REAL network is itself a governance
+   decision (this document, §14 approvals still Pending).
 
 ---
 

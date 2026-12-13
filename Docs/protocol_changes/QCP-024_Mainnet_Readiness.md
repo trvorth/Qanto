@@ -158,7 +158,7 @@ This document serves as both a checklist for development teams and a transparenc
 | Component | Status | Evidence |
 |-----------|--------|----------|
 | Governance proposal process | **PASS** | `GOVERNANCE.md` |
-| On-chain voting mechanism | **PASS** | QCP-023 approved |
+| On-chain voting mechanism | **PENDING** | QCP-023 Phase-1 wiring implemented 2026-12-12 (governance txs were never dispatchable before — the prior "PASS" here had no supporting evidence); live testnet exercise outstanding |
 | Timelock mechanism | **PASS** | Implemented |
 | Emergency procedures | **OPEN** | TBD |
 | Protocol upgrade mechanism | **OPEN** | TBD |
