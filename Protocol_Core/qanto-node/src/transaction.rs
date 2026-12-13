@@ -1758,14 +1758,29 @@ impl Transaction {
             // height (fail-closed for the whole block), and the escrow output
             // shape is checked there too. All other non-Transfer kinds remain
             // frozen (branch-scoped atomic state).
-            if self.transaction_kind != TransactionKind::Delegate {
+            //
+            // QCP-023 Phase-1: Proposal/Vote get the same admission treatment
+            // (live-caught 2026-12-13: without this carve-out the mempool
+            // pre-check rejected every governance tx, so the block-path
+            // governance gate could never fire). The block-path governance
+            // gate enforces the height (fail-closed per block); below
+            // GOVERNANCE_ACTIVATION_HEIGHT the producer holds them and no
+            // governance effect can apply.
+            if !matches!(
+                self.transaction_kind,
+                TransactionKind::Delegate
+                    | TransactionKind::Proposal
+                    | TransactionKind::Vote
+            ) {
                 return Err(TransactionError::InvalidStructure(
                     "Non-transfer transaction kinds are disabled until branch-scoped atomic state \
                      is activated"
                         .to_string(),
                 ));
             }
-            if self.metadata.get("validator").is_none() {
+            if self.transaction_kind == TransactionKind::Delegate
+                && self.metadata.get("validator").is_none()
+            {
                 return Err(TransactionError::InvalidStructure(
                     "Delegate transaction requires metadata \"validator\"".to_string(),
                 ));

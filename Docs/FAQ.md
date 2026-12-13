@@ -456,7 +456,7 @@ See [Governance Guide](./guide/GOVERNANCE.md) for details.
 | QCP-020 | Continuous Remediation | Active |
 | QCP-021 | Testnet Launch | Approved |
 | QCP-022 | EVM Compatibility | Proposed |
-| QCP-023 | Onchain Governance | Approved |
+| QCP-023 | Onchain Governance | Phase-1 wiring implemented (2026-12-12); activation Pending |
 | QCP-024 | Mainnet Readiness | Draft |
 | QCP-025 | PQC Migration | Draft |
 

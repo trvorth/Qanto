@@ -16,6 +16,7 @@ pub mod elite_mempool;
 pub mod emission;
 pub mod finality_gadget;
 pub mod gas_fee_model;
+pub mod governance_tx;
 pub mod graphql_api;
 pub mod graphql_server;
 pub mod interoperability;

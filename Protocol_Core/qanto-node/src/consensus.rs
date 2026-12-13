@@ -367,9 +367,14 @@ impl Consensus {
         validator_address: &str,
         dag: &QantoDAG,
     ) -> Result<(), ConsensusError> {
-        let rules = self.saga.economy.epoch_rules.read().await;
-        let min_stake_for_full_confidence =
-            rules.get("min_validator_stake").map_or(100.0, |r| r.value) as u64;
+        // GOVERNANCE-PURITY FIX (QCP-023 Phase-1): this check previously read
+        // the governance-mutable `min_validator_stake` epoch rule — a
+        // consensus-path reader of node-local mutable governance state, the
+        // exact defect class as the 2026-11-05 base_block_subsidy fix. The
+        // live leader schedule already uses the pure protocol constant; this
+        // helper now reads the same constant, so no governance vote can move
+        // a consensus-relevant stake threshold.
+        let min_stake_for_full_confidence = crate::qantodag::MIN_VALIDATOR_STAKE as u64;
 
         let validators = &dag.validators;
         let validator_stake = validators.get(validator_address).map(|v| *v).unwrap_or(0);

@@ -583,3 +583,15 @@ second pair of eyes has signed off on it. Treat this section as unreviewed.
 - `Docs/protocol_changes/QCP-018_Bridge_Verifier_Activation.md` — Bridge verifier spec
 - `Docs/security/CONSENSUS_INVARIANTS.md` — Consensus safety proofs
 - `Docs/MAINNET_READINESS_CHECKLIST.md` — per-requirement readiness audit, **recomputed 2026-12-05: 33 PASS / 17 PARTIAL / 1 FAIL / 1 DORMANT / 1 NOT VERIFIED (53 rows)**; verdict **not mainnet-ready**. The single remaining FAIL is **P0.1.6 — the supply cap is not enforced** (the live chain is measured 2,334,700 QAN over `MAX_TOTAL_SUPPLY`), which is also why the Supply Integrity domain score above is flagged as known-overstated (§3.9). The prior reading of this row (2026-11-02: 23 pass / 19 partial / 7 fail / 3 unverified) is superseded; the fail count fell from 7 to 1 over this session's work, and the one that remains is a governance decision, not an oversight.
+
+
+---
+
+## 9. 2026-12-12 Addendum (current session evidence)
+
+| Item | Status | Evidence |
+|---|---|---|
+| QCP-034 bridge-claim signature alignment (release side) | **LANDED** (`2b602c5`) | `release_submit.rs`: compact committee signing v∈{27,28}, canonical RLP, EIP-1559 fields ending [y_parity,r,s], bounded-timeout raw submission. Pre-fix state FAILED independent security review (3 criticals: v-convention, non-canonical RLP, field order — all empirically reproduced); fixes verified by delta re-review PASS: Foundry against the real `QantoBridge` (release succeeds with 27/28, reverts `InvalidSignature` with 0/1), anvil mines the real signed tx with correct sender recovery, fresh-clone compiles 13/13, `clippy -D warnings` exit 0. Foundry ground test pins the calldata vector. |
+| QCP-023 Phase-1 governance wiring | **WIRED + LIVE INTAKE ADDED** | `governance_tx.rs` (h=8,000 sentinel, pure shape gate), both block-validation carve-outs, post-commit dispatch, `GOVTX:` persistence + boot replay, consensus-purity fix (`min_validator_stake` off the consensus path). Reachability finding: the old EVM-intake decoder is fail-closed dead code (`recover_evm_sender` rejects ALL inputs), so a NATIVE intake was required — new `/governance` RPC endpoint (propose/vote) built into the fleet binary and smoke-verified live (400-validation responses confirmed on the running node). |
+| Governance live exercise (h≥8,000 propose→vote→tally→restart replay) | **IN FLIGHT** | 3-node fleet fresh-booted from HEAD+1 (all peers meshed, chain advancing); exercise runner auto-fires at gate crossing. |
+| QCP-031 bridge capacity accounting | **OPEN (P1)** | `total_bridge_locked` has zero production callers; gate rejects every claim with locked=0. Blocks BSC launch. |

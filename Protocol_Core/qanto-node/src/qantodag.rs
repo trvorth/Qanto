@@ -118,7 +118,7 @@ pub const fn base_block_subsidy_base_units() -> u128 {
     qanto_consensus_primitives::consensus_parameters::BASE_BLOCK_SUBSIDY_BASE_UNITS
 }
 const MAX_BLOCKS_PER_MINUTE: u64 = 32 * 60;
-const MIN_VALIDATOR_STAKE: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN;
+pub(crate) const MIN_VALIDATOR_STAKE: u128 = 50 * crate::transaction::SMALLEST_UNITS_PER_QAN;
 const CACHE_SIZE: usize = 10_000; // Increased cache size for better performance
 const ANOMALY_DETECTION_BASELINE_BLOCKS: usize = 100;
 
@@ -3660,6 +3660,31 @@ impl QantoDAG {
             })?,
         );
 
+        // QCP-023 Phase-1: persist raw governance txs atomically with the
+        // block (a pure function of the block — no handler state involved).
+        // The boot replay feeds these to the SAME handlers the post-commit
+        // dispatch below uses, so restored and live governance state share one
+        // code path and a crash between commit and handler can never lose a
+        // recorded vote.
+        for (gov_tx_index, gov_tx) in block.transactions.iter().enumerate().skip(1) {
+            if matches!(
+                gov_tx.transaction_kind,
+                TransactionKind::Proposal | TransactionKind::Vote
+            ) {
+                let gov_key = crate::governance_tx::governance_tx_db_key(
+                    block_for_db.height,
+                    gov_tx_index,
+                    &gov_tx.id,
+                );
+                let gov_value = serde_json::to_vec(gov_tx).map_err(|e| {
+                    QantoDAGError::InvalidBlock(format!(
+                        "Governance tx serialization failed: {e}"
+                    ))
+                })?;
+                durable_batch.put(gov_key, gov_value);
+            }
+        }
+
         // This is the only fallible state-publication point. A block, its tip,
         // its UTXOs, and its balances reach one WAL transaction before any
         // reader can observe the transition in memory.
@@ -3710,6 +3735,26 @@ impl QantoDAG {
                 "STATE_UPDATED block_id={} height={} address={} balance={}",
                 block_for_db.id, block_for_db.height, address, next
             );
+        }
+
+        // QCP-023 Phase-1: dispatch governance Proposal/Vote txs to the saga
+        // handlers (post-commit; the durable batch above already persisted the
+        // raw txs for the boot replay). Effects are ADVISORY — the
+        // mutable-rule whitelist excludes every consensus-visible parameter —
+        // so a handler failure is logged, never fatal to the committed block.
+        for gov_tx in block.transactions.iter().skip(1) {
+            let gov_result = match gov_tx.transaction_kind {
+                TransactionKind::Proposal => self.process_proposal(gov_tx).await,
+                TransactionKind::Vote => self.process_vote(gov_tx).await,
+                _ => continue,
+            };
+            if let Err(gov_error) = gov_result {
+                warn!(
+                    tx_id = %gov_tx.id,
+                    error = %gov_error,
+                    "GOVERNANCE_TX_APPLY_FAILED (post-commit, non-fatal; raw tx persisted for boot replay)"
+                );
+            }
         }
 
         // QCP-021: apply the delegation weight updates in memory (the WAL
@@ -4408,6 +4453,7 @@ impl QantoDAG {
         let all_filtered_transactions = {
             let mut invalid_count = 0usize;
             let mut delegated_excluded = 0usize;
+            let mut governance_excluded = 0usize;
             // Next block height = parent tip height + 1 (matches the
             // leader-gate's next_height; recomputed here because that value
             // is scoped inside the leader-gate block above).
@@ -4425,6 +4471,13 @@ impl QantoDAG {
                         delegated_excluded += 1;
                         return false;
                     }
+                    if (tx.transaction_kind == TransactionKind::Proposal
+                        || tx.transaction_kind == TransactionKind::Vote)
+                        && !crate::governance_tx::governance_active_at(candidate_next_height)
+                    {
+                        governance_excluded += 1;
+                        return false;
+                    }
                     match tx.validate_for_mempool() {
                         Ok(_) => true,
                         Err(_) => {
@@ -4440,6 +4493,14 @@ impl QantoDAG {
                      delegation activation height (next block height {candidate_next_height}, \
                      gate {})",
                     crate::delegation::DELEGATION_ACTIVATION_HEIGHT
+                );
+            }
+            if governance_excluded > 0 {
+                info!(
+                    "CREATE_CANDIDATE: held {governance_excluded} governance tx(s) below the \
+                     governance activation height (next block height {candidate_next_height}, \
+                     gate {})",
+                    crate::governance_tx::GOVERNANCE_ACTIVATION_HEIGHT
                 );
             }
             if invalid_count > 0 {
@@ -4979,6 +5040,19 @@ impl QantoDAG {
         // every second — chain halted AT the activation height.
         for tx in block.transactions.iter().skip(1) {
             if tx.transaction_kind != TransactionKind::Transfer {
+                if tx.transaction_kind == TransactionKind::Proposal
+                    || tx.transaction_kind == TransactionKind::Vote
+                {
+                    // QCP-023 Phase-1: governance Proposal/Vote kinds are
+                    // admitted at/above GOVERNANCE_ACTIVATION_HEIGHT with the
+                    // fail-closed shape check. The check is a PURE function of
+                    // (tx, height) — it never reads node-local mutable state —
+                    // so every node derives the same verdict from the same
+                    // bytes (consensus-purity rule, SCORECARD domain 4).
+                    crate::governance_tx::validate_governance_tx_shape(tx, block.height)
+                        .map_err(QantoDAGError::InvalidBlock)?;
+                    continue;
+                }
                 if tx.transaction_kind != TransactionKind::Delegate
                     || !crate::delegation::delegation_active_at(block.height)
                 {
@@ -5615,6 +5689,16 @@ impl QantoDAG {
                     // extracted as a pure function (same rule tested in
                     // delegation.rs and enforced at the block boundary).
                     crate::delegation::validate_delegate_tx_shape(tx, block.height)
+                        .map_err(QantoDAGError::InvalidBlock)?;
+                    continue;
+                }
+                if tx.transaction_kind == TransactionKind::Proposal
+                    || tx.transaction_kind == TransactionKind::Vote
+                {
+                    // QCP-023 Phase-1: same governance carve-out as the
+                    // accept gate above — both validation paths must agree or
+                    // a block valid on one path dies on the other.
+                    crate::governance_tx::validate_governance_tx_shape(tx, block.height)
                         .map_err(QantoDAGError::InvalidBlock)?;
                     continue;
                 }
@@ -6477,11 +6561,42 @@ impl QantoDAG {
         Ok(())
     }
 
+
+/// Governance stake identity: the validator id derived from the tx's own
+/// signer public key. Wallets and their validator registration are two
+/// renderings of one ML-DSA key; stake is bound to the validator rendering,
+/// so governance power must be read there. Falls back to the wallet address
+/// when the signature does not carry a well-formed 1952-byte public key.
+/// Pure function of the transaction — safe on any validation path.
+fn sender_stake_identity(tx: &Transaction) -> String {
+    tx.signature
+        .signer_public_key
+        .as_slice()
+        .try_into()
+        .ok()
+        .map(|pk: &[u8; 1952]| {
+            qanto_core::protocol_identity::validator_id_v2(
+                pk,
+                tx.chain_id,
+                qanto_consensus_primitives::consensus_parameters::SchemaVersion::Initial,
+            )
+            .to_string()
+        })
+        .unwrap_or_else(|| tx.sender.clone())
+}
+
     pub async fn process_proposal(&self, tx: &Transaction) -> Result<(), QantoDAGError> {
         let proposer = &tx.sender;
 
-        // Enforce proposer has a stake to avoid spam
-        let proposer_stake = self.get_effective_stake(proposer);
+        // Enforce proposer has a stake to avoid spam. Stake lives on the
+        // VALIDATOR identity (the registered leader-schedule actor), while
+        // tx.sender is the wallet rendering of the SAME signing key — so the
+        // stake lookup derives the validator id from the tx's own signer
+        // public key (pure function of the tx; falls back to the wallet
+        // address when the key is absent or malformed). Without this mapping
+        // NO actor could ever pass the gate: wallets hold balances but zero
+        // stake, and registered validators sit below the threshold.
+        let proposer_stake = self.get_effective_stake(&Self::sender_stake_identity(tx));
         if proposer_stake < MIN_VALIDATOR_STAKE * 10 {
             return Err(QantoDAGError::Governance(
                 "Insufficient stake to submit a proposal".to_string(),
@@ -6569,7 +6684,9 @@ impl QantoDAG {
             .ok_or_else(|| QantoDAGError::Governance("Missing vote direction".to_string()))?;
         let vote_for = vote_for_str == "true";
 
-        let voter_power = self.get_effective_stake(voter);
+        // Same validator-identity mapping as process_proposal: voting power
+        // is the voter's VALIDATOR stake, derived purely from the signed tx.
+        let voter_power = self.get_effective_stake(&Self::sender_stake_identity(tx));
         if voter_power == 0 {
             return Err(QantoDAGError::Governance(
                 "Voter has no stake/voting power".to_string(),

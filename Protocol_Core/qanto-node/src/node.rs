@@ -734,6 +734,52 @@ impl Node {
             }
         }
 
+        // QCP-023 Phase-1: rebuild the saga governance state by replaying the
+        // persisted raw governance txs in (height, index) order through the
+        // SAME handlers the live apply path uses — no duplicated rebuild
+        // logic, so restored and live state cannot diverge. The governance
+        // map is ADVISORY (never consensus-visible), so a replay failure is
+        // logged and skipped rather than fatal to startup.
+        match crate::governance_tx::load_persisted_governance_txs(dag_arc.db.as_ref()) {
+            Ok(governance_txs) if !governance_txs.is_empty() => {
+                let total = governance_txs.len();
+                let mut replayed = 0usize;
+                let mut failed = 0usize;
+                for (gov_height, gov_index, gov_tx) in governance_txs {
+                    let replay_result = match gov_tx.transaction_kind {
+                        crate::transaction::TransactionKind::Proposal => {
+                            dag_arc.process_proposal(&gov_tx).await
+                        }
+                        crate::transaction::TransactionKind::Vote => {
+                            dag_arc.process_vote(&gov_tx).await
+                        }
+                        _ => Ok(()),
+                    };
+                    match replay_result {
+                        Ok(()) => replayed += 1,
+                        Err(replay_error) => {
+                            failed += 1;
+                            warn!(
+                                height = gov_height,
+                                index = gov_index,
+                                tx_id = %gov_tx.id,
+                                error = %replay_error,
+                                "governance replay: handler failed (skipped)"
+                            );
+                        }
+                    }
+                }
+                info!(
+                    total, replayed, failed,
+                    "Restored governance state from persisted tx replay"
+                );
+            }
+            Ok(_) => {}
+            Err(governance_scan_error) => warn!(
+                "governance restore scan failed (advisory state only): {governance_scan_error}"
+            ),
+        }
+
         // BUILD FIX (E0560): Remove `difficulty_hex` and `num_chains` from MinerConfig.
         // These are no longer needed as the difficulty is determined dynamically from
         // the block template.
@@ -2811,6 +2857,7 @@ impl Node {
                     .route("/transaction", post(submit_transaction))
                     .route("/transfer", post(transfer))
                     .route("/delegate", post(delegate))
+                    .route("/governance", post(governance_submit))
                     .route("/submit-transactions", post(submit_transactions))
                     .route("/block/{id}", get(get_block))
                     .route("/dag", get(get_dag))
@@ -3819,6 +3866,33 @@ struct TransferRequest {
     fee: u128,
 }
 
+/// QCP-023 Phase-1: request shape for `/governance` — the NATIVE intake for
+/// governance Proposal/Vote transactions. The old EVM-intake decoder that used
+/// to carry these payloads is fail-closed dead code (`recover_evm_sender`
+/// rejects ALL inputs: Qanto does not ingest ECDSA transactions), so without
+/// this endpoint NO governance tx could ever be created — the dispatch added
+/// with this change had no producer.
+#[derive(Deserialize, Debug)]
+struct GovernanceRequest {
+    action: String, // "propose" | "vote"
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    proposal_type: String, // "Signal" | "UpdateRule"
+    #[serde(default)]
+    rule_name: String,
+    #[serde(default)]
+    rule_value: Option<f64>,
+    #[serde(default)]
+    proposal_id: String,
+    #[serde(default)]
+    vote_for: Option<bool>,
+    #[serde(default)]
+    fee: u128,
+}
+
 /// QCP-021 (user-approved UTXO-escrow delegation): request shape for
 /// `/delegate`. `validator` is the 64-hex account address of a REGISTERED
 /// validator; `undelegate: true` (optional) spends the escrow UTXO back to
@@ -4234,6 +4308,225 @@ async fn delegate(
         "undelegate": req.undelegate,
     })))
 }
+
+/// QCP-023 Phase-1: native governance intake. Builds a Proposal- or Vote-kind
+/// transaction signed by the node wallet, paying the protocol governance sink
+/// (`governance_tx::GOVERNANCE_SINK_ADDRESS`), and ingests it exactly like
+/// `/delegate` does. Below GOVERNANCE_ACTIVATION_HEIGHT the producer holds the
+/// tx (logged), so submissions before the gate are queued, not lost.
+#[tracing::instrument(skip(state, req), name = "api.governance")]
+async fn governance_submit(
+    State(state): State<AppState>,
+    Json(req): Json<GovernanceRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let proposal = match req.action.as_str() {
+        "propose" => true,
+        "vote" => false,
+        other => {
+            return Err(ApiError {
+                code: 400,
+                message: format!("action must be \"propose\" or \"vote\", got {other:?}"),
+                details: None,
+            })
+        }
+    };
+
+    let mut metadata = HashMap::new();
+    if proposal {
+        if !req.title.is_empty() {
+            metadata.insert("proposal_title".to_string(), req.title.clone());
+        }
+        if !req.description.is_empty() {
+            metadata.insert("proposal_description".to_string(), req.description.clone());
+        }
+        let ptype = if req.proposal_type.is_empty() {
+            "Signal".to_string()
+        } else {
+            req.proposal_type.clone()
+        };
+        metadata.insert("proposal_type".to_string(), ptype.clone());
+        if ptype == "UpdateRule" {
+            if req.rule_name.is_empty() || req.rule_value.is_none() {
+                return Err(ApiError {
+                    code: 400,
+                    message: "UpdateRule proposals require rule_name and rule_value".to_string(),
+                    details: None,
+                });
+            }
+            metadata.insert("rule_name".to_string(), req.rule_name.clone());
+            metadata.insert(
+                "rule_value".to_string(),
+                req.rule_value.unwrap_or(0.0).to_string(),
+            );
+        }
+    } else {
+        if req.proposal_id.trim().is_empty() || req.vote_for.is_none() {
+            return Err(ApiError {
+                code: 400,
+                message: "votes require proposal_id and vote_for".to_string(),
+                details: None,
+            });
+        }
+        metadata.insert(
+            "proposal_id".to_string(),
+            req.proposal_id.trim().to_string(),
+        );
+        metadata.insert("vote_for".to_string(), req.vote_for.unwrap().to_string());
+    }
+
+    let chain_id =
+        crate::transaction::GLOBAL_CHAIN_ID.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let sender_address = state.wallet.address();
+    let (sk, _pk) = match state.wallet.get_keypair() {
+        Ok(kp) => kp,
+        Err(e) => {
+            return Err(ApiError {
+                code: 500,
+                message: "Failed to load node wallet keypair".to_string(),
+                details: Some(e.to_string()),
+            })
+        }
+    };
+
+    // The governance tx pays its 1-base-unit dust to the keyless protocol
+    // sink; the fee covers the state it creates. Same UTXO-selection shape as
+    // /delegate (wallet coins only, pending inputs excluded).
+    let amount: u128 = 1;
+    let state_bytes_estimate: usize = (64 + 4) + 2 * (64 + 16 + 32) + 8 + 128;
+    let fee = req
+        .fee
+        .max(crate::transaction::min_tx_floor_total(state_bytes_estimate));
+
+    let _selection_guard = state.local_wallet_selection.lock().await;
+    let utxos_guard = state.utxos.read().await;
+    let pending_inputs: std::collections::HashSet<String> = {
+        let mempool_guard = state.mempool.read().await;
+        let mut inputs = std::collections::HashSet::new();
+        for tx in mempool_guard.get_pending_transactions().await {
+            for input in &tx.inputs {
+                inputs.insert(format!("{}_{}", input.tx_id, input.output_index));
+            }
+        }
+        inputs
+    };
+    let mut chosen: Option<(String, u128)> = None;
+    for (utxo_id, utxo) in utxos_guard.iter() {
+        if utxo.address == sender_address
+            && utxo.amount >= amount + fee
+            && !pending_inputs.contains(utxo_id)
+        {
+            match &chosen {
+                Some((_, best)) if *best <= utxo.amount => {}
+                _ => chosen = Some((utxo_id.clone(), utxo.amount)),
+            }
+        }
+    }
+    let (utxo_id, utxo_amount) = match chosen {
+        Some(c) => c,
+        None => {
+            return Err(ApiError {
+                code: 400,
+                message: "No UTXO covers the governance dust + fee".to_string(),
+                details: Some(format!(
+                    "requested {amount} + fee {fee} from {sender_address}"
+                )),
+            })
+        }
+    };
+    let (tx_input_id, output_index) = match utxo_id.rsplit_once('_') {
+        Some((tx_id, idx)) => (tx_id.to_string(), idx.parse().unwrap_or(0)),
+        None => (utxo_id.clone(), 0u32),
+    };
+    let inputs = vec![crate::transaction::Input {
+        tx_id: tx_input_id,
+        output_index,
+    }];
+    drop(utxos_guard);
+
+    let change = utxo_amount.saturating_sub(amount + fee);
+    let mut outputs = vec![crate::transaction::Output {
+        address: crate::governance_tx::GOVERNANCE_SINK_ADDRESS.to_string(),
+        amount,
+        homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(amount, &[0u8; 32]),
+    }];
+    if change > 0 {
+        outputs.push(crate::transaction::Output {
+            address: sender_address.clone(),
+            amount: change,
+            homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(change, &[0u8; 32]),
+        });
+    }
+
+    let config = crate::transaction::TransactionConfig {
+        sender: sender_address.clone(),
+        receiver: crate::governance_tx::GOVERNANCE_SINK_ADDRESS.to_string(),
+        amount,
+        fee,
+        gas_limit: 50000,
+        gas_price: 1,
+        priority_fee: 0,
+        inputs,
+        outputs,
+        metadata: Some(metadata),
+        tx_timestamps: Arc::new(RwLock::new(HashMap::new())),
+        chain_id,
+        tx_kind: if proposal {
+            crate::transaction::TransactionKind::Proposal
+        } else {
+            crate::transaction::TransactionKind::Vote
+        },
+    };
+    let tx = match Transaction::new(
+        config,
+        &sk,
+        &qanto_consensus_primitives::consensus_parameters::ConsensusParametersV2::for_testnet_candidate(),
+        0,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return Err(ApiError {
+                code: 500,
+                message: "Failed to construct signed governance transaction".to_string(),
+                details: Some(e.to_string()),
+            })
+        }
+    };
+    let action_label = if proposal { "proposal" } else { "vote" };
+    if let Err(e) = crate::rpc_backend::ingest_transaction_locally_and_broadcast(
+        tx.clone(),
+        &state.mempool,
+        &state.utxos,
+        &state.dag,
+        &state.p2p_command_sender,
+    )
+    .await
+    {
+        return Err(ApiError {
+            code: 500,
+            message: "Failed to broadcast governance transaction".to_string(),
+            details: Some(e),
+        });
+    }
+    info!(
+        "GOVERNANCE {} submitted tx={} from {} (kind={:?})",
+        action_label.to_uppercase(),
+        tx.id,
+        sender_address,
+        tx.transaction_kind
+    );
+    Ok(Json(serde_json::json!({
+        "tx_id": tx.id,
+        "action": req.action,
+        "sender": sender_address,
+        "kind": format!("{:?}", tx.transaction_kind),
+        "amount": amount.to_string(),
+        "fee": fee.to_string(),
+        "note": "held by the producer until GOVERNANCE_ACTIVATION_HEIGHT (8000); dispatches to the SAGA tally at/above it"
+    })))
+}
+
 
 #[tracing::instrument(skip(state, tx_list), fields(batch_size = tx_list.len()), name = "api.submit_transactions")]
 async fn submit_transactions(
