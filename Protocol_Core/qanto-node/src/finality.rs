@@ -3,19 +3,14 @@
 //! Implements validator voting and certificate-based finality.
 //! Requires 2/3 stake quorum for finality.
 
-use crate::persistence::{
-    decode_slashing_event, encode_slashing_event, PersistenceWriter, SLASHING_EVENTS_KEY_PREFIX,
-};
-use crate::post_quantum_crypto::{QantoPQPrivateKey, QantoPQPublicKey, QantoPQSignature};
-use crate::qantodag::{QantoBlock, QantoDAG, QantoDAGError};
+use crate::persistence::PersistenceWriter;
+use crate::qantodag::{QantoDAG, QantoDAGError};
 use crate::types::QuantumResistantSignature;
 use ahash::{AHashMap as HashMap, AHashSet as HashSet};
-use qanto_core::qanto_native_crypto::{
-    QantoPQPrivateKey as CorePQPrivateKey, QantoPQPublicKey as CorePQPublicKey,
-};
+use qanto_core::qanto_native_crypto::QantoPQPublicKey as CorePQPublicKey;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
@@ -61,6 +56,7 @@ pub struct FinalityEngine {
     finalized_blocks: Arc<RwLock<HashSet<String>>>,
     finality_certificates: Arc<RwLock<HashMap<String, FinalityCertificate>>>,
     /// Track equivocations for slashing: validator -> (block_id, round) pairs
+    #[allow(clippy::type_complexity)] // validator -> [(block_id, round)]; factoring this out hurts readability
     equivocations: Arc<RwLock<HashMap<String, Vec<(String, u64)>>>>,
     /// Persisted slashing events for audit trail and indexing
     slashing_events: Arc<RwLock<Vec<SlashingEvent>>>,
@@ -477,7 +473,7 @@ impl FinalityEngine {
 
             // Persist slashing event to disk for durability
             if let Some(writer) = &self.persistence_writer {
-                let key = crate::persistence::slashing_event_key(&validator, block_height, round);
+                let key = crate::persistence::slashing_event_key(validator, block_height, round);
                 match crate::persistence::encode_slashing_event(&event) {
                     Ok(encoded) => {
                         if let Err(e) = writer.enqueue_put(key, encoded) {
@@ -499,7 +495,7 @@ impl FinalityEngine {
         &self,
         slash_percentage: u64,
         block_height: u64,
-        round: u64,
+        _round: u64,
     ) -> Result<Vec<(String, u128)>, QantoDAGError> {
         // Collect slashing data while holding minimal locks
         let slash_data: Vec<(String, u64, u64, SlashingEvent)> = {
@@ -514,7 +510,7 @@ impl FinalityEngine {
                     continue;
                 }
                 // Keep only the first equivocation for slashing
-                let (block_id, round_val) = &equiv_list[0];
+                let (_block_id, round_val) = &equiv_list[0];
                 let event = SlashingEvent {
                     validator: validator.clone(),
                     amount: 0, // placeholder, computed below
@@ -603,7 +599,7 @@ impl FinalityEngine {
         &self,
         db: &crate::qanto_storage::QantoStorage,
     ) -> Result<(), QantoDAGError> {
-        use crate::persistence::{decode_slashing_event, slashing_event_key};
+        use crate::persistence::decode_slashing_event;
 
         // Load all slashing events by scanning the prefix
         if let Ok(keys) =
@@ -644,7 +640,7 @@ fn validator_pq_verify(
     use crate::post_quantum_crypto::pq_verify;
 
     pq_verify(pk, message, &core_sig)
-        .map_err(|e| QantoDAGError::QuantumSignature(e))
+        .map_err(QantoDAGError::QuantumSignature)
         .map(|_| ())
 }
 
