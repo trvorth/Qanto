@@ -1,7 +1,7 @@
 # Qanto Protocol — Final Scorecard
 
 **Document Version:** 2.1  
-**Last Updated:** 2026-11-02  
+**Last Updated:** 2026-12-13  
 **Type:** Evidence-based readiness assessment  
 **Methodology:** Master A-Z engineering audit + Phase 1+ remediation verification
 
@@ -592,6 +592,6 @@ second pair of eyes has signed off on it. Treat this section as unreviewed.
 | Item | Status | Evidence |
 |---|---|---|
 | QCP-034 bridge-claim signature alignment (release side) | **LANDED** (`2b602c5`) | `release_submit.rs`: compact committee signing v∈{27,28}, canonical RLP, EIP-1559 fields ending [y_parity,r,s], bounded-timeout raw submission. Pre-fix state FAILED independent security review (3 criticals: v-convention, non-canonical RLP, field order — all empirically reproduced); fixes verified by delta re-review PASS: Foundry against the real `QantoBridge` (release succeeds with 27/28, reverts `InvalidSignature` with 0/1), anvil mines the real signed tx with correct sender recovery, fresh-clone compiles 13/13, `clippy -D warnings` exit 0. Foundry ground test pins the calldata vector. |
-| QCP-023 Phase-1 governance wiring | **WIRED + LIVE INTAKE ADDED** | `governance_tx.rs` (h=8,000 sentinel, pure shape gate), both block-validation carve-outs, post-commit dispatch, `GOVTX:` persistence + boot replay, consensus-purity fix (`min_validator_stake` off the consensus path). Reachability finding: the old EVM-intake decoder is fail-closed dead code (`recover_evm_sender` rejects ALL inputs), so a NATIVE intake was required — new `/governance` RPC endpoint (propose/vote) built into the fleet binary and smoke-verified live (400-validation responses confirmed on the running node). |
-| Governance live exercise (h≥8,000 propose→vote→tally→restart replay) | **IN FLIGHT** | 3-node fleet fresh-booted from HEAD+1 (all peers meshed, chain advancing); exercise runner auto-fires at gate crossing. |
-| QCP-031 bridge capacity accounting | **OPEN (P1)** | `total_bridge_locked` has zero production callers; gate rejects every claim with locked=0. Blocks BSC launch. |
+| QCP-023 Phase-1 governance | **LANDED (`3799411`+`c91bc58`, review PASS WITH CONDITIONS) + LIVE-ENACTED** | Native `/governance` intake (the EVM-intake decoder is fail-closed dead code), dual-path carve-outs, dispatch, GOVTX persistence + boot replay, consensus purity, validator-identity stake lookup (`sender_stake_identity`). LIVE: signed proposal `dd9d0443…` enacted at h≈31,672 (votes 300 QAN ×2, rule `proposal_vote_threshold` 100→200), restart replay 9/9, status Enacted after restart. Review follow-ups F1–F3 closed in `97c65c5`; F4 (dead `min_validator_stake` whitelist knob) deferred to a dedicated QCP — the SAGA economy loop still reads it. |
+| QCP-031 bridge capacity accounting | **LANDED (`40ff546`, pins reconciled in `622dfb7`)** | Verified lock receipts (same committee verification; `ReplayDetected` tolerated only when the engine confirms a prior full verification), live-capacity gate, paired decrement, `/bridge/lock-receipt` route, positive lifecycle regression test. |
+| Full test estate | ✅ **569 passed / 0 failed, 31 binaries** (`97c65c5` tree) | lib 456, all integration suites incl. interoperability/security; clippy `-D warnings` clean. |
