@@ -52,6 +52,15 @@ gap following the QCP-021 delegation precedent:
    sink dust still moved. Accounting wart, not a safety issue.
 4. Activation of the 8,000 gate on any REAL network is itself a governance
    decision (this document, §14 approvals still Pending).
+5. **Activation blocker for the on-chain contracts (§3-§9):** `QANTO.sol` is a
+   plain ERC20 (Burnable/Pausable) and implements NO `IVotes` (no checkpoints,
+   no delegation), so `QantoGovernor` cannot be wired to QNTO as deployed.
+   The contracts are implemented and Foundry-tested (`test/foundry/
+   QantoGovernor.t.sol`, 17 tests; suite 94/94; commit `7bfb3be`) against a
+   mock votes token; before any activation a votes-capable QNTO (or wrapper)
+   must ship, the Timelock `minDelay` must be set in seconds (spec's 2,880
+   blocks ≈ 172,800s at 60s blocks), and the security council must be granted
+   `CANCELLER_ROLE`. All three are deployment/§14 decisions, not code gaps.
 
 ---
 
