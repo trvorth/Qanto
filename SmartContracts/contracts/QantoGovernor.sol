@@ -18,9 +18,19 @@ contract QantoGovernor is
 {
     constructor(IVotes _token, TimelockController _timelock)
         Governor("Qanto DAO")
-        GovernorSettings(1 /* 1 block */, 45818 /* 1 week at 32 BPS */, 0)
+        // QCP-023 §11 initial configuration. Per §3.2.1/§11 voting_delay and
+        // voting_period are denominated in BLOCKS, and the proposal threshold
+        // is 10,000 QNTO at the QNTO 9-decimal base unit (§4.3, QANTO.sol).
+        GovernorSettings(
+            1_000,             // §11 voting_delay: 1,000 blocks
+            2_000,             // §11 voting_period: 2,000 blocks
+            10_000 * 10 ** 9   // §11 proposal_threshold: 10,000 QNTO
+        )
         GovernorVotes(_token)
-        GovernorVotesQuorumFraction(4)
+        // QCP-023 §5.4: quorum = total_supply_at_snapshot × 1/10. OpenZeppelin
+        // fixes the fraction denominator at 100, so numerator 10 encodes the
+        // same 1/10 (10%) quorum as §11's numerator 1 / denominator 10.
+        GovernorVotesQuorumFraction(10)
         GovernorTimelockControl(_timelock)
     {}
 
