@@ -5,7 +5,9 @@ import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Pausable.sol";
+import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
 /**
  * @title QANTO
@@ -24,7 +26,7 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
  *      This is a bridged representation, not a claim on any reserve. The
  *      canonical supply is the Qanto chain's native QNTO.
  */
-contract QANTO is ERC20, ERC20Burnable, ERC20Pausable, AccessControl, ReentrancyGuard {
+contract QANTO is ERC20, ERC20Burnable, ERC20Pausable, ERC20Votes, AccessControl, ReentrancyGuard {
     /// @notice May mint new supply (held by the bridge).
     bytes32 public constant BRIDGE_ROLE = keccak256("BRIDGE_ROLE");
     /// @notice May pause and unpause transfers.
@@ -54,8 +56,13 @@ contract QANTO is ERC20, ERC20Burnable, ERC20Pausable, AccessControl, Reentrancy
     /**
      * @param admin         Receives DEFAULT_ADMIN_ROLE and PAUSER_ROLE.
      * @param initialMinter Bridge address permitted to mint.
+     * @dev EIP712 is initialized directly because QANTO does not use
+     *      ERC20Permit: OZ 5.6's `Votes` (inherited via ERC20Votes) leaves the
+     *      EIP712(name, version) constructor unresolved, so the most-derived
+     *      contract must pass it. Signature is unchanged from the pre-votes
+     *      deployment (bridge/TGE/faucet/swap compatibility).
      */
-    constructor(address admin, address initialMinter) ERC20("Qanto", "QANTO") {
+    constructor(address admin, address initialMinter) ERC20("Qanto", "QANTO") EIP712("Qanto", "1") {
         if (admin == address(0) || initialMinter == address(0)) revert ZeroAddress();
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(BRIDGE_ROLE, initialMinter);
@@ -139,9 +146,13 @@ contract QANTO is ERC20, ERC20Burnable, ERC20Pausable, AccessControl, Reentrancy
         return MAX_SUPPLY - totalSupply();
     }
 
+    /// @dev Single funnel for every mint/burn/transfer (OZ v5). The linearized
+    ///      super chain applies pause checks (ERC20Pausable), then votes
+    ///      checkpoints (ERC20Votes), then balances (ERC20). The supply cap is
+    ///      enforced in `_mintChecked` before `_mint`, so it is unaffected.
     function _update(address from, address to, uint256 value)
         internal
-        override(ERC20, ERC20Pausable)
+        override(ERC20, ERC20Pausable, ERC20Votes)
     {
         super._update(from, to, value);
     }
