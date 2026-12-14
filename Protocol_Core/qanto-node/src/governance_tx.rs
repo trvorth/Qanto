@@ -69,7 +69,7 @@ pub fn governance_active_at(height: u64) -> bool {
 /// DB key for a governance tx mined at `(height, tx_index)`.
 pub fn governance_tx_db_key(height: u64, tx_index: usize, tx_id: &str) -> Vec<u8> {
     format!(
-        "{}{:020}:{}:{}",
+        "{}{:020}:{:010}:{}",
         GOVERNANCE_TX_DB_PREFIX, height, tx_index, tx_id
     )
     .into_bytes()
@@ -122,14 +122,14 @@ pub fn validate_governance_tx_shape(tx: &Transaction, height: u64) -> Result<(),
             // UpdateRule proposals must carry the rule fields the tally
             // enforces against; reject the malformed ones at the block boundary
             // rather than failing the handler post-commit.
-            if tx.metadata.get("proposal_type").map(|s| s.as_str()) == Some("UpdateRule") {
-                if !tx.metadata.contains_key("rule_name") || !tx.metadata.contains_key("rule_value")
-                {
-                    return Err(format!(
-                        "UpdateRule proposal tx {} is missing rule_name/rule_value",
-                        tx.id
-                    ));
-                }
+            if tx.metadata.get("proposal_type").map(|s| s.as_str()) == Some("UpdateRule")
+                && (!tx.metadata.contains_key("rule_name")
+                    || !tx.metadata.contains_key("rule_value"))
+            {
+                return Err(format!(
+                    "UpdateRule proposal tx {} is missing rule_name/rule_value",
+                    tx.id
+                ));
             }
             Ok(())
         }

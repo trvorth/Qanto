@@ -6691,12 +6691,25 @@ fn sender_stake_identity(tx: &Transaction) -> String {
             cid: Some(cid),
         };
 
-        self.saga
-            .governance
-            .proposals
-            .write()
-            .await
-            .insert(proposal_id.clone(), proposal_obj);
+        // Idempotency guard (review follow-up F1): never let a duplicate
+        // proposal record overwrite live vote state. A re-applied proposal
+        // (e.g. a replayed GOVTX record under a second (height, index) key)
+        // must not reset votes_for/voters of an in-flight or enacted proposal.
+        {
+            let mut proposals_guard = self.saga.governance.proposals.write().await;
+            match proposals_guard.get(&proposal_id) {
+                Some(existing) if existing.status != ProposalStatus::Rejected => {
+                    info!(
+                        "Governance proposal {} already exists (status {:?}); ignoring re-application",
+                        proposal_id, existing.status
+                    );
+                    return Ok(());
+                }
+                _ => {
+                    proposals_guard.insert(proposal_id.clone(), proposal_obj);
+                }
+            }
+        }
         info!(
             "Governance proposal {} submitted by {}",
             proposal_id, proposer

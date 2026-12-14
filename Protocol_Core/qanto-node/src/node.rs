@@ -3984,11 +3984,23 @@ async fn transfer(
         }
         inputs
     };
+    // Review follow-up F3: checked arithmetic — an attacker-supplied u128::MAX
+    // fee must reject, not wrap.
+    let needed = match req.amount.checked_add(fee) {
+        Some(n) => n,
+        None => {
+            return Err(ApiError {
+                code: 400,
+                message: "amount + fee overflows u128".to_string(),
+                details: None,
+            })
+        }
+    };
     let mut candidates: Vec<(String, u128)> = utxos_guard
         .iter()
         .filter(|(id, u)| {
             u.address == sender_address
-                && u.amount >= req.amount + fee
+                && u.amount >= needed
                 && !pending_inputs.contains(id.as_str())
         })
         .map(|(id, u)| (id.clone(), u.amount))
@@ -4020,7 +4032,7 @@ async fn transfer(
     }];
     drop(utxos_guard);
 
-    let change = utxo_amount.saturating_sub(req.amount + fee);
+    let change = utxo_amount.saturating_sub(needed);
     let mut outputs = vec![crate::transaction::Output {
         address: req.to.clone(),
         amount: req.amount,
@@ -4170,6 +4182,18 @@ async fn delegate(
         }
         inputs
     };
+    // Review follow-up F3: checked arithmetic — an attacker-supplied u128::MAX
+    // fee must reject, not wrap.
+    let needed = match req.amount.checked_add(fee) {
+        Some(n) => n,
+        None => {
+            return Err(ApiError {
+                code: 400,
+                message: "amount + fee overflows u128".to_string(),
+                details: None,
+            })
+        }
+    };
     // QCP-021 input selection (live-caught accounting fix 2026-10-13): a
     // DELEGATE spends the delegator's own wallet coins; an UNDELEGATE
     // spends the ESCROW's coins — previously it picked the wallet's UTXO,
@@ -4182,7 +4206,7 @@ async fn delegate(
     let mut chosen: Option<(String, u128)> = None;
     for (utxo_id, utxo) in utxos_guard.iter() {
         if utxo.address == input_owner
-            && utxo.amount >= req.amount + fee
+            && utxo.amount >= needed
             && !pending_inputs.contains(utxo_id)
         {
             match &chosen {
@@ -4235,8 +4259,7 @@ async fn delegate(
     } else {
         sender_address.clone()
     };
-    let change = utxo_amount.saturating_sub(req.amount + fee);
-    let mut outputs = vec![crate::transaction::Output {
+    let change = utxo_amount.saturating_sub(needed);    let mut outputs = vec![crate::transaction::Output {
         address: first_output_address,
         amount: req.amount,
         homomorphic_encrypted: crate::types::HomomorphicEncrypted::new(req.amount, &[0u8; 32]),
@@ -4416,10 +4439,22 @@ async fn governance_submit(
         }
         inputs
     };
+    // Review follow-up F3: checked arithmetic — an attacker-supplied u128::MAX
+    // fee must reject, not wrap.
+    let needed = match amount.checked_add(fee) {
+        Some(n) => n,
+        None => {
+            return Err(ApiError {
+                code: 400,
+                message: "amount + fee overflows u128".to_string(),
+                details: None,
+            })
+        }
+    };
     let mut chosen: Option<(String, u128)> = None;
     for (utxo_id, utxo) in utxos_guard.iter() {
         if utxo.address == sender_address
-            && utxo.amount >= amount + fee
+            && utxo.amount >= needed
             && !pending_inputs.contains(utxo_id)
         {
             match &chosen {
@@ -4450,7 +4485,7 @@ async fn governance_submit(
     }];
     drop(utxos_guard);
 
-    let change = utxo_amount.saturating_sub(amount + fee);
+    let change = utxo_amount.saturating_sub(needed);
     let mut outputs = vec![crate::transaction::Output {
         address: crate::governance_tx::GOVERNANCE_SINK_ADDRESS.to_string(),
         amount,
