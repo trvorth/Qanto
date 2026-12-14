@@ -51,6 +51,11 @@ hickory-resolver = { version = "0.26.1" }
 rustls = { version = "0.23" }
 # RUSTSEC-2026-0258: h2 unbounded empty DATA frames — force >=0.4.16
 h2 = { version = "0.4.16" }
+# OpenTelemetry distributed tracing (env-gated: QANTO_OTLP_ENDPOINT)
+opentelemetry = { version = "0.33.1" }
+opentelemetry-otlp = { version = "0.33.1", features = ["grpc-tonic"] }
+opentelemetry_sdk = { version = "0.33.1" }
+tracing-opentelemetry = { version = "0.34.0" }
 
 # ─── Workspace Lints ─────────────────────────────────────────────
 [workspace.lints.clippy]

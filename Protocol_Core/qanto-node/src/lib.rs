@@ -29,6 +29,7 @@ pub mod mining_metrics;
 pub mod node;
 pub mod omega;
 pub mod optimized_qdag;
+pub mod otel;
 pub mod p2p;
 pub mod p2p_mesh;
 pub mod password_utils;

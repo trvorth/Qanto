@@ -2078,8 +2078,19 @@ impl P2PServer {
                 match proto::QantoBlock::decode(envelope.payload_bytes.as_slice()) {
                     Ok(pb) => match convert_proto_block(pb) {
                         Ok(block) => {
-                            info!("Processing block message: {}", block.id);
-                            P2PCommand::BroadcastBlock(block)
+                            // Distributed tracing: one span per received block
+                            // with the originating peer, wire size and block id
+                            // (spans/attributes only — logic unchanged).
+                            tracing::info_span!(
+                                "p2p.block_received",
+                                peer = %source,
+                                size = message.data.len(),
+                                block_id = %block.id,
+                            )
+                            .in_scope(|| {
+                                info!("Processing block message: {}", block.id);
+                                P2PCommand::BroadcastBlock(block)
+                            })
                         }
                         Err(e) => {
                             error!("Failed to convert protobuf Block: {}", e);

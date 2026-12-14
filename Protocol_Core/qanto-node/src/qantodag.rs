@@ -4350,19 +4350,34 @@ impl QantoDAG {
                     .unwrap_or(now);
                 let elapsed = now.saturating_sub(parent_ts);
                 let max_producible_view = elapsed / LEADER_ROUND_TIMEOUT_SECS;
-                let mut may_build = false;
-                let mut v0 = String::new();
-                for v in 0..=max_producible_view {
-                    if let Some(l) = leader_for_height_view(&schedule, next_height, v) {
-                        if v == 0 {
-                            v0 = l.clone();
-                        }
-                        if l == validator_address {
-                            may_build = true;
-                            break;
+                // Distributed tracing: one span per (height, view) leader
+                // decision (spans/attributes only — the decision logic below
+                // is unchanged).
+                let leader_span = tracing::info_span!(
+                    "consensus.leader_decision",
+                    chain_id = chain_id_val,
+                    height = next_height,
+                    validator = %validator_address,
+                    max_view = max_producible_view,
+                    elected = tracing::field::Empty,
+                );
+                let (may_build, v0) = leader_span.in_scope(|| {
+                    let mut may_build = false;
+                    let mut v0 = String::new();
+                    for v in 0..=max_producible_view {
+                        if let Some(l) = leader_for_height_view(&schedule, next_height, v) {
+                            if v == 0 {
+                                v0 = l.clone();
+                            }
+                            if l == validator_address {
+                                may_build = true;
+                                break;
+                            }
                         }
                     }
-                }
+                    leader_span.record("elected", may_build);
+                    (may_build, v0)
+                });
                 if !may_build {
                     let next_view_in = if v0.is_empty() {
                         0

@@ -165,6 +165,12 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let env_filter =
         EnvFilter::try_new(config.logging.level.clone()).unwrap_or_else(|_| EnvFilter::new("info"));
     let log_format = config.logging.format.clone();
+    // OpenTelemetry OTLP tracing (src/otel.rs): enabled only when
+    // QANTO_OTLP_ENDPOINT is set; when unset the layer is `None` and the
+    // subscriber chain is byte-identical to the pre-OpenTelemetry setup. The
+    // handle is held for the process lifetime (export batch flush on drop).
+    let otel = crate::otel::init();
+    let otel_layer = otel.layer();
 
     if log_format == crate::config::LOG_FORMAT_JSON {
         // Structured JSON output.
@@ -187,12 +193,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .with_writer(move || LockedWriter { file: file.clone() });
             tracing_subscriber::registry()
                 .with(env_filter)
+                .with(otel_layer)
                 .with(console_layer)
                 .with(file_layer)
                 .init();
         } else {
             tracing_subscriber::registry()
                 .with(env_filter)
+                .with(otel_layer)
                 .with(console_layer)
                 .init();
         }
@@ -216,16 +224,21 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .with_writer(move || LockedWriter { file: file.clone() });
             tracing_subscriber::registry()
                 .with(env_filter)
+                .with(otel_layer)
                 .with(console_layer)
                 .with(file_layer)
                 .init();
         } else {
             tracing_subscriber::registry()
                 .with(env_filter)
+                .with(otel_layer)
                 .with(console_layer)
                 .init();
         }
     }
+    // Log the OpenTelemetry init result only now: before the subscriber
+    // existed the event would have been dropped.
+    otel.log_status();
 
     // Validate configuration addresses
     if config.genesis_validator.len() != 64 || hex::decode(&config.genesis_validator).is_err() {

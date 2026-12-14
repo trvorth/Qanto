@@ -100,6 +100,11 @@ log = "0.4.21"
 env_logger = "0.11.3"
 tracing = "0.1.40"
 tracing-subscriber = { workspace = true, features = ["json"] }
+# OpenTelemetry distributed tracing (env-gated by QANTO_OTLP_ENDPOINT, see src/otel.rs)
+opentelemetry = { workspace = true }
+opentelemetry-otlp = { workspace = true }
+opentelemetry_sdk = { workspace = true }
+tracing-opentelemetry = { workspace = true }
 dhat = { version = "0.3.3", optional = true }
 
 # --- Rate Limiting & Backoff ---

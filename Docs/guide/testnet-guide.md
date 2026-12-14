@@ -196,6 +196,11 @@ Result: 14 checks passed, 0 failed
   `QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1`); never do that on a public network.
 - `HMAC_SECRET` is mandatory for P2P; the script generates one at
   `.testnet/hmac.secret` (mode `0600`) and shares it across the three nodes.
+- `QANTO_OTLP_ENDPOINT` (optional) — when set (e.g. `http://127.0.0.1:4317`),
+  the node exports OpenTelemetry spans over OTLP/gRPC to that collector.
+- `QANTO_OTLP_SERVICE_NAME` (optional) — overrides the `service.name` span
+  resource (default `qanto-node`); set one distinct value per node so fleet
+  nodes are distinguishable in the tracing backend.
 - `./Scripts/run_local_testnet.sh resume` preserves the existing chain; a node
   restart keeps producing after the mine-after-sync gate re-releases.
 - Logs: `logs/testnet/{bootnode,validator1,rpcnode}.log`.

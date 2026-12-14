@@ -235,10 +235,21 @@ pub async fn run() -> Result<()> {
     }));
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // OpenTelemetry OTLP tracing (src/otel.rs): enabled only when
+    // QANTO_OTLP_ENDPOINT is set; when unset the layer is `None` and the
+    // subscriber chain is byte-identical to the pre-OpenTelemetry setup. The
+    // handle is held for the process lifetime so the provider keeps exporting
+    // and is flushed/shutdown on drop.
+    let otel = crate::otel::init();
+    let otel_layer = otel.layer();
     let _ = tracing_subscriber::registry()
         .with(filter)
+        .with(otel_layer)
         .with(fmt::layer().with_target(true))
         .try_init();
+    // Log the init result only now: before the subscriber existed the event
+    // would have been dropped.
+    otel.log_status();
 
     let cli = Cli::parse();
 
