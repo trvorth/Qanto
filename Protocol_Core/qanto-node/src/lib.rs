@@ -54,6 +54,7 @@ pub mod config_validation;
 
 pub mod derive_genesis_key;
 pub mod difficulty_retarget;
+pub mod finality;
 pub mod generate_wallet;
 pub mod get_address;
 pub mod import_wallet;
@@ -117,6 +118,8 @@ pub mod treasury;
 #[cfg(test)]
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+pub mod distributed_consensus_tests;
 #[cfg(test)]
 #[cfg(test)]
 pub mod reorg_property_tests;

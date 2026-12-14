@@ -1691,6 +1691,10 @@ pub struct QantoDAG {
     /// QCP-018 bridge verifier engine: fail-closed cross-chain message
     /// verification (BFT threshold + replay protection).
     pub bridge_verifier: Arc<crate::bridge_verifier::BridgeVerifierEngine>,
+    /// Validator's post-quantum private key for finality vote signing (loaded at startup)
+    pub validator_private_key: Arc<tokio::sync::RwLock<Option<QantoPQPrivateKey>>>,
+    /// Finality engine for validator voting and slashing (initialized after DAG creation)
+    pub finality_engine: Arc<crate::finality::FinalityEngine>,
 }
 
 /// Helper struct to track mining state
@@ -1870,6 +1874,8 @@ impl QantoDAG {
             bridge_verifier: Arc::new(
                 crate::bridge_verifier::BridgeVerifierEngine::new_default_testnet(),
             ),
+            validator_private_key: Arc::new(tokio::sync::RwLock::new(None)),
+            finality_engine: Arc::new(crate::finality::FinalityEngine::new(Weak::new())),
         };
 
         info!(
@@ -6410,12 +6416,13 @@ impl QantoDAG {
         tx.verify(self, utxos_map).await.is_ok()
     }
 
-    pub async fn finalize_blocks(&self) -> Result<(), QantoDAGError> {
-        Err(QantoDAGError::InvalidBlock(
-            "Finality is disabled until signed validator votes and canonical certificates are \
-             implemented"
-                .to_string(),
-        ))
+    pub async fn finalize_blocks(&self) -> Result<usize, QantoDAGError> {
+        let certs = self.finality_engine.check_all_pending().await?;
+        let finalized_count = certs.len();
+        if finalized_count > 0 {
+            info!("Finalized {} blocks via finality engine", finalized_count);
+        }
+        Ok(finalized_count)
     }
 
     pub async fn dynamic_sharding(&self) -> Result<(), QantoDAGError> {
@@ -9070,6 +9077,8 @@ impl Clone for QantoDAG {
             last_fork_depth: self.last_fork_depth.clone(),
             last_fork_lca: self.last_fork_lca.clone(),
             bridge_verifier: self.bridge_verifier.clone(),
+            validator_private_key: self.validator_private_key.clone(),
+            finality_engine: self.finality_engine.clone(),
         }
     }
 }
@@ -9229,6 +9238,8 @@ impl QantoDAGOptimizations for QantoDAG {
             bridge_verifier: Arc::new(
                 crate::bridge_verifier::BridgeVerifierEngine::new_default_testnet(),
             ),
+            validator_private_key: Arc::new(tokio::sync::RwLock::new(None)),
+            finality_engine: Arc::new(crate::finality::FinalityEngine::new(Weak::new())),
         }
     }
 }

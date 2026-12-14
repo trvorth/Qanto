@@ -1,6 +1,6 @@
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc, OnceLock,
+    Arc, OnceLock, Weak,
 };
 
 use ahash::AHashMap as HashMap;
@@ -221,6 +221,8 @@ pub(crate) fn new_dummy_with_storage_path(temp_path: &std::path::Path) -> QantoD
         bridge_verifier: StdArc::new(
             crate::bridge_verifier::BridgeVerifierEngine::new_default_testnet(),
         ),
+        validator_private_key: StdArc::new(tokio::sync::RwLock::new(None)),
+        finality_engine: StdArc::new(crate::finality::FinalityEngine::new(Weak::new())),
     }
 }
 

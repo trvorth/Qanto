@@ -462,3 +462,26 @@ impl PersistenceWriter {
         }
     }
 }
+
+
+/// Slashing event persistence keys and helpers
+pub const SLASHING_EVENTS_KEY_PREFIX: &str = "slashing_event:";
+
+pub fn slashing_event_key(validator: &str, block_height: u64, round: u64) -> Vec<u8> {
+    let mut key = String::with_capacity(SLASHING_EVENTS_KEY_PREFIX.len() + validator.len() + 40);
+    key.push_str(SLASHING_EVENTS_KEY_PREFIX);
+    key.push_str(validator);
+    key.push(':');
+    key.push_str(&block_height.to_string());
+    key.push(':');
+    key.push_str(&round.to_string());
+    key.into_bytes()
+}
+
+pub fn encode_slashing_event(event: &crate::finality::SlashingEvent) -> Result<Vec<u8>, String> {
+    bincode::serialize(event).map_err(|e| format!("Failed to encode slashing event: {e}"))
+}
+
+pub fn decode_slashing_event(bytes: &[u8]) -> Result<crate::finality::SlashingEvent, String> {
+    bincode::deserialize(bytes).map_err(|e| format!("Failed to decode slashing event: {e}"))
+}
