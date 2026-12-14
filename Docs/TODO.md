@@ -320,7 +320,7 @@
 
 | Item | Description | Target | Status |
 |---|---|---|---|
-| ML-KEM transport | Replace classical key exchange with post-quantum | T+24 weeks | **OPEN** — ML-KEM-768 primitives exist (KAT-verified) but transport-layer wiring not found |
+| ML-KEM transport | Replace classical key exchange with post-quantum | T+24 weeks | **WiP** — hybrid KEX implemented+tested: `qanto-core/src/hybrid_kex.rs` derives the channel secret from ML-KEM-768 (ACVP-KAT'd) + native P-256 ECDH via HKDF-SHA-256 (`info="qanto-p2p-hybrid-v1"/ML-KEM-768/P-256-ECDH`), negotiated per connection (`kex:hybrid-mlkem768-p256` / `kex:classical-p256`, classical fallback warns loudly, KEM failures abort), wired into the QantoP2P TCP handshake + boot canary in qanto-node; remains: consume the channel secret for frame encryption, libp2p Noise transport still classical-only, fleet-wide PQ coverage reporting pending |
 | Hardware security module | HSM integration for validator keys | T+16 weeks | **OPEN** — no HSM/KMS integration found |
 | Side-channel certification | Formal side-channel analysis | T+20 weeks | **OPEN** — no side-channel analysis found |
 | Production KAT matrix | Known Answer Tests for all crypto primitives | T+12 weeks | **PARTIAL** — ML-DSA-65 + ML-KEM-768 ACVP KATs exist (SCORECARD #8/#9); not all primitives |

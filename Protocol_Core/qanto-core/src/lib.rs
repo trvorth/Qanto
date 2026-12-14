@@ -30,6 +30,7 @@
 pub mod balance_stream;
 pub mod dag_aware_mempool;
 pub mod docs;
+pub mod hybrid_kex;
 pub mod mining_celebration;
 #[cfg(test)]
 pub mod perf_bench;

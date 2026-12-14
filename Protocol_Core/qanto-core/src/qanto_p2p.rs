@@ -28,8 +28,15 @@ use tokio::{
     sync::{mpsc, Mutex, Semaphore},
     time::{interval, timeout},
 };
+use tracing::{info, warn};
 
-use crate::balance_stream::{BalanceBroadcaster, BalanceSubscribe, BalanceUpdate};
+use crate::{
+    balance_stream::{BalanceBroadcaster, BalanceSubscribe, BalanceUpdate},
+    hybrid_kex::{
+        self, ChannelSecret, KexOffer, KexPayload, KexState, NegotiatedKex, CAP_CLASSICAL,
+        CAP_HYBRID,
+    },
+};
 
 const ZSTD_MAGIC: [u8; 4] = *b"ZSTD";
 /// P2P-specific error types
@@ -112,6 +119,10 @@ pub struct PeerConnection {
     pub tx: mpsc::UnboundedSender<NetworkMessage>,
     /// Connection-specific statistics
     pub stats: PeerStats,
+    /// Hybrid key-exchange result for this connection: the negotiated mode
+    /// (hybrid ML-KEM-768 + P-256, or classical-only fallback) and the
+    /// channel secret both sides derived identically during the handshake.
+    pub channel: EstablishedChannel,
 }
 
 /// Statistics for an individual peer connection
@@ -259,6 +270,48 @@ pub struct HandshakeMessage {
     pub timestamp: u64,
     /// List of capabilities supported by the peer
     pub capabilities: Vec<String>,
+    /// Hybrid key-exchange material (ephemeral P-256 public key plus, when
+    /// PQ-capable, the ephemeral ML-KEM-768 encapsulation key; the
+    /// responder's reply additionally carries the ML-KEM ciphertext).
+    /// Optional + serde-default so pre-hybrid peers still deserialize.
+    #[serde(default)]
+    pub kex: Option<KexPayload>,
+    /// The RESPONDER's key-confirmation tag (hybrid mode only): lets the
+    /// initiator detect a PQ-side derivation mismatch and abort the
+    /// handshake instead of silently running on a corrupted channel.
+    #[serde(default)]
+    pub kex_confirm: Option<Vec<u8>>,
+}
+
+/// Security state of an established P2P connection's channel: the negotiated
+/// hybrid key exchange and its derived channel secret.
+#[derive(Clone)]
+pub struct EstablishedChannel {
+    /// The KEX mode selected by the capability negotiation.
+    pub mode: NegotiatedKex,
+    secret: ChannelSecret,
+}
+
+impl EstablishedChannel {
+    /// Record a negotiated channel.
+    pub fn new(mode: NegotiatedKex, secret: ChannelSecret) -> Self {
+        Self { mode, secret }
+    }
+
+    /// The 32-byte channel secret both sides derived identically. Zeroized
+    /// when the connection state is dropped.
+    pub fn secret(&self) -> &[u8; 32] {
+        self.secret.as_bytes()
+    }
+}
+
+impl std::fmt::Debug for EstablishedChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EstablishedChannel")
+            .field("mode", &self.mode)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Message for peer discovery and network topology sharing
@@ -427,8 +480,8 @@ impl QantoP2P {
         stats: Arc<RwLock<NetworkStats>>,
         config: NetworkConfig,
     ) -> Result<()> {
-        // Perform handshake
-        let (peer_id, reader, writer) =
+        // Perform handshake (includes the negotiated hybrid key exchange)
+        let (peer_id, channel, reader, writer) =
             Self::perform_handshake(stream, node_id, true, &config).await?;
 
         // Create message channel
@@ -443,6 +496,7 @@ impl QantoP2P {
             version: PROTOCOL_VERSION,
             tx,
             stats: PeerStats::default(),
+            channel,
         };
 
         // Add to peers
@@ -472,16 +526,23 @@ impl QantoP2P {
 
     /// Perform handshake protocol with a peer
     ///
-    /// Exchanges handshake messages to establish protocol version,
-    /// node identity, and capabilities.
+    /// Exchanges handshake messages to establish protocol version, node
+    /// identity, and capabilities, then runs the NEGOTIATED hybrid key
+    /// exchange (ML-KEM-768 + native P-256 ECDH combined via HKDF with
+    /// domain separation; classical-only fallback when the peer lacks PQ).
+    /// The KEX result is returned as an [`EstablishedChannel`] — any KEM
+    /// decapsulation/derivation failure or key-confirmation mismatch aborts
+    /// the handshake with a clear error; there is no silent downgrade.
     ///
     /// # Arguments
     /// * `stream` - TCP stream to the peer
     /// * `node_id` - This node's identifier
     /// * `is_incoming` - Whether this is an incoming or outgoing connection
+    ///   (incoming = RESPONDER in the KEX, outgoing = INITIATOR)
+    /// * `config` - Network configuration
     ///
     /// # Returns
-    /// Tuple of (peer_id, read_half, write_half) on successful handshake
+    /// Tuple of (peer_id, channel, read_half, write_half) on success
     async fn perform_handshake(
         stream: TcpStream,
         node_id: QantoHash,
@@ -489,41 +550,56 @@ impl QantoP2P {
         config: &NetworkConfig,
     ) -> Result<(
         QantoHash,
+        EstablishedChannel,
         tokio::net::tcp::OwnedReadHalf,
         tokio::net::tcp::OwnedWriteHalf,
     )> {
         let (mut reader, mut writer) = stream.into_split();
 
-        // NOTE: this legacy TCP layer is PLAINTEXT and UNAUTHENTICATED.
-        // Earlier versions generated an ML-KEM-768 keypair here and
-        // advertised "encryption:kyber768", but the decapsulation key was
-        // discarded and no ciphertext was ever exchanged — the claim was
-        // false. Removed rather than faked; the consensus node uses the
-        // libp2p transport (Noise + Yamux) in qanto-node/src/p2p.rs for
-        // real encrypted peer connectivity.
-        let handshake = HandshakeMessage {
+        // HYBRID P2P TRANSPORT: every connection runs the negotiated hybrid
+        // key exchange. This replaces the previously advertised (and fake)
+        // "encryption:kyber768" capability, which was removed because no
+        // ciphertext was ever exchanged; the negotiation below is real:
+        // both flights carry ephemeral keys, the responder's flight carries
+        // an ML-KEM ciphertext against the initiator's encapsulation key,
+        // and a key-confirmation tag proves both sides derived the same
+        // channel secret. The consensus node additionally uses the libp2p
+        // transport (Noise + Yamux) in qanto-node/src/p2p.rs.
+        let local_offer = KexOffer::HybridMlKem768P256;
+        // OsRng (not thread_rng): this future is spawned, and ThreadRng is
+        // not Send. The OS CSPRNG is the right source for key material and
+        // is freely shareable across await points.
+        let mut rng = rand::rngs::OsRng;
+        let kex_state = KexState::new(&mut rng, local_offer);
+
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let build_handshake = |kex: KexPayload, kex_confirm: Option<Vec<u8>>| HandshakeMessage {
             version: PROTOCOL_VERSION,
             node_id,
-            timestamp: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            timestamp,
             capabilities: {
                 let mut caps = vec!["qanto-v1".to_string()];
                 // Always advertise zstd frame support for Block/Transaction payloads
                 caps.push("compression:zstd".to_string());
-                caps.push("transport:plaintext-tcp-legacy".to_string());
+                // Hybrid P2P key exchange: PQ-capable, classical-compatible.
+                caps.push(CAP_HYBRID.to_string());
+                caps.push(CAP_CLASSICAL.to_string());
                 caps
             },
-        };
-
-        let message = NetworkMessage {
-            msg_type: MessageType::Handshake,
-            payload: Bytes::from(serialize(&handshake)?),
-            timestamp: handshake.timestamp,
-            sender: node_id,
-            signature: Self::sign_message(&handshake, node_id)?,
+            kex: Some(kex),
+            kex_confirm,
         };
 
         if !is_incoming {
-            // Send our handshake first for outgoing connections
+            // INITIATOR: send our handshake (offer + ephemeral keys) first.
+            let handshake = build_handshake(kex_state.payload(), None);
+            let message = NetworkMessage {
+                msg_type: MessageType::Handshake,
+                payload: Bytes::from(serialize(&handshake)?),
+                timestamp: handshake.timestamp,
+                sender: node_id,
+                signature: Self::sign_message(&handshake, node_id)?,
+            };
             Self::send_message_to_stream(&mut writer, &message, config).await?;
         }
 
@@ -531,17 +607,112 @@ impl QantoP2P {
         let peer_message = Self::read_message_from_stream(&mut reader).await?;
         let peer_handshake: HandshakeMessage = deserialize(&peer_message.payload)?;
 
-        if is_incoming {
-            // Send our handshake response for incoming connections
-            Self::send_message_to_stream(&mut writer, &message, config).await?;
-        }
-
         // Verify protocol version
         if peer_handshake.version != PROTOCOL_VERSION {
             return Err(anyhow!("Protocol version mismatch"));
         }
 
-        Ok((peer_handshake.node_id, reader, writer))
+        let peer_id = peer_handshake.node_id;
+        let peer_short = hex::encode(&peer_id.as_bytes()[..8]);
+
+        // NEGOTIATION: pick the strongest mode both sides support. A peer
+        // without PQ falls back to classical-only WITH A LOUD WARN so the
+        // fleet's PQ coverage stays visible; a peer without any shared KEX
+        // aborts the handshake (never a silent plaintext fallback).
+        let negotiated = hybrid_kex::negotiate(local_offer, &peer_handshake.capabilities)
+            .map_err(|e| anyhow!("hybrid KEX negotiation with peer {peer_short} failed: {e}"))?;
+        if negotiated == NegotiatedKex::ClassicalOnly {
+            warn!(
+                "peer {} lacks PQ transport, using classical only",
+                peer_short
+            );
+        }
+
+        let peer_kex = Self::peer_kex_payload(&peer_handshake)
+            .map_err(|e| anyhow!("hybrid KEX: peer {peer_short}: {e}"))?;
+
+        // The responder's own flight-2 payload must be captured before the
+        // state is consumed by responder_respond below.
+        let own_payload = kex_state.payload();
+
+        let (channel, reply_ciphertext, kex_confirm) = if is_incoming {
+            // RESPONDER: encapsulate against the initiator's key (hybrid)
+            // and derive our channel secret.
+            let (reply, finisher) = kex_state
+                .responder_respond(peer_kex, negotiated, &mut rng)
+                .map_err(|e| {
+                    anyhow!("hybrid KEX responder step with peer {peer_short} failed: {e}")
+                })?;
+            let secret = finisher.finish().map_err(|e| {
+                anyhow!("hybrid KEX responder derivation with peer {peer_short} failed: {e}")
+            })?;
+            let confirm = match negotiated {
+                NegotiatedKex::Hybrid => Some(secret.responder_confirmation_tag().to_vec()),
+                NegotiatedKex::ClassicalOnly => None,
+            };
+            (secret, reply.kem_ciphertext, confirm)
+        } else {
+            // INITIATOR: decapsulate the responder's ciphertext and derive.
+            let secret = kex_state
+                .initiator_finish(peer_kex, negotiated)
+                .map_err(|e| {
+                    anyhow!("hybrid KEX initiator step with peer {peer_short} failed: {e}")
+                })?;
+            if negotiated == NegotiatedKex::Hybrid {
+                let tag = peer_handshake.kex_confirm.as_deref().ok_or_else(|| {
+                    anyhow!("hybrid KEX: peer {peer_short} sent no key-confirmation tag")
+                })?;
+                if !secret.verify_responder_confirmation(tag) {
+                    return Err(anyhow!(
+                        "hybrid KEX: key confirmation failed for peer {peer_short} — channel \
+                         secrets differ; aborting handshake"
+                    ));
+                }
+            }
+            (secret, None, None)
+        };
+
+        if is_incoming {
+            // RESPONDER: send our handshake reply with the KEM ciphertext
+            // and the key-confirmation tag.
+            let mut payload = own_payload;
+            payload.kem_ciphertext = reply_ciphertext;
+            let handshake = build_handshake(payload, kex_confirm);
+            let message = NetworkMessage {
+                msg_type: MessageType::Handshake,
+                payload: Bytes::from(serialize(&handshake)?),
+                timestamp: handshake.timestamp,
+                sender: node_id,
+                signature: Self::sign_message(&handshake, node_id)?,
+            };
+            Self::send_message_to_stream(&mut writer, &message, config).await?;
+        }
+
+        let channel = EstablishedChannel::new(negotiated, channel);
+        match channel.mode {
+            NegotiatedKex::Hybrid => info!(
+                "hybrid PQ transport established with peer {peer_short} (ML-KEM-768 + P-256 ECDH)"
+            ),
+            NegotiatedKex::ClassicalOnly => {
+                info!("classical-only transport established with peer {peer_short} (P-256 ECDH)")
+            }
+        }
+
+        Ok((peer_id, channel, reader, writer))
+    }
+
+    /// Extract the peer's KEX payload from a handshake message.
+    ///
+    /// A peer that advertises KEX capabilities but sends no payload aborts
+    /// the handshake (fail-visible) — this gate is the single place that
+    /// policy lives, so transports and tests share it.
+    pub fn peer_kex_payload(
+        handshake: &HandshakeMessage,
+    ) -> std::result::Result<&KexPayload, hybrid_kex::KexError> {
+        handshake
+            .kex
+            .as_ref()
+            .ok_or(hybrid_kex::KexError::MissingKexPayload)
     }
 
     /// Sign a message using qanhash for authentication
@@ -668,8 +839,8 @@ impl QantoP2P {
 
         let stream = timeout(self.config.connection_timeout, TcpStream::connect(addr)).await??;
 
-        // Perform handshake
-        let (peer_id, reader, writer) =
+        // Perform handshake (includes the negotiated hybrid key exchange)
+        let (peer_id, channel, reader, writer) =
             Self::perform_handshake(stream, self.node_id, false, &self.config).await?;
 
         // Check if we're already connected to this peer
@@ -689,6 +860,7 @@ impl QantoP2P {
             version: PROTOCOL_VERSION,
             tx,
             stats: PeerStats::default(),
+            channel,
         };
 
         // Add to peers and addresses

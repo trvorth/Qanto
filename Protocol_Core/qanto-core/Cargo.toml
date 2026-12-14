@@ -58,7 +58,12 @@ pqcrypto-dilithium = { version = "0.5.0", optional = true }
 pqcrypto-sphincsplus = { version = "0.7.2", optional = true }
 
 # --- Real ECDSA over NIST P-256 (replaces hand-rolled fake P-256) ---
-p256 = { version = "0.13", features = ["ecdsa"] }
+# "ecdh" is required by the hybrid P2P key exchange (qanto-core/src/hybrid_kex.rs):
+# the classical leg of the ML-KEM-768 + P-256 hybrid handshake.
+p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
+# HKDF-SHA-256 combining of the hybrid KEX legs (qanto-core/src/hybrid_kex.rs)
+hkdf = "0.12"
+sha2 = "0.10"
 
 [dev-dependencies]
 mockall = "0.12"

@@ -226,6 +226,9 @@ pub enum NetworkMessageData {
 }
 
 impl NetworkMessage {
+    /// Minimum accepted HMAC secret length, in bytes.
+    const HMAC_SECRET_MIN_BYTES: usize = 32;
+
     // Corrected: Skipped non-debuggable keys in the instrument macro.
     #[instrument(skip(signing_key))]
     #[allow(dead_code)]
@@ -243,9 +246,6 @@ impl NetworkMessage {
             signature,
         })
     }
-
-    /// Minimum accepted HMAC secret length, in bytes.
-    const HMAC_SECRET_MIN_BYTES: usize = 32;
 
     /// Resolve the configured HMAC secret from the environment.
     ///
@@ -298,9 +298,9 @@ impl NetworkMessage {
 
         if secret.is_empty() || secret == DEFAULT_HMAC_SECRET {
             return Err(P2PError::HmacSecret(
-                "HMAC_SECRET (or HMAC_SECRET_FILE) is not set, is empty, or is the publicly \
-                 known default. Refusing to compute or verify P2P message authentication with \
-                 an insecure secret."
+                "HMAC_SECRET (or HMAC_SECRET_FILE) is not set, is empty, or is the publicly known \
+                 default. Refusing to compute or verify P2P message authentication with an \
+                 insecure secret."
                     .to_string(),
             ));
         }
@@ -881,6 +881,15 @@ impl P2PServer {
         // The default secret is public knowledge and provides no authentication.
         NetworkMessage::ensure_hmac_secret_configured()?;
 
+        // PQ transport canary (ML-KEM transport workstream): exercise the
+        // hybrid key exchange (ML-KEM-768 + native P-256 ECDH, negotiated)
+        // end-to-end at boot so a broken PQ primitive fails LOUDLY here
+        // instead of silently at connection time. The consensus transport
+        // itself is libp2p Noise (classical X25519); the hybrid KEX runs on
+        // the native QantoP2P transport (qanto-core/src/qanto_p2p.rs) whose
+        // handshake negotiates the mode per peer.
+        Self::pq_hybrid_transport_selfcheck();
+
         let local_peer_id = PeerId::from_public_key(&config.local_keypair.public());
         info!("P2PServer using Local P2P Peer ID: {}", local_peer_id);
 
@@ -1100,6 +1109,83 @@ impl P2PServer {
             },
             bandwidth_budget: BandwidthBudget::default(),
         })
+    }
+
+    /// Boot-time canary for the hybrid P2P key exchange.
+    ///
+    /// Runs one complete in-memory hybrid handshake (both roles, negotiation
+    /// included) using the KAT-verified primitives in
+    /// `qanto_core::hybrid_kex`. Success is logged at INFO with the negotiated
+    /// modes; any failure is logged at ERROR (fail-visible) — the handshake
+    /// path itself aborts per-connection, so a broken primitive can never
+    /// silently degrade a channel.
+    fn pq_hybrid_transport_selfcheck() {
+        use qanto_core::hybrid_kex::{negotiate, KexOffer, KexState, NegotiatedKex};
+
+        let run = || -> Result<NegotiatedKex, String> {
+            let mut rng = rand::rngs::OsRng;
+            let initiator = KexState::new(&mut rng, KexOffer::HybridMlKem768P256);
+            let responder = KexState::new(&mut rng, KexOffer::HybridMlKem768P256);
+            let i_caps: Vec<String> = initiator
+                .offer()
+                .capabilities()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let r_caps: Vec<String> = responder
+                .offer()
+                .capabilities()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let m1 = initiator.payload();
+
+            // Responder leg: negotiate, encapsulate, derive.
+            let negotiated_r = negotiate(responder.offer(), &i_caps).map_err(|e| e.to_string())?;
+            let r_payload = responder.payload();
+            let (reply, finisher) = responder
+                .responder_respond(&m1, negotiated_r, &mut rng)
+                .map_err(|e| e.to_string())?;
+            let responder_secret = finisher.finish().map_err(|e| e.to_string())?;
+
+            // Initiator leg: negotiate, decapsulate, derive, confirm.
+            let negotiated_i = negotiate(initiator.offer(), &r_caps).map_err(|e| e.to_string())?;
+            if negotiated_i != negotiated_r {
+                return Err(format!(
+                    "negotiation asymmetry: responder picked {negotiated_r:?}, initiator \
+                     {negotiated_i:?}"
+                ));
+            }
+            let m2 = qanto_core::hybrid_kex::KexPayload {
+                classical_public: r_payload.classical_public,
+                kem_public: r_payload.kem_public,
+                kem_ciphertext: reply.kem_ciphertext,
+            };
+            let initiator_secret = initiator
+                .initiator_finish(&m2, negotiated_i)
+                .map_err(|e| e.to_string())?;
+            if negotiated_i == NegotiatedKex::Hybrid
+                && !initiator_secret
+                    .verify_responder_confirmation(&responder_secret.responder_confirmation_tag())
+            {
+                return Err("key confirmation failed in the boot canary".to_string());
+            }
+            if initiator_secret.as_bytes() != responder_secret.as_bytes() {
+                return Err("sides derived different channel secrets".to_string());
+            }
+            Ok(negotiated_i)
+        };
+
+        match run() {
+            Ok(mode) => info!(
+                "PQ hybrid transport self-check passed ({mode:?}: ML-KEM-768 + P-256 ECDH, HKDF \
+                 qanto-p2p-hybrid-v1)"
+            ),
+            Err(e) => error!(
+                "PQ hybrid transport self-check FAILED: {e} — hybrid handshakes will abort \
+                 fail-visibly; do not ignore this"
+            ),
+        }
     }
 
     fn build_gossipsub_behaviour(
@@ -3004,6 +3090,183 @@ mod tests {
             sequence_number: None,
             topic: IdentTopic::new(topic).into(),
         }
+    }
+
+    // --- Hybrid PQ transport (qanto-core::hybrid_kex) ---
+
+    /// Runs the same 2-flight in-memory handshake the native QantoP2P
+    /// transport performs, returning both derived channel secrets.
+    fn run_hybrid_handshake(
+        initiator: qanto_core::hybrid_kex::KexState,
+        responder: qanto_core::hybrid_kex::KexState,
+        rng: &mut rand::rngs::OsRng,
+    ) -> Result<
+        (
+            qanto_core::hybrid_kex::ChannelSecret,
+            qanto_core::hybrid_kex::ChannelSecret,
+        ),
+        qanto_core::hybrid_kex::KexError,
+    > {
+        use qanto_core::hybrid_kex::{negotiate, KexOffer, KexPayload, NegotiatedKex};
+
+        let caps = |offer: KexOffer| -> Vec<String> {
+            offer.capabilities().iter().map(|s| s.to_string()).collect()
+        };
+        let i_caps = caps(initiator.offer());
+        let r_caps = caps(responder.offer());
+        let m1 = initiator.payload();
+
+        let negotiated_r = negotiate(responder.offer(), &i_caps)?;
+        let r_payload = responder.payload();
+        let (reply, finisher) = responder.responder_respond(&m1, negotiated_r, rng)?;
+        let responder_secret = finisher.finish()?;
+
+        let m2 = KexPayload {
+            classical_public: r_payload.classical_public,
+            kem_public: r_payload.kem_public,
+            kem_ciphertext: reply.kem_ciphertext,
+        };
+        let negotiated_i = negotiate(initiator.offer(), &r_caps)?;
+        assert_eq!(negotiated_r, negotiated_i, "negotiation must be symmetric");
+        let initiator_secret = initiator.initiator_finish(&m2, negotiated_i)?;
+        if negotiated_i == NegotiatedKex::Hybrid {
+            assert!(initiator_secret
+                .verify_responder_confirmation(&responder_secret.responder_confirmation_tag()));
+        }
+        Ok((initiator_secret, responder_secret))
+    }
+
+    #[test]
+    fn hybrid_kex_negotiation_matrix() {
+        use qanto_core::hybrid_kex::{
+            negotiate, KexError, KexOffer, NegotiatedKex, CAP_CLASSICAL, CAP_HYBRID,
+        };
+
+        let hybrid = KexOffer::HybridMlKem768P256;
+        let classical = KexOffer::ClassicalP256Only;
+        let caps = |offer: KexOffer| -> Vec<String> {
+            offer.capabilities().iter().map(|s| s.to_string()).collect()
+        };
+
+        // PQ + PQ -> hybrid
+        assert_eq!(
+            negotiate(hybrid, &caps(hybrid)).unwrap(),
+            NegotiatedKex::Hybrid
+        );
+        // PQ + classic -> classical WITH the loud warn at the call site
+        assert_eq!(
+            negotiate(hybrid, &caps(classical)).unwrap(),
+            NegotiatedKex::ClassicalOnly
+        );
+        // classic + classic -> classical
+        assert_eq!(
+            negotiate(classical, &caps(classical)).unwrap(),
+            NegotiatedKex::ClassicalOnly
+        );
+        // No shared algorithm -> hard abort (never a silent plaintext fallback)
+        assert!(matches!(
+            negotiate(hybrid, &["qanto-v1".to_string()]),
+            Err(KexError::NoSharedAlgorithm { .. })
+        ));
+        // Wire encoding: both caps are distinct, parseable strings
+        assert_ne!(CAP_HYBRID, CAP_CLASSICAL);
+        assert_eq!(
+            KexOffer::from_capability(CAP_HYBRID),
+            Some(KexOffer::HybridMlKem768P256)
+        );
+    }
+
+    #[test]
+    fn hybrid_kex_roundtrip_both_sides_derive_identical_secret() {
+        let mut rng = rand::rngs::OsRng;
+        for round in 0..4 {
+            let initiator = qanto_core::hybrid_kex::KexState::new(
+                &mut rng,
+                qanto_core::hybrid_kex::KexOffer::HybridMlKem768P256,
+            );
+            let responder = qanto_core::hybrid_kex::KexState::new(
+                &mut rng,
+                qanto_core::hybrid_kex::KexOffer::HybridMlKem768P256,
+            );
+            let (i_secret, r_secret) = run_hybrid_handshake(initiator, responder, &mut rng)
+                .unwrap_or_else(|e| panic!("round {round}: {e}"));
+            assert_eq!(
+                i_secret.as_bytes(),
+                r_secret.as_bytes(),
+                "round {round}: hybrid sides derived different secrets"
+            );
+        }
+        // Classical fallback (peer lacks PQ) also derives identical secrets.
+        let initiator = qanto_core::hybrid_kex::KexState::new(
+            &mut rng,
+            qanto_core::hybrid_kex::KexOffer::HybridMlKem768P256,
+        );
+        let responder = qanto_core::hybrid_kex::KexState::new(
+            &mut rng,
+            qanto_core::hybrid_kex::KexOffer::ClassicalP256Only,
+        );
+        let (i_secret, r_secret) =
+            run_hybrid_handshake(initiator, responder, &mut rng).expect("classical fallback");
+        assert_eq!(i_secret.as_bytes(), r_secret.as_bytes());
+    }
+
+    #[test]
+    fn hybrid_kex_malformed_kem_payload_is_a_handshake_error() {
+        use qanto_core::{
+            hybrid_kex::{KexError, KexOffer, KexPayload, KexState, NegotiatedKex, CAP_HYBRID},
+            qanto_native_crypto::{
+                QantoKEMCiphertext, QantoKEMPublicKey, ML_KEM_768_PUBLIC_KEY_LENGTH,
+            },
+        };
+
+        let mut rng = rand::rngs::OsRng;
+        let initiator = KexState::new(&mut rng, KexOffer::HybridMlKem768P256);
+        let responder = KexState::new(&mut rng, KexOffer::HybridMlKem768P256);
+        let i_payload = initiator.payload();
+        let r_payload = responder.payload();
+
+        // (a) Truncated ML-KEM ciphertext -> decapsulation error, abort.
+        let m2 = KexPayload {
+            classical_public: r_payload.classical_public,
+            kem_public: r_payload.kem_public.clone(),
+            kem_ciphertext: Some(QantoKEMCiphertext(vec![0u8; 1088 - 1])),
+        };
+        assert!(matches!(
+            initiator.initiator_finish(&m2, NegotiatedKex::Hybrid),
+            Err(KexError::DecapsulateFailed(_))
+        ));
+
+        // (b) Encapsulation key of the wrong length -> malformed payload, abort.
+        let m1 = KexPayload {
+            classical_public: i_payload.classical_public,
+            kem_public: Some(QantoKEMPublicKey(vec![
+                0u8;
+                ML_KEM_768_PUBLIC_KEY_LENGTH - 8
+            ])),
+            kem_ciphertext: None,
+        };
+        assert!(matches!(
+            responder.responder_respond(&m1, NegotiatedKex::Hybrid, &mut rng),
+            Err(KexError::MalformedKemPayload(_))
+        ));
+
+        // (c) A peer that advertises KEX caps but sends no KEX payload
+        //     (e.g. a handshake deserialized from a pre-hybrid wire format,
+        //     where the serde-default fields are None) aborts the handshake
+        //     through the shared payload gate.
+        use my_blockchain::qanto_standalone::hash::QantoHash;
+        let legacy_handshake = qanto_core::qanto_p2p::HandshakeMessage {
+            version: 2,
+            node_id: QantoHash::new([0u8; 32]),
+            timestamp: 0,
+            capabilities: vec![CAP_HYBRID.to_string()],
+            kex: None,
+            kex_confirm: None,
+        };
+        assert!(matches!(
+            qanto_core::qanto_p2p::QantoP2P::peer_kex_payload(&legacy_handshake),
+            Err(KexError::MissingKexPayload)
+        ));
     }
 
     #[serial]
