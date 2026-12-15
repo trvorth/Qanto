@@ -3269,6 +3269,98 @@ mod tests {
         ));
     }
 
+    /// Post-handshake frame encryption canary (qanto-core/src/frame_cipher.rs):
+    /// the channel secret the handshake derives must seal/open frames in BOTH
+    /// directions with strictly increasing per-direction sequences.
+    #[test]
+    fn frame_cipher_roundtrip_and_role_isolation_after_handshake() {
+        use qanto_core::frame_cipher::ChannelCipher;
+
+        let mut rng = rand::rngs::OsRng;
+        let initiator = qanto_core::hybrid_kex::KexState::new(
+            &mut rng,
+            qanto_core::hybrid_kex::KexOffer::HybridMlKem768P256,
+        );
+        let responder = qanto_core::hybrid_kex::KexState::new(
+            &mut rng,
+            qanto_core::hybrid_kex::KexOffer::HybridMlKem768P256,
+        );
+        let (i_secret, r_secret) = run_hybrid_handshake(initiator, responder, &mut rng)
+            .unwrap_or_else(|e| panic!("handshake: {e}"));
+
+        let (mut i_cipher, mut r_cipher) = (
+            ChannelCipher::new(i_secret.as_bytes(), true),
+            ChannelCipher::new(r_secret.as_bytes(), false),
+        );
+
+        for n in 0..3u64 {
+            let mut i2r = format!("i2r-{n}").into_bytes();
+            assert_eq!(i_cipher.seal_in_place(&mut i2r).unwrap(), n);
+            assert_eq!(r_cipher.open_in_place(&mut i2r).unwrap(), n);
+            assert_eq!(i2r, format!("i2r-{n}").into_bytes());
+
+            let mut r2i = format!("r2i-{n}").into_bytes();
+            assert_eq!(r_cipher.seal_in_place(&mut r2i).unwrap(), n);
+            assert_eq!(i_cipher.open_in_place(&mut r2i).unwrap(), n);
+            assert_eq!(r2i, format!("r2i-{n}").into_bytes());
+        }
+    }
+
+    /// Fail-visible canary: tampered, replayed and wrong-direction frames are
+    /// ALL rejected by the session cipher — the transport must drop the peer
+    /// on any of these (never pass the bytes through).
+    #[test]
+    fn frame_cipher_rejects_tamper_replay_and_wrong_direction() {
+        use qanto_core::frame_cipher::ChannelCipher;
+
+        let mut rng = rand::rngs::OsRng;
+        let initiator = qanto_core::hybrid_kex::KexState::new(
+            &mut rng,
+            qanto_core::hybrid_kex::KexOffer::HybridMlKem768P256,
+        );
+        let responder = qanto_core::hybrid_kex::KexState::new(
+            &mut rng,
+            qanto_core::hybrid_kex::KexOffer::HybridMlKem768P256,
+        );
+        let (i_secret, r_secret) = run_hybrid_handshake(initiator, responder, &mut rng)
+            .unwrap_or_else(|e| panic!("handshake: {e}"));
+        let (mut i_cipher, mut r_cipher) = (
+            ChannelCipher::new(i_secret.as_bytes(), true),
+            ChannelCipher::new(r_secret.as_bytes(), false),
+        );
+
+        // Tamper: bit flip inside the ciphertext -> tag check fails. The
+        // failed open consumes nothing, so each scenario below starts from a
+        // FRESH cipher pair (expectation 0) to stay independent.
+        let mut frame = b"consensus-frame".to_vec();
+        i_cipher.seal_in_place(&mut frame).unwrap();
+        frame[0] ^= 0x01;
+        assert!(r_cipher.open_in_place(&mut frame).is_err());
+
+        // Replay: fresh pair; accept seq 0 and seq 1, then re-deliver the
+        // EXACT seq-0 wire bytes -> rejected against the advanced
+        // expectation.
+        let (mut i2, mut r2) = (
+            ChannelCipher::new(i_secret.as_bytes(), true),
+            ChannelCipher::new(r_secret.as_bytes(), false),
+        );
+        let mut wire0 = b"seq-0".to_vec();
+        i2.seal_in_place(&mut wire0).unwrap();
+        let wire0_on_wire = wire0.clone();
+        let mut wire1 = b"seq-1".to_vec();
+        i2.seal_in_place(&mut wire1).unwrap();
+        assert!(r2.open_in_place(&mut wire0).is_ok());
+        assert!(r2.open_in_place(&mut wire1).is_ok());
+        let mut replayed = wire0_on_wire;
+        assert!(r2.open_in_place(&mut replayed).is_err());
+
+        // Direction isolation: an i2r-sealed frame cannot be opened through
+        // the i2r-side open path (that path is keyed r2i).
+        let mut wrong_dir = b"wrong-direction".to_vec();
+        i_cipher.seal_in_place(&mut wrong_dir).unwrap();
+        assert!(i_cipher.open_in_place(&mut wrong_dir).is_err());
+    }
+
     #[serial]
     #[tokio::test]
     async fn valid_transaction_message_is_forwarded() {

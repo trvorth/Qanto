@@ -64,6 +64,11 @@ p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
 # HKDF-SHA-256 combining of the hybrid KEX legs (qanto-core/src/hybrid_kex.rs)
 hkdf = "0.12"
 sha2 = "0.10"
+# ChaCha20-Poly1305 AEAD frame encryption for the native P2P transport
+# (qanto-core/src/frame_cipher.rs): post-handshake frames are sealed with
+# directional keys HKDF-derived from the hybrid KEX channel secret.
+# Reuses the chacha20poly1305 0.10.1 already resolved in Cargo.lock.
+chacha20poly1305 = "0.10"
 
 [dev-dependencies]
 mockall = "0.12"

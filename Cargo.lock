@@ -7618,6 +7618,7 @@ dependencies = [
  "async-trait",
  "bincode",
  "bytes",
+ "chacha20poly1305",
  "chrono",
  "colored",
  "dashmap 6.2.1",

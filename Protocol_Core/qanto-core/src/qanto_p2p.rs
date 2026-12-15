@@ -32,6 +32,7 @@ use tracing::{info, warn};
 
 use crate::{
     balance_stream::{BalanceBroadcaster, BalanceSubscribe, BalanceUpdate},
+    frame_cipher::{ChannelCipher, MIN_CIPHERTEXT_LEN, PLAINTEXT_OVERHEAD},
     hybrid_kex::{
         self, ChannelSecret, KexOffer, KexPayload, KexState, NegotiatedKex, CAP_CLASSICAL,
         CAP_HYBRID,
@@ -39,6 +40,9 @@ use crate::{
 };
 
 const ZSTD_MAGIC: [u8; 4] = *b"ZSTD";
+/// Largest acceptable ciphertext length for a post-handshake frame: a
+/// maximum-size message plus the AEAD sequence number and tag.
+const MAX_FRAME_CIPHERTEXT_LEN: usize = MAX_MESSAGE_SIZE + PLAINTEXT_OVERHEAD;
 /// P2P-specific error types
 #[derive(Error, Debug)]
 pub enum QantoP2PError {
@@ -484,6 +488,11 @@ impl QantoP2P {
         let (peer_id, channel, reader, writer) =
             Self::perform_handshake(stream, node_id, true, &config).await?;
 
+        // Session cipher from the channel secret; this side responded
+        // (incoming), so it encrypts with the r2i key. Derived before the
+        // channel state is moved into the PeerConnection record.
+        let mut cipher = ChannelCipher::new(channel.secret(), false);
+
         // Create message channel
         let (tx, rx) = mpsc::unbounded_channel();
 
@@ -520,6 +529,7 @@ impl QantoP2P {
             stats,
             config,
             rx,
+            &mut cipher,
         )
         .await
     }
@@ -728,21 +738,17 @@ impl QantoP2P {
         Ok(qanto_hash(&data_to_sign))
     }
 
-    /// Send a network message over a TCP stream
-    ///
-    /// Serializes the message and sends it with a length prefix.
-    async fn send_message_to_stream(
-        writer: &mut tokio::net::tcp::OwnedWriteHalf,
-        message: &NetworkMessage,
-        config: &NetworkConfig,
-    ) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
-
+    /// Build the plaintext frame payload for a message: bincode-serialized,
+    /// with Block/Transaction unconditionally zstd-framed (and optional
+    /// compression for other types). Shared by the handshake (plaintext) and
+    /// post-handshake (encrypted) writers so the two wire formats carry the
+    /// identical inner payload.
+    fn build_frame_payload(message: &NetworkMessage, config: &NetworkConfig) -> Result<Vec<u8>> {
         let serialized = serialize(message)?;
 
         // Unconditionally zstd-frame compress Block/Transaction messages for network
         // efficiency
-        let payload: Vec<u8> = match message.msg_type {
+        Ok(match message.msg_type {
             MessageType::Block | MessageType::Transaction => {
                 let compressed =
                     zstd::encode_all(Cursor::new(&serialized), config.compression_level)
@@ -765,8 +771,39 @@ impl QantoP2P {
                     serialized
                 }
             }
-        };
+        })
+    }
 
+    /// Decode a plaintext frame payload back into a NetworkMessage: zstd
+    /// decompression when the payload carries the magic, then bincode.
+    fn decode_frame_payload(frame_payload: &[u8]) -> Result<NetworkMessage> {
+        // Detect and decode zstd-compressed frames
+        let decoded_bytes: Vec<u8> =
+            if frame_payload.len() >= 4 && frame_payload[0..4] == ZSTD_MAGIC {
+                zstd::decode_all(Cursor::new(&frame_payload[4..]))
+                    .map_err(|e| anyhow!("zstd decompression failed: {e}"))?
+            } else {
+                frame_payload.to_vec()
+            };
+
+        let message: NetworkMessage = deserialize(&decoded_bytes)?;
+        Ok(message)
+    }
+
+    /// Write a PLAINTEXT length-prefixed message (handshake flights only).
+    ///
+    /// The only legitimate plaintext on the wire is the 2-flight KEX
+    /// handshake itself, whose authenticity is covered by the hybrid KEX
+    /// key-confirmation tag; every post-handshake frame MUST go through
+    /// [`Self::send_encrypted_frame`].
+    async fn send_message_to_stream(
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        message: &NetworkMessage,
+        config: &NetworkConfig,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let payload = Self::build_frame_payload(message, config)?;
         let len = payload.len() as u32;
 
         if len as usize > MAX_MESSAGE_SIZE {
@@ -780,9 +817,44 @@ impl QantoP2P {
         Ok(())
     }
 
-    /// Read a network message from a TCP stream
+    /// Send one AEAD-encrypted frame over an established (post-handshake)
+    /// connection.
     ///
-    /// Reads the length prefix and then the message data.
+    /// Wire format: `4-byte BIG-endian ciphertext length || ciphertext ||
+    /// tag`, where the plaintext is the frame payload plus the 8-byte
+    /// sequence number (see [`crate::frame_cipher`]). The payload buffer is
+    /// sealed in place — no extra allocation beyond its 24-byte growth.
+    async fn send_encrypted_frame(
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        message: &NetworkMessage,
+        config: &NetworkConfig,
+        cipher: &mut ChannelCipher,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let mut payload = Self::build_frame_payload(message, config)?;
+
+        if payload.len() > MAX_MESSAGE_SIZE {
+            return Err(anyhow!("Message too large: {} bytes", payload.len()));
+        }
+
+        // Seal in place: appends seq + tag and encrypts. A seal failure is
+        // returned to the connection loop, which drops the peer
+        // (fail-visible); the sequence state only advances on success.
+        cipher.seal_in_place(&mut payload)?;
+
+        let len = payload.len() as u32;
+        writer.write_all(&len.to_be_bytes()).await?;
+        writer.write_all(&payload).await?;
+        writer.flush().await?;
+
+        Ok(())
+    }
+
+    /// Read a PLAINTEXT length-prefixed message from a TCP stream
+    ///
+    /// Reads the length prefix and then the message data. Handshake flights
+    /// only — established connections use [`Self::read_encrypted_frame`].
     async fn read_message_from_stream(
         reader: &mut tokio::net::tcp::OwnedReadHalf,
     ) -> Result<NetworkMessage> {
@@ -799,18 +871,54 @@ impl QantoP2P {
         let mut message_bytes = vec![0u8; len];
         reader.read_exact(&mut message_bytes).await?;
 
-        // Detect and decode zstd-compressed frames
-        let decoded_bytes: Vec<u8> =
-            if message_bytes.len() >= 4 && message_bytes[0..4] == ZSTD_MAGIC {
-                let decompressed = zstd::decode_all(Cursor::new(&message_bytes[4..]))
-                    .map_err(|e| anyhow!("zstd decompression failed: {e}"))?;
-                decompressed
-            } else {
-                message_bytes
-            };
+        Self::decode_frame_payload(&message_bytes)
+    }
 
-        let message: NetworkMessage = deserialize(&decoded_bytes)?;
-        Ok(message)
+    /// Read one AEAD-encrypted frame from an established (post-handshake)
+    /// connection.
+    ///
+    /// Length sanity is checked BEFORE any buffer is trusted: anything
+    /// shorter than seq+tag or larger than a maximum-size message plus
+    /// overhead is a length anomaly. The frame is then opened in place with
+    /// the receive-direction key under the NEXT expected sequence number —
+    /// any replay, reorder, duplication, tamper or wrong-key frame fails the
+    /// tag check and the error is returned to the connection loop, which
+    /// drops the peer. Unauthenticated bytes are never decoded as messages.
+    async fn read_encrypted_frame(
+        reader: &mut tokio::net::tcp::OwnedReadHalf,
+        cipher: &mut ChannelCipher,
+    ) -> Result<NetworkMessage> {
+        use tokio::io::AsyncReadExt;
+
+        let mut len_bytes = [0u8; 4];
+        reader.read_exact(&mut len_bytes).await?;
+        // Post-handshake frames use a BIG-endian length prefix (the
+        // handshake's plaintext prefix stays little-endian; the two regimes
+        // never mix on one connection because the switch happens exactly at
+        // the end of the handshake).
+        let ct_len = u32::from_be_bytes(len_bytes) as usize;
+
+        if ct_len < MIN_CIPHERTEXT_LEN {
+            return Err(anyhow!(
+                "frame length anomaly: {ct_len} bytes is below the AEAD minimum"
+            ));
+        }
+        if ct_len > MAX_FRAME_CIPHERTEXT_LEN {
+            return Err(anyhow!(
+                "frame length anomaly: {ct_len} bytes exceeds the maximum"
+            ));
+        }
+
+        let mut frame = vec![0u8; ct_len];
+        reader.read_exact(&mut frame).await?;
+
+        // Open in place under the expected sequence; on success the buffer
+        // is truncated back to the frame payload.
+        let _seq: u64 = cipher.open_in_place(&mut frame).map_err(|e| {
+            anyhow!("frame rejected ({e}): tamper/replay/reorder/wrong-key treated as fatal")
+        })?;
+
+        Self::decode_frame_payload(&frame)
     }
 
     /// Connect to all configured bootstrap nodes
@@ -842,6 +950,11 @@ impl QantoP2P {
         // Perform handshake (includes the negotiated hybrid key exchange)
         let (peer_id, channel, reader, writer) =
             Self::perform_handshake(stream, self.node_id, false, &self.config).await?;
+
+        // Session cipher from the channel secret; this side initiated
+        // (outgoing), so it encrypts with the i2r key. Derived before the
+        // channel state is moved into the PeerConnection record.
+        let mut cipher = ChannelCipher::new(channel.secret(), true);
 
         // Check if we're already connected to this peer
         if self.peers.contains_key(&peer_id) {
@@ -892,6 +1005,7 @@ impl QantoP2P {
                 stats,
                 config,
                 rx,
+                &mut cipher,
             )
             .await
             {
@@ -906,6 +1020,13 @@ impl QantoP2P {
     ///
     /// Manages bidirectional message flow between this node and a peer,
     /// including sending queued messages and processing incoming messages.
+    ///
+    /// Every frame in BOTH directions is AEAD-encrypted with the session
+    /// cipher (`cipher`), which owns the per-direction keys and sequence
+    /// counters. Any frame failure — open failure, sequence mismatch, length
+    /// anomaly — is FAIL-VISIBLE: a WARN is logged with the peer id and the
+    /// reason, and the connection is dropped. No unauthenticated bytes ever
+    /// reach the message handlers and there is no plaintext fallback.
     #[allow(clippy::too_many_arguments)]
     async fn handle_outgoing_connection(
         mut reader: tokio::net::tcp::OwnedReadHalf,
@@ -918,15 +1039,17 @@ impl QantoP2P {
         stats: Arc<RwLock<NetworkStats>>,
         config: NetworkConfig,
         mut rx: mpsc::UnboundedReceiver<NetworkMessage>,
+        cipher: &mut ChannelCipher,
     ) -> Result<()> {
+        let peer_short = hex::encode(&peer_id.as_bytes()[..8]);
         loop {
             tokio::select! {
                 // Handle outgoing messages
                 message = rx.recv() => {
                     match message {
                         Some(msg) => {
-                            if let Err(e) = Self::send_message_to_stream(&mut writer, &msg, &config).await {
-                                eprintln!("Error sending message to peer {}: {e}", hex::encode(&peer_id.as_bytes()[..8]));
+                            if let Err(e) = Self::send_encrypted_frame(&mut writer, &msg, &config, cipher).await {
+                                warn!("p2p: dropping peer {peer_short}: outbound frame failed: {e}");
                                 break;
                             }
 
@@ -946,7 +1069,7 @@ impl QantoP2P {
                 }
 
                 // Handle incoming messages
-                result = Self::read_message_from_stream(&mut reader) => {
+                result = Self::read_encrypted_frame(&mut reader, cipher) => {
                     match result {
                         Ok(message) => {
                             // Update peer stats
@@ -968,7 +1091,10 @@ impl QantoP2P {
                             }
                         }
                         Err(e) => {
-                            eprintln!("Error reading message from peer {}: {e}", hex::encode(&peer_id.as_bytes()[..8]));
+                            // Fail-visible: ANY frame error (decrypt failure,
+                            // sequence mismatch, length anomaly) aborts the
+                            // connection — bytes are never passed through.
+                            warn!("p2p: dropping peer {peer_short}: inbound frame rejected: {e}");
                             break;
                         }
                     }
@@ -1532,4 +1658,316 @@ struct ReconciliationPayload {
     message_id: MessageId,
     message: NetworkMessage,
     bloom_filter_summary: Vec<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// Runs a REAL 2-flight handshake over a loopback TCP pair using the
+    /// production paths (responder on the listener side, initiator on the
+    /// connect side) and returns both ends' halves plus the session ciphers
+    /// derived from the negotiated channel secrets.
+    #[allow(clippy::type_complexity)]
+    async fn handshake_over_tcp(
+        config: &NetworkConfig,
+    ) -> (
+        tokio::net::tcp::OwnedReadHalf,
+        tokio::net::tcp::OwnedWriteHalf,
+        ChannelCipher,
+        tokio::net::tcp::OwnedReadHalf,
+        tokio::net::tcp::OwnedWriteHalf,
+        ChannelCipher,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let responder_task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                QantoP2P::perform_handshake(stream, QantoHash::new([1u8; 32]), true, &config)
+                    .await
+                    .unwrap()
+            }
+        });
+
+        let initiator_stream = TcpStream::connect(addr).await.unwrap();
+        let (_i_peer, i_channel, i_reader, mut i_writer) =
+            QantoP2P::perform_handshake(initiator_stream, QantoHash::new([2u8; 32]), false, config)
+                .await
+                .unwrap();
+        i_writer.flush().await.unwrap();
+        let (_r_peer, r_channel, r_reader, r_writer) = responder_task.await.unwrap();
+
+        // Both sides derived the SAME channel secret — the frame ciphers
+        // must interlock across the wire.
+        assert_eq!(i_channel.secret(), r_channel.secret());
+
+        let cipher_i = ChannelCipher::new(i_channel.secret(), true);
+        let cipher_r = ChannelCipher::new(r_channel.secret(), false);
+        (i_reader, i_writer, cipher_i, r_reader, r_writer, cipher_r)
+    }
+
+    fn test_message(payload: &[u8]) -> NetworkMessage {
+        NetworkMessage {
+            msg_type: MessageType::Block,
+            payload: Bytes::copy_from_slice(payload),
+            timestamp: 1_700_000_000,
+            sender: QantoHash::new([2u8; 32]),
+            signature: QantoHash::new([3u8; 32]),
+        }
+    }
+
+    fn assert_same_message(a: &NetworkMessage, b: &NetworkMessage) {
+        assert_eq!(a.msg_type, b.msg_type);
+        assert_eq!(a.payload, b.payload);
+        assert_eq!(a.timestamp, b.timestamp);
+        assert_eq!(a.sender, b.sender);
+        assert_eq!(a.signature, b.signature);
+    }
+
+    #[tokio::test]
+    async fn handshake_then_encrypted_frames_roundtrip_both_directions() {
+        let config = NetworkConfig::default();
+        let (mut i_reader, mut i_writer, mut ci, mut r_reader, mut r_writer, mut cr) =
+            handshake_over_tcp(&config).await;
+
+        // i2r over the wire through the production send/read paths.
+        let msg = test_message(b"consensus block payload");
+        QantoP2P::send_encrypted_frame(&mut i_writer, &msg, &config, &mut ci)
+            .await
+            .unwrap();
+        let got = QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .unwrap();
+        assert_same_message(&msg, &got);
+
+        // r2i likewise.
+        let reply = NetworkMessage {
+            msg_type: MessageType::Heartbeat,
+            payload: Bytes::from_static(b"heartbeat"),
+            timestamp: 1_700_000_001,
+            sender: QantoHash::new([1u8; 32]),
+            signature: QantoHash::new([4u8; 32]),
+        };
+        QantoP2P::send_encrypted_frame(&mut r_writer, &reply, &config, &mut cr)
+            .await
+            .unwrap();
+        let got = QantoP2P::read_encrypted_frame(&mut i_reader, &mut ci)
+            .await
+            .unwrap();
+        assert_same_message(&reply, &got);
+
+        // A burst of frames in both directions stays strictly in order.
+        for n in 0..8u32 {
+            let m = test_message(format!("burst-{n}").as_bytes());
+            QantoP2P::send_encrypted_frame(&mut i_writer, &m, &config, &mut ci)
+                .await
+                .unwrap();
+            let g = QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+                .await
+                .unwrap();
+            assert_same_message(&m, &g);
+        }
+    }
+
+    #[tokio::test]
+    async fn encrypted_frames_use_big_endian_length_prefix() {
+        let config = NetworkConfig::default();
+        let (_ir, mut i_writer, mut ci, mut r_reader, _rw, _cr) = handshake_over_tcp(&config).await;
+
+        QantoP2P::send_encrypted_frame(
+            &mut i_writer,
+            &test_message(b"len-check"),
+            &config,
+            &mut ci,
+        )
+        .await
+        .unwrap();
+
+        // Peek the raw 4-byte prefix: must be BIG-endian ciphertext length.
+        let mut prefix = [0u8; 4];
+        r_reader.read_exact(&mut prefix).await.unwrap();
+        let declared = u32::from_be_bytes(prefix) as usize;
+        assert!(declared >= MIN_CIPHERTEXT_LEN);
+        // And the rest of the frame is exactly that many bytes.
+        let mut frame = vec![0u8; declared];
+        r_reader.read_exact(&mut frame).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn length_anomaly_frame_is_rejected() {
+        let config = NetworkConfig::default();
+        let (_ir, mut i_writer, _ci, mut r_reader, _rw, mut cr) = handshake_over_tcp(&config).await;
+
+        // Under-length frame: the prefix claims 2 bytes, below the seq+tag
+        // minimum — must be rejected structurally, before any AEAD work.
+        i_writer.write_all(&2u32.to_be_bytes()).await.unwrap();
+        i_writer.write_all(&[0u8, 0]).await.unwrap();
+        i_writer.flush().await.unwrap();
+
+        let err = QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("length anomaly"));
+    }
+
+    #[tokio::test]
+    async fn bit_flip_in_ciphertext_is_rejected() {
+        let config = NetworkConfig::default();
+        let (_ir, mut i_writer, mut ci, mut r_reader, _rw, mut cr) =
+            handshake_over_tcp(&config).await;
+
+        // Seal a frame, flip a ciphertext bit on the WIRE bytes, deliver.
+        let mut frame = QantoP2P::build_frame_payload(&test_message(b"flip"), &config).unwrap();
+        ci.seal_in_place(&mut frame).unwrap();
+        let mid = frame.len() / 2;
+        frame[mid] ^= 0x01;
+        i_writer
+            .write_all(&(frame.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        i_writer.write_all(&frame).await.unwrap();
+        i_writer.flush().await.unwrap();
+
+        let err = QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("frame rejected"));
+    }
+
+    #[tokio::test]
+    async fn replayed_frame_is_rejected_on_the_wire() {
+        let config = NetworkConfig::default();
+        let (_ir, mut i_writer, mut ci, mut r_reader, _rw, mut cr) =
+            handshake_over_tcp(&config).await;
+
+        // First frame goes through normally.
+        QantoP2P::send_encrypted_frame(&mut i_writer, &test_message(b"one"), &config, &mut ci)
+            .await
+            .unwrap();
+        QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .unwrap();
+
+        // REPLAY: re-send the exact same wire bytes twice — the first copy
+        // is a fresh seq-1 seal that succeeds, the second is the replay of
+        // seq 1 against an expectation of 2 and must fail.
+        let mut wire = QantoP2P::build_frame_payload(&test_message(b"one"), &config).unwrap();
+        ci.seal_in_place(&mut wire).unwrap();
+        i_writer
+            .write_all(&(wire.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        i_writer.write_all(&wire).await.unwrap();
+        i_writer.write_all(&wire).await.unwrap(); // replay
+        i_writer.flush().await.unwrap();
+
+        assert!(QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .is_ok());
+        assert!(QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn reordered_frame_is_rejected_strict_in_order() {
+        let config = NetworkConfig::default();
+        let (_ir, mut i_writer, mut ci, mut r_reader, _rw, mut cr) =
+            handshake_over_tcp(&config).await;
+
+        // Seal three frames, deliver 0 then 2 (skipping 1): the strict
+        // in-order policy rejects 2 immediately.
+        let mut sealed = Vec::new();
+        for n in 0..3u32 {
+            let mut frame =
+                QantoP2P::build_frame_payload(&test_message(format!("f{n}").as_bytes()), &config)
+                    .unwrap();
+            ci.seal_in_place(&mut frame).unwrap();
+            sealed.push(frame);
+        }
+        for f in [0usize, 2].map(|i| &sealed[i]) {
+            i_writer
+                .write_all(&(f.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            i_writer.write_all(f).await.unwrap();
+        }
+        i_writer.flush().await.unwrap();
+
+        assert!(QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .is_ok());
+        assert!(QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn wrong_key_frame_is_rejected_over_the_wire() {
+        let config = NetworkConfig::default();
+        let (_ir, mut i_writer, _ci, mut r_reader, _rw, mut cr) = handshake_over_tcp(&config).await;
+
+        // An impostor seals frames with a DIFFERENT secret's i2r key.
+        let impostor_secret = [0xEEu8; 32];
+        let mut impostor = ChannelCipher::new(&impostor_secret, true);
+        let mut frame = QantoP2P::build_frame_payload(&test_message(b"impostor"), &config).unwrap();
+        impostor.seal_in_place(&mut frame).unwrap();
+        i_writer
+            .write_all(&(frame.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        i_writer.write_all(&frame).await.unwrap();
+        i_writer.flush().await.unwrap();
+
+        assert!(QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+            .await
+            .is_err());
+    }
+
+    fn test_plain_message(payload: &[u8]) -> NetworkMessage {
+        // Heartbeat frames are NOT unconditionally zstd-framed — the plain
+        // bincode path.
+        NetworkMessage {
+            msg_type: MessageType::Heartbeat,
+            payload: Bytes::copy_from_slice(payload),
+            timestamp: 1_700_000_000,
+            sender: QantoHash::new([2u8; 32]),
+            signature: QantoHash::new([3u8; 32]),
+        }
+    }
+
+    #[test]
+    fn frame_payload_roundtrip_including_zstd_path() {
+        let mut config = NetworkConfig::default();
+        config.enable_compression = false;
+
+        // Non-block message: plain bincode payload, no compression.
+        let msg = test_plain_message(b"plain");
+        let payload = QantoP2P::build_frame_payload(&msg, &config).unwrap();
+        assert_ne!(payload[0..4], ZSTD_MAGIC);
+        let decoded = QantoP2P::decode_frame_payload(&payload).unwrap();
+        assert_same_message(&msg, &decoded);
+
+        // Block message: unconditionally zstd-framed.
+        let block = test_message(b"block-body");
+        let payload = QantoP2P::build_frame_payload(&block, &config).unwrap();
+        assert_eq!(payload[0..4], ZSTD_MAGIC);
+        let decoded = QantoP2P::decode_frame_payload(&payload).unwrap();
+        assert_same_message(&block, &decoded);
+
+        // Opt-in compression for large non-block messages.
+        config.enable_compression = true;
+        config.compression_min_size = 8;
+        let big_payload = vec![b'x'; 4096];
+        let big = test_plain_message(&big_payload);
+        let payload = QantoP2P::build_frame_payload(&big, &config).unwrap();
+        assert_eq!(payload[0..4], ZSTD_MAGIC);
+        let decoded = QantoP2P::decode_frame_payload(&payload).unwrap();
+        assert_same_message(&big, &decoded);
+    }
 }
