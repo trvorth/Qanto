@@ -11,7 +11,10 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::Cursor,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, RwLock,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -318,6 +321,85 @@ impl std::fmt::Debug for EstablishedChannel {
     }
 }
 
+// --- PQ-transport coverage counters (per node) ---
+//
+// Fleet PQ-coverage visibility: how many of THIS node's currently connected
+// peers negotiated the hybrid ML-KEM-768 + P-256 key exchange and how many
+// fell back to classical-only. The counters are plain atomics (no locks, no
+// background tasks) mirrored 1:1 from the peers map: every `peers.insert`
+// (connection established) pairs with exactly one
+// [`transport_peer_established`], and every `peers.remove` (connection
+// dropped) with exactly one [`transport_peer_dropped`] carrying the mode of
+// the connection that actually left the map — so the counters cannot drift
+// from the tracked connection set. The libp2p Noise consensus transport
+// (qanto-node/src/p2p.rs) counts its peers here too: Noise X25519 is
+// classical-only, so every libp2p peer lands in `classical_only_peers`.
+static TRANSPORT_HYBRID_PQ_PEERS: AtomicU64 = AtomicU64::new(0);
+static TRANSPORT_CLASSICAL_ONLY_PEERS: AtomicU64 = AtomicU64::new(0);
+static TRANSPORT_TOTAL_PEERS: AtomicU64 = AtomicU64::new(0);
+
+/// Per-node PQ-transport coverage of the currently connected peers.
+///
+/// Serialized verbatim into the node's `GET /stats` document as the
+/// `"transport"` object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TransportCoverage {
+    /// Peers whose channel negotiated the hybrid ML-KEM-768 + P-256 KEX.
+    pub hybrid_pq_peers: u64,
+    /// Peers on the classical-only fallback (including every peer on the
+    /// classical-only libp2p Noise consensus transport).
+    pub classical_only_peers: u64,
+    /// All currently connected peers (hybrid + classical).
+    pub total_peers: u64,
+}
+
+/// Read the per-node transport-coverage counters.
+pub fn transport_coverage() -> TransportCoverage {
+    TransportCoverage {
+        hybrid_pq_peers: TRANSPORT_HYBRID_PQ_PEERS.load(Ordering::Relaxed),
+        classical_only_peers: TRANSPORT_CLASSICAL_ONLY_PEERS.load(Ordering::Relaxed),
+        total_peers: TRANSPORT_TOTAL_PEERS.load(Ordering::Relaxed),
+    }
+}
+
+/// Count a peer connection as ESTABLISHED on `mode`.
+///
+/// Called exactly once per entry inserted into the peers map (both roles of
+/// the native transport), and by the libp2p consensus transport for each
+/// newly connected distinct peer.
+pub fn transport_peer_established(mode: NegotiatedKex) {
+    TRANSPORT_TOTAL_PEERS.fetch_add(1, Ordering::Relaxed);
+    match mode {
+        NegotiatedKex::Hybrid => {
+            TRANSPORT_HYBRID_PQ_PEERS.fetch_add(1, Ordering::Relaxed);
+        }
+        NegotiatedKex::ClassicalOnly => {
+            TRANSPORT_CLASSICAL_ONLY_PEERS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Saturating atomic decrement: a floor at 0 keeps a dropped connection from
+/// ever pushing a bucket negative, whatever the establish/drop interleaving.
+fn saturating_fetch_dec(counter: &AtomicU64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(1))
+    });
+}
+
+/// Count a peer connection as DROPPED.
+///
+/// `mode` must be the negotiated KEX of the connection that went away — pair
+/// each call with the removed map entry so establish/drop stay balanced (see
+/// the call sites).
+pub fn transport_peer_dropped(mode: NegotiatedKex) {
+    saturating_fetch_dec(&TRANSPORT_TOTAL_PEERS);
+    match mode {
+        NegotiatedKex::Hybrid => saturating_fetch_dec(&TRANSPORT_HYBRID_PQ_PEERS),
+        NegotiatedKex::ClassicalOnly => saturating_fetch_dec(&TRANSPORT_CLASSICAL_ONLY_PEERS),
+    }
+}
+
 /// Message for peer discovery and network topology sharing
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerDiscoveryMessage {
@@ -508,8 +590,15 @@ impl QantoP2P {
             channel,
         };
 
-        // Add to peers
-        peers.insert(peer_id, peer_connection);
+        // Add to peers. The insert IS the connection-establish event for the
+        // PQ-coverage counters; a replaced entry (the peer reconnected while
+        // its previous connection still lingered) is paired with a drop so
+        // the counters keep mirroring the peers map exactly.
+        let negotiated_mode = peer_connection.channel.mode;
+        if let Some(replaced) = peers.insert(peer_id, peer_connection) {
+            transport_peer_dropped(replaced.channel.mode);
+        }
+        transport_peer_established(negotiated_mode);
 
         // Update stats
         if let Ok(mut stats) = stats.write() {
@@ -976,8 +1065,14 @@ impl QantoP2P {
             channel,
         };
 
-        // Add to peers and addresses
-        self.peers.insert(peer_id, peer_connection);
+        // Add to peers and addresses. Same establish pairing as the incoming
+        // path: count the new connection's mode, and pair a replaced entry
+        // (peer reconnected over a still-registered connection) with a drop.
+        let negotiated_mode = peer_connection.channel.mode;
+        if let Some(replaced) = self.peers.insert(peer_id, peer_connection) {
+            transport_peer_dropped(replaced.channel.mode);
+        }
+        transport_peer_established(negotiated_mode);
         self.peer_addresses.insert(peer_id, addr);
 
         // Update stats
@@ -1102,8 +1197,14 @@ impl QantoP2P {
             }
         }
 
-        // Clean up peer connection
-        peers.remove(&peer_id);
+        // Clean up peer connection. The remove IS the connection-drop event
+        // for the PQ-coverage counters; decrement with the mode of the
+        // connection that actually left the map (a replaced entry may have a
+        // different negotiated mode than the one this task originally
+        // served).
+        if let Some((_, removed)) = peers.remove(&peer_id) {
+            transport_peer_dropped(removed.channel.mode);
+        }
         if let Ok(mut stats) = stats.write() {
             stats.active_connections = peers.len() as u64;
         }

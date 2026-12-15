@@ -5614,6 +5614,12 @@ async fn compute_network_stats(state: &AppState) -> Result<serde_json::Value, St
         }
     };
 
+    // PQ-transport coverage of currently connected peers (ML-KEM workstream):
+    // hybrid = channels that negotiated ML-KEM-768 + P-256; classical = the
+    // classical-only fallback plus every peer on the libp2p Noise consensus
+    // transport (X25519, classical-only).
+    let transport_coverage = qanto_core::qanto_p2p::transport_coverage();
+
     // System and process metrics
     let (cpu, memory, fd_count) = crate::telemetry::get_process_metrics();
 
@@ -5736,6 +5742,13 @@ async fn compute_network_stats(state: &AppState) -> Result<serde_json::Value, St
 
         // Node utilization metrics
         "peer_count": peer_count,
+        // PQ-transport coverage of the connected peers (ML-KEM workstream):
+        // how many channels are hybrid PQ vs classical-only.
+        "transport": {
+            "hybrid_pq_peers": transport_coverage.hybrid_pq_peers,
+            "classical_only_peers": transport_coverage.classical_only_peers,
+            "total_peers": transport_coverage.total_peers,
+        },
         "uptime": crate::telemetry::START_TIME.elapsed().as_secs(),
         "cpu": cpu,
         "memory": memory,

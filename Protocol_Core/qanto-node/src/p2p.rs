@@ -1521,6 +1521,16 @@ impl P2PServer {
                 self.unique_peers_seen
                     .entry(peer_id)
                     .or_insert_with(std::time::Instant::now);
+                // PQ-transport coverage: the libp2p Noise consensus transport
+                // is classical-only (X25519), so every libp2p peer counts into
+                // `classical_only_peers` of the /stats "transport" object.
+                // Counted per DISTINCT peer — parallel connections to the same
+                // peer (the per-peer cap allows several) must not double-count.
+                if is_first_connection_to_peer {
+                    qanto_core::qanto_p2p::transport_peer_established(
+                        qanto_core::hybrid_kex::NegotiatedKex::ClassicalOnly,
+                    );
+                }
                 // Sprint 15B: Reset reconnect backoff on successful connection
                 self.reconnect_backoff.reset();
                 self.update_peer_metrics().await;
@@ -1557,6 +1567,17 @@ impl P2PServer {
                     let duration = start_time.elapsed().as_secs();
                     self.closed_session_durations
                         .push((duration, std::time::Instant::now()));
+                }
+                // Last connection to this peer is gone — release its slot in
+                // the /stats transport-coverage counters (pairs with the
+                // establish increment in ConnectionEstablished above; swarm
+                // events are processed sequentially on this task, so the
+                // check-and-decrement cannot interleave with another close
+                // for the same peer).
+                if !self.peer_sessions.keys().any(|(pid, _)| *pid == peer_id) {
+                    qanto_core::qanto_p2p::transport_peer_dropped(
+                        qanto_core::hybrid_kex::NegotiatedKex::ClassicalOnly,
+                    );
                 }
                 self.disconnect_timestamps.push(std::time::Instant::now());
                 self.update_peer_metrics().await;
@@ -4166,5 +4187,83 @@ mod tests {
             &limiters.credential,
         ];
         assert_eq!(topics.len(), 4);
+    }
+
+    // --- PQ-transport coverage reporting (ML-KEM workstream) ---
+    //
+    // Canary: the node's /stats document must carry the per-node PQ-coverage
+    // counters as a "transport" object, and the counters must default to
+    // zero-safe values on a fresh dag (fresh node, no peers connected yet).
+
+    /// The /stats "transport" object exists with exactly the three coverage
+    /// counters, defaults to zero-safe values (0 hybrid / 0 classical /
+    /// 0 total on a fresh dag), always upholds hybrid + classical == total,
+    /// and is actually WIRED into both production sides — the /stats
+    /// document in node.rs and the establish/drop bookkeeping of the
+    /// transports. The wiring assertions follow the source-level probe style
+    /// of the NET-001 HMAC guards above: a behavioural probe here would
+    /// need a full node/swarm, and a shape-only test still passes if the
+    /// handler stops embedding the object (mutation-tested pattern).
+    #[test]
+    fn transport_coverage_stats_fields_exist_and_default_zero_safe() {
+        use qanto_core::qanto_p2p::TransportCoverage;
+
+        // 1. Shape + zero-safe defaults: a fresh node (fresh dag, no peer
+        //    has ever connected) must serialize to exactly the three zeroed
+        //    counters.
+        assert_eq!(
+            serde_json::to_value(TransportCoverage::default()).unwrap(),
+            serde_json::json!({
+                "hybrid_pq_peers": 0,
+                "classical_only_peers": 0,
+                "total_peers": 0,
+            }),
+            "the /stats transport object must expose exactly the three \
+             coverage counters, zeroed by default"
+        );
+
+        // 2. Live invariant: every counted peer sits in exactly one bucket,
+        //    so the buckets must always sum to the total — zero-safe on a
+        //    fresh dag, consistent under any establish/drop traffic.
+        let coverage = qanto_core::qanto_p2p::transport_coverage();
+        assert_eq!(
+            coverage.hybrid_pq_peers + coverage.classical_only_peers,
+            coverage.total_peers,
+            "coverage buckets must sum to total (got {coverage:?})"
+        );
+
+        // 3. Wiring — /stats side: compute_network_stats must read the
+        //    counters and embed the "transport" object with all three
+        //    fields beside the rest of the stats document.
+        let node_src = active_code_lines(include_str!("node.rs"));
+        for marker in [
+            "qanto_core::qanto_p2p::transport_coverage()",
+            "\"transport\": {",
+            "\"hybrid_pq_peers\": transport_coverage.hybrid_pq_peers",
+            "\"classical_only_peers\": transport_coverage.classical_only_peers",
+            "\"total_peers\": transport_coverage.total_peers",
+        ] {
+            assert!(
+                node_src.contains(marker),
+                "PQ-COVERAGE REGRESSION: `{marker}` missing from node.rs — \
+                 fleet PQ-transport coverage is no longer visible in /stats"
+            );
+        }
+
+        // 4. Wiring — transport side: the transports must keep the counters
+        //    updated on connection establish/drop (native KEX in qanto-core,
+        //    classical-only libp2p Noise peers in p2p.rs).
+        let p2p_src = active_code_lines(include_str!("p2p.rs"));
+        for marker in [
+            "transport_peer_established(",
+            "transport_peer_dropped(",
+            "NegotiatedKex::ClassicalOnly",
+        ] {
+            assert!(
+                p2p_src.contains(marker),
+                "PQ-COVERAGE REGRESSION: `{marker}` missing from p2p.rs — \
+                 libp2p peers are no longer counted on connect/close"
+            );
+        }
     }
 }
