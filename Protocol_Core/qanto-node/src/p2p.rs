@@ -27,7 +27,10 @@ use governor::{clock::DefaultClock, state::keyed::DashMapStateStore, Quota, Rate
 // Removed HMAC import - using custom implementation with qanto_hash
 use hex;
 use libp2p::{
-    core::Transport as _,
+    core::{
+        transport::{DialOpts, ListenerId, TransportError, TransportEvent},
+        Endpoint, Transport,
+    },
     gossipsub::{self, IdentTopic, MessageAuthenticity, ValidationMode},
     identity,
     kad::{store::MemoryStore, Behaviour as KadBehaviour, Event as KadEvent},
@@ -872,6 +875,166 @@ struct GossipRateLimiters {
     bandwidth: BandwidthBudget,
 }
 
+// Transport adapter that wraps EVERY connection the swarm's
+// underlying transport yields in the post-quantum consensus wrap
+// (`qanto_core::consensus_wrap`): the hybrid ML-KEM-768 + P-256
+// handshake and its ChaCha20-Poly1305 frame cipher run on the raw
+// byte stream BEFORE libp2p's Noise layer, so Noise XX/X25519 bytes
+// flow as opaque payload inside the outer AEAD frames. No libp2p
+// fork: this is a plain `Transport` implementation, composed with
+// the stock upgrade builder exactly like the raw transport was.
+// Fail-visible: any magic/KEM/AEAD failure in wrapped mode aborts
+// the connection; a pre-wrapper peer passes through byte-exactly
+// (consumed bytes replayed) with the loud coverage warning below.
+struct PqWrapTransport<T> {
+    inner: T,
+}
+
+impl<T> PqWrapTransport<T> {
+    fn new(inner: T) -> Self {
+        Self { inner }
+    }
+}
+
+fn into_wrap_io_err<E: std::error::Error + Send + Sync + 'static>(
+    stage: &str,
+    e: E,
+) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::ConnectionAborted,
+        format!("consensus wrap transport: {stage}: {e}"),
+    )
+}
+
+impl<T> Transport for PqWrapTransport<T>
+where
+    T: Transport + Unpin + 'static,
+    T::Output: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send + 'static,
+    T::Error: std::error::Error + Send + Sync + 'static,
+    T::Dial: Send,
+    T::ListenerUpgrade: Send,
+{
+    type Output = qanto_core::consensus_wrap::ConsensusWrapStream<T::Output>;
+    type Error = std::io::Error;
+    type Dial = std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::io::Result<Self::Output>> + Send>,
+    >;
+    type ListenerUpgrade = std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::io::Result<Self::Output>> + Send>,
+    >;
+
+    fn listen_on(
+        &mut self,
+        id: ListenerId,
+        addr: Multiaddr,
+    ) -> Result<(), TransportError<Self::Error>> {
+        self.inner
+            .listen_on(id, addr)
+            .map_err(|e| e.map(|err| into_wrap_io_err("listener error", err)))
+    }
+
+    fn remove_listener(&mut self, id: ListenerId) -> bool {
+        self.inner.remove_listener(id)
+    }
+
+    fn dial(
+        &mut self,
+        addr: Multiaddr,
+        opts: DialOpts,
+    ) -> Result<Self::Dial, TransportError<Self::Error>> {
+        let fut = self
+            .inner
+            .dial(addr.clone(), opts)
+            .map_err(|e| e.map(|err| into_wrap_io_err("dial error", err)))?;
+        // A dial with `Endpoint::Listener` role (hole-punch/relay
+        // dial-as-listener) must take the RESPONDER side of the wrap
+        // handshake, mirroring its Noise-responder role.
+        let is_initiator = matches!(opts.role, Endpoint::Dialer);
+        Ok(Box::pin(async move {
+            let io = fut
+                .await
+                .map_err(|e| into_wrap_io_err("dial failed", e))?;
+            let stream = if is_initiator {
+                qanto_core::consensus_wrap::connect_wrapped(io).await?
+            } else {
+                qanto_core::consensus_wrap::accept_wrapped(io).await?
+            };
+            if !stream.is_wrapped() {
+                warn!(
+                    "peer {addr} lacks PQ consensus wrap, using plaintext transport"
+                );
+            }
+            Ok(stream)
+        }))
+    }
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<TransportEvent<Self::ListenerUpgrade, Self::Error>> {
+        let this = self.get_mut();
+        match std::pin::Pin::new(&mut this.inner).poll(cx) {
+            std::task::Poll::Ready(TransportEvent::Incoming {
+                listener_id,
+                upgrade,
+                local_addr,
+                send_back_addr,
+            }) => {
+                let send_back_for_log = send_back_addr.clone();
+                let upgrade = Box::pin(async move {
+                    let io = upgrade
+                        .await
+                        .map_err(|e| into_wrap_io_err("incoming connection failed", e))?;
+                    let stream =
+                        qanto_core::consensus_wrap::accept_wrapped(io).await?;
+                    if !stream.is_wrapped() {
+                        warn!(
+                            "peer {send_back_for_log} lacks PQ consensus wrap, \
+                             using plaintext transport"
+                        );
+                    }
+                    Ok(stream)
+                });
+                std::task::Poll::Ready(TransportEvent::Incoming {
+                    listener_id,
+                    upgrade,
+                    local_addr,
+                    send_back_addr,
+                })
+            }
+            std::task::Poll::Ready(TransportEvent::NewAddress {
+                listener_id,
+                listen_addr,
+            }) => std::task::Poll::Ready(TransportEvent::NewAddress {
+                listener_id,
+                listen_addr,
+            }),
+            std::task::Poll::Ready(TransportEvent::AddressExpired {
+                listener_id,
+                listen_addr,
+            }) => std::task::Poll::Ready(TransportEvent::AddressExpired {
+                listener_id,
+                listen_addr,
+            }),
+            std::task::Poll::Ready(TransportEvent::ListenerClosed {
+                listener_id,
+                reason,
+            }) => std::task::Poll::Ready(TransportEvent::ListenerClosed {
+                listener_id,
+                reason: reason.map_err(|e| into_wrap_io_err("listener closed", e)),
+            }),
+            std::task::Poll::Ready(TransportEvent::ListenerError {
+                listener_id,
+                error,
+            }) => std::task::Poll::Ready(TransportEvent::ListenerError {
+                listener_id,
+                error: into_wrap_io_err("listener error", error),
+            }),
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
 impl P2PServer {
     pub async fn new(
         config: P2PConfig<'_>,
@@ -954,11 +1117,23 @@ impl P2PServer {
             ),
         };
 
+
         // Transport composition (custom, NOT SwarmBuilder::with_websocket —
         // see the DNS note below):
-        //   tcp -> noise -> yamux                       (direct dial path)
-        //   or_transport
-        //   dns(tcp) -> websocket -> noise -> yamux      (ws/wss dial path)
+        //   PQ-wrap -> noise -> yamux
+        //     over the WS transport:
+        //   dns(tcp) -> websocket -> [QPQ1 hybrid wrap] -> noise -> yamux
+        //
+        // POST-QUANTUM CONSENSUS WRAP: every connection the swarm touches —
+        // plain TCP multiaddrs (dialed/listened through the WS transport's
+        // inner tcp layer) AND /ws or /wss upgrades — is wrapped in the
+        // hybrid ML-KEM-768 + P-256 outer layer from qanto-core's
+        // `consensus_wrap` module (the same proven KEX + ChaCha20-Poly1305
+        // frame cipher the native QantoP2P transport ships), placed BEFORE
+        // libp2p's Noise layer so Noise XX/X25519 bytes flow as opaque
+        // payload inside the outer AEAD frames. libp2p is NOT forked: the
+        // wrap sits between the websocket layer and the upgrade builder as
+        // a custom `Transport` whose Output is the wrapper stream.
         // Both DNS layers use the SANITIZED resolver config; libp2p 0.56's
         // with_dns_config/with_websocket pair cannot express this because
         // with_websocket hardcodes libp2p_dns::tokio::Transport::system,
@@ -973,12 +1148,6 @@ impl P2PServer {
         // the address carries /ws or /wss).
         let mut swarm = SwarmBuilder::with_existing_identity(config.local_keypair)
             .with_tokio()
-            .with_tcp(
-                libp2p::tcp::Config::default().nodelay(true),
-                noise::Config::new,
-                yamux::Config::default,
-            )
-            .map_err(|e| P2PError::SwarmBuild(format!("TCP error: {:?}", e)))?
             .with_other_transport(
                 |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
                     let ws_dns = libp2p::dns::tokio::Transport::custom(
@@ -986,7 +1155,7 @@ impl P2PServer {
                         Self::sanitized_system_dns_config(),
                         Default::default(),
                     );
-                    let ws = libp2p::websocket::Config::new(ws_dns)
+                    let ws = PqWrapTransport::new(libp2p::websocket::Config::new(ws_dns))
                         .upgrade(libp2p::core::upgrade::Version::V1Lazy)
                         .authenticate(noise::Config::new(key)?)
                         .multiplex(yamux::Config::default())
@@ -4242,6 +4411,10 @@ mod tests {
             "\"hybrid_pq_peers\": transport_coverage.hybrid_pq_peers",
             "\"classical_only_peers\": transport_coverage.classical_only_peers",
             "\"total_peers\": transport_coverage.total_peers",
+            // The consensus-transport PQ wrap gauge (consensus_wrap.rs):
+            // connections currently inside the hybrid ML-KEM-768 + P-256
+            // outer layer under libp2p Noise.
+            "consensus_pq_wrapped_peers()",
         ] {
             assert!(
                 node_src.contains(marker),
@@ -4265,5 +4438,123 @@ mod tests {
                  libp2p peers are no longer counted on connect/close"
             );
         }
+    }
+
+    // --- Post-quantum consensus wrap: swarm-level integration tests ---
+    //
+    // These exercise the FULL production composition — QPQ1 magic probe +
+    // hybrid ML-KEM-768/P-256 handshake + AEAD framing, then multistream
+    // select + Noise XX + yamux running INSIDE the outer frames — with the
+    // same `PqWrapTransport` the node constructor builds.
+
+    /// A swarm on the production PQ-wrapped transport (direct TCP variant;
+    /// raw-IP addrs need no DNS layer).
+    fn wrapped_swarm() -> Swarm<libp2p::swarm::dummy::Behaviour> {
+        SwarmBuilder::with_new_identity()
+            .with_tokio()
+            .with_other_transport(
+                |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+                    let tcp = PqWrapTransport::new(libp2p::tcp::tokio::Transport::new(
+                        libp2p::tcp::Config::default().nodelay(true),
+                    ))
+                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                    .authenticate(noise::Config::new(key)?)
+                    .multiplex(yamux::Config::default())
+                    .map(|(p, c), _| (p, libp2p::core::muxing::StreamMuxerBox::new(c)));
+                    Ok(tcp)
+                },
+            )
+            .expect("wrapped transport builds")
+            .with_behaviour(|_| Ok(libp2p::swarm::dummy::Behaviour))
+            .expect("dummy behaviour")
+            .build()
+    }
+
+    /// A swarm on the PLAIN (pre-wrapper) transport — stands in for an
+    /// upgraded fleet node's old binary during rollout.
+    fn plain_swarm() -> Swarm<libp2p::swarm::dummy::Behaviour> {
+        SwarmBuilder::with_new_identity()
+            .with_tokio()
+            .with_other_transport(
+                |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+                    let tcp = libp2p::tcp::tokio::Transport::new(
+                        libp2p::tcp::Config::default().nodelay(true),
+                    )
+                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                    .authenticate(noise::Config::new(key)?)
+                    .multiplex(yamux::Config::default())
+                    .map(|(p, c), _| (p, libp2p::core::muxing::StreamMuxerBox::new(c)));
+                    Ok(tcp)
+                },
+            )
+            .expect("plain transport builds")
+            .with_behaviour(|_| Ok(libp2p::swarm::dummy::Behaviour))
+            .expect("dummy behaviour")
+            .build()
+    }
+
+    async fn listen_addr(swarm: &mut Swarm<libp2p::swarm::dummy::Behaviour>) -> Multiaddr {
+        use futures::StreamExt as _;
+        swarm
+            .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+            .expect("listen on ephemeral loopback port");
+        loop {
+            match swarm.select_next_some().await {
+                SwarmEvent::NewListenAddr { address, .. } => break address,
+                _ => {}
+            }
+        }
+    }
+
+    /// Dial `a` -> `addr` and wait for ConnectionEstablished on `a`,
+    /// servicing `other` swarms meanwhile.
+    async fn await_connection(
+        a: &mut Swarm<libp2p::swarm::dummy::Behaviour>,
+        other: &mut Swarm<libp2p::swarm::dummy::Behaviour>,
+        addr: Multiaddr,
+    ) {
+        use futures::StreamExt as _;
+        a.dial(addr).expect("dial starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "connection did not establish within 30s"
+            );
+            tokio::select! {
+                ev = a.select_next_some() => {
+                    if let SwarmEvent::ConnectionEstablished { .. } = ev {
+                        return;
+                    }
+                }
+                _ = other.select_next_some() => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn consensus_transport_wrapped_pair_establishes_with_inner_noise() {
+        let mut a = wrapped_swarm();
+        let mut b = wrapped_swarm();
+        let addr = listen_addr(&mut b).await;
+        await_connection(&mut a, &mut b, addr).await;
+        // The wrap gauge is process-global and sibling tests may hold their
+        // own wrapped ends, so assert presence, not an exact count.
+        assert!(
+            qanto_core::consensus_wrap::consensus_pq_wrapped_peers() >= 1,
+            "a wrapped swarm-pair connection must register on the PQ gauge"
+        );
+    }
+
+    #[tokio::test]
+    async fn consensus_transport_falls_back_to_pre_wrapper_peer() {
+        // Rollout interop, dial path: a WRAPPED dialer against a PLAIN
+        // (pre-wrapper) listener. The magic probe finds silence (the plain
+        // listener speaks second), times out, passes through with zero
+        // consumed bytes, and the libp2p Noise handshake completes raw.
+        let mut wrapped = wrapped_swarm();
+        let mut plain = plain_swarm();
+        let addr = listen_addr(&mut plain).await;
+        await_connection(&mut wrapped, &mut plain, addr).await;
     }
 }
