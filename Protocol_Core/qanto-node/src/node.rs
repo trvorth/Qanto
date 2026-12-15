@@ -5782,11 +5782,15 @@ async fn compute_network_stats(state: &AppState) -> Result<serde_json::Value, St
         // Node utilization metrics
         "peer_count": peer_count,
         // PQ-transport coverage of the connected peers (ML-KEM workstream):
-        // how many channels are hybrid PQ vs classical-only.
+        // how many channels are hybrid PQ vs classical-only, plus how many
+        // consensus-transport connections currently run inside the
+        // post-quantum consensus wrap (hybrid KEX + AEAD under libp2p Noise).
         "transport": {
             "hybrid_pq_peers": transport_coverage.hybrid_pq_peers,
             "classical_only_peers": transport_coverage.classical_only_peers,
             "total_peers": transport_coverage.total_peers,
+            "consensus_pq_wrapped_peers":
+                qanto_core::consensus_wrap::consensus_pq_wrapped_peers(),
         },
         "uptime": crate::telemetry::START_TIME.elapsed().as_secs(),
         "cpu": cpu,
