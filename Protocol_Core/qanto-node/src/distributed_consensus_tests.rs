@@ -347,8 +347,9 @@ impl ConsensusNetwork {
 mod distributed_finality {
     use super::*;
 
-    async fn test_quorum_boundary_n1() {
-        let network = ConsensusNetwork::new(1, 100_000); // Small stake for test
+    #[tokio::test]
+async fn test_quorum_boundary_n1() {
+        let network = ConsensusNetwork::new(1, 100_000_000_000); // 100 QAN >= MIN_VALIDATOR_STAKE (the old 100_000 was below the 50-QAN minimum, so the vote was correctly rejected)
         let block_id = "block_n1";
 
         // Submit one vote from the single validator
