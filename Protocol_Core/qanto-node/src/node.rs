@@ -5506,22 +5506,61 @@ async fn compute_network_stats(state: &AppState) -> Result<serde_json::Value, St
     let block_count = state.dag.blocks.len();
     let validator_count = state.dag.validators.len();
 
-    let mut total_tx_count = 0;
-    let mut historical_inputs_consumed: u64 = 0;
-    let mut historical_outputs_created: u64 = 0;
-    let mut raw_tx_bytes: u64 = 0;
+    // (historical counters are computed/throttled below — see HIST_STATS_CACHE)
 
-    for entry in state.dag.blocks.iter() {
-        let block = entry.value();
-        total_tx_count += block.transactions.len();
-        for tx in &block.transactions {
-            historical_inputs_consumed += tx.inputs.len() as u64;
-            historical_outputs_created += tx.outputs.len() as u64;
-            if let Ok(serialized) = bincode::serialize(tx) {
-                raw_tx_bytes += serialized.len() as u64;
+    // Historical counters are O(entire chain) to compute. On a mature chain
+    // (2026-12-17: 88k blocks / 11GB) the per-request rescan serialized every
+    // transaction of every block on EVERY /stats call — minutes per request
+    // (the health check's "Empty reply") and an unauthenticated DoS vector.
+    // The scan is now throttled: at most one pass per 60s, cached otherwise.
+    // `serialized_size` also replaces the allocate-and-count `serialize`.
+    static HIST_STATS_CACHE: std::sync::Mutex<
+        Option<(usize, std::time::Instant, u64, u64, u64, u64)>,
+    > = std::sync::Mutex::new(None);
+    let block_len = state.dag.blocks.len();
+    let cached = HIST_STATS_CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard.map(|(len, at, tx, i, o, b)| {
+                if len == block_len && at.elapsed() < std::time::Duration::from_secs(60) {
+                    Some((tx, i, o, b))
+                } else {
+                    None
+                }
+            })
+        })
+        .flatten();
+    let (total_tx_count, historical_inputs_consumed, historical_outputs_created, raw_tx_bytes) =
+        match cached {
+            Some(c) => c,
+            None => {
+                let mut tx_count = 0u64;
+                let mut inputs = 0u64;
+                let mut outputs = 0u64;
+                let mut bytes = 0u64;
+                for entry in state.dag.blocks.iter() {
+                    let block = entry.value();
+                    tx_count += block.transactions.len() as u64;
+                    for tx in &block.transactions {
+                        inputs += tx.inputs.len() as u64;
+                        outputs += tx.outputs.len() as u64;
+                        bytes += bincode::serialized_size(tx).unwrap_or(0);
+                    }
+                }
+                if let Ok(mut guard) = HIST_STATS_CACHE.lock() {
+                    *guard = Some((
+                        block_len,
+                        std::time::Instant::now(),
+                        tx_count,
+                        inputs,
+                        outputs,
+                        bytes,
+                    ));
+                }
+                (tx_count, inputs, outputs, bytes)
             }
-        }
-    }
+        };
 
     let latest_block_timestamp = state
         .dag
@@ -5695,7 +5734,7 @@ async fn compute_network_stats(state: &AppState) -> Result<serde_json::Value, St
         "data_dir_size_bytes": data_size,
         "disk_usage_pct": disk_usage_pct,
         "total_blocks": block_count as u64,
-        "total_transactions": total_tx_count as u64,
+        "total_transactions": total_tx_count,
         "active_utxos": active_utxos,
         "logical_utxo_set_size_bytes": logical_utxo_set_size_bytes,
         "average_utxo_size_bytes": average_utxo_size_bytes,
