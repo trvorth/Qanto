@@ -1899,6 +1899,41 @@ mod tests {
         r_reader.read_exact(&mut frame).await.unwrap();
     }
 
+    /// STATE-SYNC SIZED FRAMES: the 2026-12-17 fleet crashes (stack overflow,
+    /// role-dependent) both happened on the old large chain where state sync
+    /// pushes multi-megabyte payloads, and never on a fresh chain. Drive the
+    /// production path with the largest legitimate frame (30MiB payload under
+    /// the 32MiB cap, Block-type so the zstd framing applies) and prove it
+    /// survives in both directions.
+    #[tokio::test]
+    async fn max_size_block_frames_survive_the_production_path() {
+        let config = NetworkConfig::default();
+        let (mut i_reader, mut i_writer, mut ci, mut r_reader, mut r_writer, mut cr) =
+            handshake_over_tcp(&config).await;
+
+        let big = vec![0xA5u8; 30 * 1024 * 1024];
+        for n in 0..3u32 {
+            let mut m = test_message(&big);
+            m.timestamp = 1_700_000_000 + u64::from(n);
+            QantoP2P::send_encrypted_frame(&mut i_writer, &m, &config, &mut ci)
+                .await
+                .unwrap();
+            let got = QantoP2P::read_encrypted_frame(&mut r_reader, &mut cr)
+                .await
+                .unwrap();
+            assert_same_message(&m, &got);
+
+            // and back the other direction
+            QantoP2P::send_encrypted_frame(&mut r_writer, &got, &config, &mut cr)
+                .await
+                .unwrap();
+            let back = QantoP2P::read_encrypted_frame(&mut i_reader, &mut ci)
+                .await
+                .unwrap();
+            assert_same_message(&got, &back);
+        }
+    }
+
     #[tokio::test]
     async fn length_anomaly_frame_is_rejected() {
         let config = NetworkConfig::default();
