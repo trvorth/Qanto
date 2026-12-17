@@ -432,6 +432,10 @@ start_node_process() {
   mkdir -p "$(dirname "${log_file}")"
   : > "${log_file}"
 
+  # Post-mortem debugging: a crashed node must leave a core (lldb --core)
+  # so runtime aborts (e.g. the 2026-12-17 stack overflow) are diagnosable.
+  ulimit -c unlimited 2>/dev/null || true
+
   nohup env \
     WALLET_PASSWORD="" \
     QANTO_ALLOW_INSECURE_EMPTY_PASSWORD=1 \
