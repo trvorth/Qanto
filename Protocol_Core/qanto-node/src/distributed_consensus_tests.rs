@@ -81,6 +81,10 @@ impl NetworkSimulator {
                 NetworkEvent::DeliverVote { from, to, .. }
                 | NetworkEvent::DuplicateVote { from, to, .. }
                     if self.is_partitioned(from, to) => {}
+                // Review finding T2 (2026-12-16): a scheduled DropVote must be
+                // DROPPED — the old catch-all delivered it like any other
+                // event, making drop-based fault-injection tests vacuous.
+                NetworkEvent::DropVote { .. } => {}
                 _ => delivered.push(event),
             }
         }
@@ -1781,7 +1785,7 @@ async fn test_quorum_boundary_n1() {
     }
 
     #[tokio::test]
-    async fn test_slashing_persistence() {
+    async fn test_slashing_event_accounting() { // named honestly per review T4; no persistence is exercised
         let network = ConsensusNetwork::new(4, 50 * crate::transaction::SMALLEST_UNITS_PER_QAN);
         let block_a = "block_slash_a";
         let block_b = "block_slash_b";
