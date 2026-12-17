@@ -28,7 +28,6 @@
 
 // Re-export core modules for external use
 pub mod balance_stream;
-pub mod consensus_wrap;
 pub mod dag_aware_mempool;
 pub mod docs;
 pub mod frame_cipher;
