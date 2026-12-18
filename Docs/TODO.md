@@ -332,7 +332,7 @@
 
 | Item | Description | Target | Status |
 |---|---|---|---|
-| Tokenomics paper | Formal economic specification | T+8 weeks | **OPEN** — no dedicated formal tokenomics paper found (whitepaper PDF exists) |
+| Tokenomics paper | Formal economic specification | T+8 weeks | **RESOLVED-WiP** — evidence-based draft at `Docs/papers/tokenomics.md` (every numeric claim cited to code `file:line`/tests; records code-vs-doc contradictions incl. whitepaper's 1B-supply claim and the guide's 50-QNTO emission vs the live 100-QNTO consensus constant). Scope: internal draft for review, not externally published |
 | Consensus paper | Academic paper on Qanto consensus | T+16 weeks | **OPEN** — no consensus paper found |
 | Developer SDK | Rust/TypeScript SDK for dApp development | T+12 weeks | **PARTIAL** — `sdk/python` and `sdk/javascript` exist; Rust/TS SDK completeness unverified |
 | Video tutorials | Node operation and development guides | T+12 weeks | **OPEN** — none found |
