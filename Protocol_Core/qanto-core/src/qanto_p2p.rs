@@ -68,9 +68,7 @@ const MAX_CONNECTIONS: usize = 2000; // Increased from 1000 for higher throughpu
 const CONNECTION_TIMEOUT: u64 = 15; // Reduced from 30 for faster connection establishment
 const HEARTBEAT_INTERVAL: u64 = 5; // Reduced from 10 for faster peer discovery
 const MAX_MESSAGE_SIZE: usize = 32 * 1024 * 1024; // Increased from 16MB to 32MB for larger blocks
-/// Current wire-protocol version. Public so the libp2p consensus-wrap
-/// handshake (`consensus_wrap.rs`) reuses the exact native flight shape.
-pub const PROTOCOL_VERSION: u32 = 2;
+const PROTOCOL_VERSION: u32 = 2;
 
 // New constants for high-throughput optimization
 #[allow(dead_code)]
