@@ -383,10 +383,10 @@ The Qanto ecosystem is designed as a self-sustaining, quantum-secure foundation 
 - **Cross-Chain Operations**: Bridge fees and cross-chain transaction costs
 
 **Supply Mechanics**:
-- **Total Supply**: 1 billion QANTO tokens
-- **Initial Distribution**: 40% community, 25% development, 20% ecosystem, 15% team/advisors
-- **Inflation**: Dynamic inflation based on network security requirements
-- **Deflation**: Transaction fee burning during high network usage
+- **Total Supply**: 21,000,000,000 QANTO tokens (compile-time sealed: `Protocol_Core/qanto-node/src/lib.rs:162-175`, asserted sum; `SmartContracts/contracts/QANTO.sol:36,103-111` hard cap)
+- **Initial Distribution**: 80% community, 15% development, 5% ecosystem — **no team/advisors allocation** (matches genesis.json and the code; the 40/25/20/15 and 1B figures in earlier drafts were superseded by this implementation)
+- **Inflation**: a fixed **100 QNTO/block** block subsidy (`consensus_parameters.rs:69`), bounded by the hard cap; no dynamic inflation in the live path
+- **Deflation**: no fee-burn mechanism exists in the implemented protocol (design-only; see `Docs/papers/tokenomics.md` Appendix B)
 
 ### 5.3 Development Roadmap
 
