@@ -2,10 +2,19 @@
 
 > **Version:** 1.2.0  
 > **Last Updated:** 2026-12-10  
-> **Status:** Research codebase — not safe for testnet  
+> **Status:** Live on the 3-node private testnet (hybrid post-quantum transport; PQ-wrapped consensus)  
 > **Related:** [QCP-021 Testnet Launch Plan](../protocol_changes/QCP-021_Testnet_Launch.md) | [Fee Model](../protocol_changes/fee-model.md) | [State Sustainability](./state-sustainability.md)
 >
 > **Changelog**
+>
+> - **1.2.1 (2026-12-19):** Corrected to match the implemented protocol
+>   (every number re-verified against code — see
+>   `Docs/papers/tokenomics.md` Appendix A): live block subsidy is a FLAT
+>   100 QNTO/block (`consensus_parameters.rs:69`), not a 0.999 decay;
+>   `MIN_TX_FEE` is 1 base unit + 5,000/byte storage component
+>   (`transaction.rs:72-121`), not 100; minimum validator stake is 50 QAN
+>   (`qantodag.rs:121`), not 10,000; the 70/20/10 fee split and all burn
+>   mechanisms are design-only (nothing burns in the live path).
 >
 > - **1.2.0 (2026-12-10):** Emission changed from a decorative `0.999`/97-day
 >   decay to **flat 50 QNTO/block with a hard stop at the 21B cap** (QCP-033).
@@ -138,18 +147,38 @@ and no 6.3B pool behind it. Consequently:
 
 ### Block Reward Model
 
-Qanto uses an **asymptotic reduction curve** rather than discrete halvings. This avoids the supply shocks and miner capitulation events associated with Bitcoin-style halving cycles.
+**Live model (implemented):** a flat block subsidy.
 
 ```
-Reward(t) = InitialReward × 0.999 ^ (elapsed_seconds / 8,400,000)
+BASE_BLOCK_SUBSIDY_QAN = 100   // consensus_parameters.rs:69
 ```
 
-| Parameter | Value | Rationale |
+Every produced block pays exactly 100 QNTO (10¹¹ base units) to the
+producer plus fees, bounded by the 21B compile-time supply cap
+(`lib.rs:162-175`). No decay is implemented.
+
+| Parameter | Value | Evidence |
+|-----------|-------|----------|
+| **Live block subsidy** | 100 QNTO/block, flat | `consensus_parameters.rs:69`; paid in `add_block` |
+| **Supply cap** | 21,000,000,000 QNTO, compile-time asserted | `lib.rs:162-175` |
+| **Block time target** | 1.0 s (testnet), difficulty 1000 | `consensus_parameters.rs`; QCP-012 |
+
+**Design-only (NOT implemented):** the asymptotic decay curve below is
+retained from the design documents. `emission.rs` carries an
+`INITIAL_REWARD = 50` constant and the 0.999/97-day decay formula, but the
+live consensus path pays the flat 100 QNTO subsidy above — QCP-033 (flat
+50) remains `Proposed` and was never activated.
+
+```
+Reward(t) = InitialReward × 0.999 ^ (elapsed_seconds / 8,400,000)   // design-only
+```
+
+| Parameter | Value (design) | Status |
 |-----------|-------|-----------|
-| **Initial Reward** | 50 QAN per block | Competitive early miner incentive |
-| **Reduction Interval** | 8,400,000 seconds (~97.2 days) | Smooth decay |
-| **Reduction Factor** | 0.999 (0.1% per interval) | Predictable, gradual decline |
-| **Block Time Target** | 1.0 second (testnet) / 60 seconds (mainnet initial) | High-throughput testing |
+| **Initial Reward** | 50 QAN per block | `emission.rs` constant; not in the live path |
+| **Reduction Interval** | 8,400,000 seconds (~97.2 days) | design-only |
+| **Reduction Factor** | 0.999 (0.1% per interval) | design-only |
+| **Block Time Target** | 1.0 second (testnet) / 60 seconds (mainnet initial) | testnet live at 1.0 s |
 
 ### Reward Decay Table (Mainnet, 60s block time)
 
@@ -215,16 +244,23 @@ Total Fee = (Base Fee + Complexity Fee + Storage Fee) × Congestion Multiplier +
 
 | Recipient | Share | Purpose |
 |-----------|-------|---------|
-| Validators | 70% | Block production incentive |
-| Development Fund | 20% | Protocol development |
-| Burn | 10% | Deflationary pressure |
+| Validators | 70% | Block production incentive — *design-only split* |
+| Development Fund | 20% | Protocol development — *design-only split* |
+| Burn | 10% | Deflationary pressure — *design-only; no burn exists live* |
 
-### Burn Mechanism
+### Burn Mechanism (design-only — nothing burns in the live path)
 
-- **10% of all fees** are permanently burned (sent to `0x0000...0000`)
-- **State rent** on pruned slots is partially burned (5%)
-- **Slashing** penalties are 50% burned, 50% redistributed to honest validators
-- Creates a **deflationary counter-force** to emission inflation
+**No fee-burn mechanism exists in the implemented protocol.** The live fee
+path collects fees with the block producer (plus a configurable dev-fee
+component, `QantoDagConfig.dev_fee_rate`); no portion is sent to
+`0x0000...0000`. The design items below are unimplemented:
+
+- *Design:* 10% of all fees permanently burned — **not implemented**
+- *Design:* state-rent burn on pruned slots (5%) — **dormant**
+  (`RENT_ACTIVATION_HEIGHT = u64::MAX`, `state_rent.rs`)
+- *Design:* slashing 50% burned / 50% redistributed — **dormant** (the
+  legacy finality engine's slashing is merged but contained; see
+  `Docs/reviews/finality-baseline-review-2026-12-16.md`)
 
 ---
 
@@ -236,8 +272,8 @@ Total Fee = (Base Fee + Complexity Fee + Storage Fee) × Congestion Multiplier +
 |-----------|-------|-------------|
 | `STAKE_AVERAGE_BASELINE` | 50,000 QAN | Average baseline for validator classification |
 | `STAKE_SIGNIFICANT_THRESHOLD` | 200,000 QAN | Threshold for "Beneficial" classification |
-| `MIN_TX_FEE` | 100 base units | Minimum transaction fee |
-| Minimum Stake (testnet) | 10,000 QAN | Testnet entry threshold |
+| `MIN_TX_FEE` | **1 base unit** (+ 5,000/byte storage component) | Unified anti-spam floor, PCP-005 (`transaction.rs:72-121`) |
+| Minimum Stake (testnet) | **50 QAN** (`MIN_VALIDATOR_STAKE`, `qantodag.rs:121`) | Validator entry threshold; governance-proposal gate is 500 QAN (×10) |
 | Unbonding Period | TBD (not yet enforced) | Security lockup (audit finding PTG-05) |
 
 ### Reward Multiplier (SAGA)
