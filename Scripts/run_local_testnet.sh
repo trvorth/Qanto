@@ -179,12 +179,9 @@ write_genesis_file() {
   # generator splits the sealed 21B supply evenly, sorts allocations by
   # address (loader requirement), and pins every validator through
   # `additionalValidators`, so leader rotation spans all three identities.
-  python3 "${REPO_ROOT}/Scripts/testnet/build_genesis.py" \
-    --infos "$(wallet_info_path_for "${BOOTNODE_NAME}")" \
-            "$(wallet_info_path_for "${VALIDATOR_NAME}")" \
-            "$(wallet_info_path_for "${RPC_NAME}")" \
-    --out "${GENESIS_FILE}" \
-    --chain-id "${CHAIN_ID}"
+  # Allocation V2 genesis: dev/team 10% + community/ecosystem fund 90%, zero
+  # burn. Replaces the even 3-way split; see build_genesis_alloc.py.
+  python3 "${REPO_ROOT}/Scripts/testnet/build_genesis_alloc.py"
 }
 
 # The P2P layer is fail-closed without a non-default HMAC secret. Generate one
